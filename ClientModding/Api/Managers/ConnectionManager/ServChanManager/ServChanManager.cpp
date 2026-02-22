@@ -8,8 +8,8 @@ ServChanManager::ServChanManager(const ServChanManagerConfig& Config) noexcept
 bool ServChanManager::initialize() noexcept
 {
 	auto patternAddr = PatternScan(
-		"\xe8\x00\x00\x00\x00\x66\x8b\x00\x00\x8b\x15\x00\x00\x00\x00\x66\x89\x02\xa1\x00\x00\x00\x00\x8b\x00",
-		"x????xx??xx????xxxx????xx", 11
+		"\xa1\x00\x00\x00\x00\x66\x8b\x00\x8b\x15\x00\x00\x00\x00\x66\x89\x02",
+		"x????xx?xx????xxx", 10
 	);
 	if (patternAddr == nullptr)
 	{

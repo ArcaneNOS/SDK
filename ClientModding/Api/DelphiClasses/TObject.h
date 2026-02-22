@@ -9,6 +9,15 @@
 class TObject
 {
 public:
+	// Delphi zero-initializes all object memory on allocation.
+	// Match that behavior so unknown fields default to 0 instead of garbage.
+	void* operator new(size_t size)
+	{
+		void* p = ::operator new(size);
+		memset(p, 0, size);
+		return p;
+	}
+
 	TObject()
 		: vTable(ClassSearcher::GetClassInfoFromName("TObject").GetVTable())
 	{}

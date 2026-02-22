@@ -126,6 +126,8 @@
     <ClInclude Include="Api\Managers\PacketManager\Packets\Rcvd\PR_equip.h" />
     <ClInclude Include="Api\Managers\UIManager\CtrlZManager\CtrlZConfig.h" />
     <ClInclude Include="Api\Managers\UIManager\CtrlZManager\CtrlZManager.h" />
+    <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutConfig.h" />
+    <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.h" />
     <ClInclude Include="Api\Managers\UIManager\IdleManager\IdleConfig.h" />
     <ClInclude Include="Api\Managers\UIManager\IdleManager\IdleManager.h" />
     <ClInclude Include="Api\Managers\UIManager\SpyHpMpManager\Spy.h" />
@@ -246,6 +248,7 @@
     <ClCompile Include="Api\CustomClasses\Wrappers\Widgets\QuickSlotWidget.cpp" />
     <ClCompile Include="Api\Managers\UIManager\CtrlZManager\CtrlZManager.cpp" />
     <ClCompile Include="Api\Managers\UIManager\IdleManager\IdleManager.cpp" />
+    <ClCompile Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.cpp" />
     <ClCompile Include="Api\Managers\UIManager\SpyHpMpManager\Spy.cpp" />
     <ClCompile Include="Api\Managers\UIManager\SpyHpMpManager\SpyHpMpManager.cpp" />
     <ClCompile Include="Api\Managers\UIManager\UIManager.cpp" />

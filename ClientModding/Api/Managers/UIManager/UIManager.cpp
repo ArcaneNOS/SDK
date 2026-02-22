@@ -5,6 +5,7 @@ UIManager::UIManager(const UIManagerConfig& Config) noexcept
 	, spyHpMpMng(Config.SpyHpMpConfig)
 	, idleMng(Config.IdleConfig)
 	, ctrlZMng(Config.CtrlZConfig)
+	, loginLayoutMng(Config.LoginLayoutConfig)
 {}
 
 bool UIManager::initialize() noexcept
@@ -14,6 +15,8 @@ bool UIManager::initialize() noexcept
 	if (!idleMng.Initialize())
 		return false;
 	if (!ctrlZMng.Initialize())
+		return false;
+	if (!loginLayoutMng.Initialize())
 		return false;
 
 	Logger::Success("Successfully initialized");
@@ -30,12 +33,15 @@ bool UIManager::unload() noexcept
 		res = false;
 	if (!ctrlZMng.Unload())
 		res = false;
+	if (!loginLayoutMng.Unload())
+		res = false;
 
 	return res;
 }
 
 void UIManager::tick() noexcept
 {
+	loginLayoutMng.Tick();
 	spyHpMpMng.Tick();
 	idleMng.Tick();
 	ctrlZMng.Tick();

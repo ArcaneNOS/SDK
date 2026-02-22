@@ -127,6 +127,9 @@
     <Filter Include="Api\Managers\UIManager\CtrlZManager">
       <UniqueIdentifier>{02b458ee-5a5d-4855-b515-a354fde79720}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Api\Managers\UIManager\LoginLayoutManager">
+      <UniqueIdentifier>{5a7a3058-f7d0-4900-9d6b-7a884d0ea58a}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Api\DelphiClasses\Helpers">
       <UniqueIdentifier>{585d242b-0c3c-4175-8502-040a3a38a9a3}</UniqueIdentifier>
     </Filter>
@@ -625,6 +628,12 @@
     <ClInclude Include="Api\Managers\UIManager\CtrlZManager\CtrlZConfig.h">
       <Filter>Api\Managers\UIManager\CtrlZManager</Filter>
     </ClInclude>
+    <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.h">
+      <Filter>Api\Managers\UIManager\LoginLayoutManager</Filter>
+    </ClInclude>
+    <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutConfig.h">
+      <Filter>Api\Managers\UIManager\LoginLayoutManager</Filter>
+    </ClInclude>
     <ClInclude Include="Api\DelphiClasses\TNTCItemDataList.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
@@ -822,6 +831,9 @@
     </ClCompile>
     <ClCompile Include="Api\Managers\UIManager\CtrlZManager\CtrlZManager.cpp">
       <Filter>Api\Managers\UIManager\CtrlZManager</Filter>
+    </ClCompile>
+    <ClCompile Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.cpp">
+      <Filter>Api\Managers\UIManager\LoginLayoutManager</Filter>
     </ClCompile>
     <ClCompile Include="Api\DelphiClasses\Helpers\ComboBox.cpp">
       <Filter>Api\DelphiClasses\Helpers</Filter>
