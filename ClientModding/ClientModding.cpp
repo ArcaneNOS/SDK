@@ -4,6 +4,7 @@
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TSceneManager.h"
 #include "Api/DelphiClasses/TNTCItemDataList.h"
+#include "Api/CustomClasses/Wrappers/Widgets/NewCharacterStandardInfoWidget.h"
 
 ClientModding::ClientModding(const ClientModdingConfig& Config) noexcept
 	: config(Config)
@@ -52,6 +53,9 @@ void ClientModding::OnShowNostaleSplash() noexcept
 
 	if (!discordMng.Initialize())
 		return;
+
+	if (!NewCharacterStandardInfoWidget::patchConstructorLayout())
+		Logger::Error("Failed to pre-patch character widget constructor layout");
 
 	onShowNostaleSplash();
 

@@ -1,4 +1,5 @@
 #include "UIManager.h"
+#include "../../CustomClasses/Wrappers/Widgets/NewCharacterStandardInfoWidget.h"
 
 UIManager::UIManager(const UIManagerConfig& Config) noexcept
 	: Manager(Config, "UIManager")
@@ -10,6 +11,8 @@ UIManager::UIManager(const UIManagerConfig& Config) noexcept
 
 bool UIManager::initialize() noexcept
 {
+	NewCharacterStandardInfoWidget::getInstance();
+
 	if (!spyHpMpMng.Initialize())
 		return false;
 	if (!idleMng.Initialize())
@@ -45,4 +48,5 @@ void UIManager::tick() noexcept
 	spyHpMpMng.Tick();
 	idleMng.Tick();
 	ctrlZMng.Tick();
+	NewCharacterStandardInfoWidget::getInstance().tick();
 }

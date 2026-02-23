@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include "../../../DelphiClasses/TNTNewCharacterStandardInfoWidget.h"
 #include "../../../DelphiClasses/TGameRootWidget.h"
 
@@ -11,12 +12,15 @@ public:
 	NewCharacterStandardInfoWidget(NewCharacterStandardInfoWidget& other) = delete;
 	void operator=(const NewCharacterStandardInfoWidget& other) = delete;
 	static NewCharacterStandardInfoWidget& getInstance();
+	static bool patchConstructorLayout();
+	void tick();
 
 	TGameRootWidget* getGameRootWidget();
 
 private:
 	NewCharacterStandardInfoWidget();
 	void getAddresses();
+	uint8_t getCurrentTabIndex() const;
 
 	/**
 	 * @brief Make changes to create our custom widget.
@@ -24,9 +28,8 @@ private:
 	void makeBeautiful();
 	void makeMainWidgetBeautiful();
 	void makeCharacterWidgetBeautiful();
-	void makePartnerWidgetBeautiful();
-	void makePetWidgetBeautiful();
 
 private:
 	TNTNewCharacterStandardInfoWidget* characterStandardInfoWidget;
+	uintptr_t beautifiedWidget;
 };
