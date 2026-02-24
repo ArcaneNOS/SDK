@@ -1,6 +1,7 @@
 #include "ClientModding.h"
 #include "MemoryHelper/HwndGetter.h"
 #include "Utils/Split.h"
+#include "Resolver/AddressBook.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TSceneManager.h"
 #include "Api/DelphiClasses/TNTCItemDataList.h"
@@ -18,8 +19,6 @@ ClientModding::ClientModding(const ClientModdingConfig& Config) noexcept
 {
 	auto _ = Logger::PushPopModuleName("ClientModding");
 
-	packetMng.Subscribe(PacketType::RCVD, "pst", [this](std::string& Packet) { on_PR_pst(Packet); });
-	packetMng.Subscribe(PacketType::RCVD, "aa_pst", [this](std::string& Packet) { on_PR_aa_pst(Packet); });
 }
 
 void ClientModding::Run() noexcept
@@ -46,6 +45,9 @@ void ClientModding::OnShowNostaleSplash() noexcept
 	auto _ = Logger::PushPopModuleName("ClientModding");
 
 	if (!ClassSearcher::Initialize())
+		return;
+
+	if (!AddressBook::Get().Initialize())
 		return;
 
 	if (!gameFileMng.Initialize())
@@ -110,28 +112,3 @@ void ClientModding::Tick() noexcept
 	tick();
 }
 
-void ClientModding::on_PR_pst(std::string& packet) noexcept
-{
-	PR_pst p(packet);
-	if (!p.IsValid())
-	{
-		auto _ = Logger::PushPopModuleName("ClientModding");
-		Logger::Error("Packet [%s] is not valid", p.GetPacket().c_str());
-		return;
-	}
-
-	uiMng.GetSpyHpMpManager().On_PR_pst(p);
-}
-
-void ClientModding::on_PR_aa_pst(std::string& packet) noexcept
-{
-	PR_aa_pst p(packet);
-	if (!p.IsValid())
-	{
-		auto _ = Logger::PushPopModuleName("ClientModding");
-		Logger::Error("Packet [%s] is not valid", p.GetPacket().c_str());
-		return;
-	}
-
-	uiMng.GetSpyHpMpManager().On_PR_aa_pst(p);
-}

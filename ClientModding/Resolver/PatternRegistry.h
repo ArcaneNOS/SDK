@@ -1,0 +1,263 @@
+#pragma once
+#include "PatternEntry.h"
+#include <cstdint>
+
+// ============================================================================
+// SINGLE SOURCE OF TRUTH: All byte patterns for the NosTale client.
+// When the client updates, ONLY this file needs to be modified.
+// ============================================================================
+
+class PatternRegistry
+{
+	struct Registry {
+		const PatternRegistryEntry* entries;
+		uint32_t count;
+	};
+
+	static Registry& registry()
+	{
+		static const PatternRegistryEntry kEntries[] = {
+
+			// ================================================================
+			// Singletons (5) - global game object instances
+			// ================================================================
+
+			{ AddressId::Singleton_TSceneManager, "TSceneManager", true,
+				{ "\xA1\x00\x00\x00\x00\x00\x00\x00\x00\x58\x00\x0F\x84\xBF",
+				  "x????????xxxxx", 1, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Singleton_TPlayerObjManager, "TPlayerObjManager", true,
+				{ "\x50\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x33\xd2\x33\xc0\xe8\x00\x00\x00\x00\x8b\xd0\xa1\x00\x00\x00\x00",
+				  "xx?x?x?x?x?x?xxxxx????xxx????", 25, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Singleton_TLBSWidgetHandler, "TLBSWidgetHandler", true,
+				{ "\x83\x3d\x00\x00\x00\x00\x00\x74\x0a\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3",
+				  "xx????xxxx????x????x", 2, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Singleton_TNTConsignmentWidget, "TNTConsignmentWidget", true,
+				{ "\x66\xba\x0a\x00\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x66\xba\x0a\x00\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00",
+				  "xxxxx????x????xxxxx????x????", 5, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Singleton_TNTCItemDataList, "TNTCItemDataList", true,
+				{ "\xe8\x00\x00\x00\x00\x8b\x55\xa0\x58\xe8\x00\x00\x00\x00\x75\x00\xa1\x00\x00\x00\x00\x8b\x10\xff\x52\x08\x8b\xd7\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00",
+				  "x????xxxxx????x?x????xxxxxxxx????x????", 17, AddressId::_COUNT }, 2 },
+
+			// ================================================================
+			// Widgets (5) - UI widget instance pointers
+			// ================================================================
+
+			{ AddressId::Widget_TNTGameOptionWidget, "TNTGameOptionWidget", false,
+				{ "\xa1\x00\x00\x00\x00\x8b\x00\x8b\x10\xff\x52\x00\x33\xd2",
+				  "x????xxxxxx?xx", 1, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Widget_TNTMonsterSummaryInfoWidget, "TNTMonsterSummaryInfoWidget", false,
+				{ "\x8b\x15\x00\x00\x00\x00\x8b\x12\x89\x82\x00\x00\x00\x00\x8b\xc3",
+				  "xx????xxxx????xx", 2, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Widget_TNTNewCharacterSkillInfoWidget, "TNTNewCharacterSkillInfoWidget", false,
+				{ "\xa1\x00\x00\x00\x00\x8b\x00\x8b\x80\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x89\x45\x00\x8b\x45\x00\x83\x38\x00\x0f\x84",
+				  "x????xxxx????x????xx?xx?xx?xx", 1, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Widget_TNTNewCharacterStandardInfoWidget, "TNTNewCharacterStandardInfoWidget", false,
+				{ "\xA1\x00\x00\x00\x00\xE8\x00\x00\x00\x00\x66\xBA\x24\x00\xA1\x00\x00\x00\x00\xE8\x00\x00\x00\x00",
+				  "x????x????xxxxx????x????", 1, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Widget_TNTQuickSlotWidget, "TNTQuickSlotWidget", false,
+				{ "\xa1\x00\x00\x00\x00\x8b\x00\x8b\x13\xe8\x00\x00\x00\x00\xa1",
+				  "x????xxxxx????x", 1, AddressId::_COUNT }, 3 },
+
+			// ================================================================
+			// Packet hooks (3) - send/receive interception
+			// ================================================================
+
+			{ AddressId::Hook_PacketSend, "PacketSend", true,
+				{ "\x53\x56\x8B\xF2\x8B\xD8\xEB\x04",
+				  "xxxxxxxx", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_PacketRecv, "PacketRecv", true,
+				{ "\x55\x8B\xEC\x83\xC4\xF0\x53\x56\x57\x33\xC9\x89\x4D\xF4\x89\x4D\xF0\x89\x55\xFC\x8B\xD8\x8B\x45\xFC",
+				  "xxxxx?xxxxxxx?xx?xx?xxxx?", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_PacketThis, "PacketThis", true,
+				{ "\xA1\x00\x00\x00\x00\x8B\x00\xE8\x00\x00\x00\x00\xA1\x00\x00\x00\x00\x8B\x00\x33\xD2\x89\x10",
+				  "x????xxx????x????xxxxxx", 1, AddressId::_COUNT }, 0 },
+
+			// ================================================================
+			// Weapon hooks (2)
+			// ================================================================
+
+			{ AddressId::Hook_WeaponUpgradeRarityDisplay, "WeaponUpgradeRarityDisplay", true,
+				{ "\x53\x85\xc0\x0f\x84\xee\x04\x00\x00\x80\xb8\x06\x02\x00\x00\x00\x0f\x87\xe1\x04\x00\x00\x80\xfa\x09\x73\x00",
+				  "xxxxx????x??????xx????xx?x?", 22, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_WeaponJmpback, "WeaponJmpback", true,
+				{ "\x5B\xC3",
+				  "xx", 0, AddressId::Hook_WeaponUpgradeRarityDisplay }, 0 },
+
+			// ================================================================
+			// Armor hooks (2)
+			// ================================================================
+
+			{ AddressId::Hook_ArmorNopStart, "ArmorNopStart", true,
+				{ "\x84\xc0\x0f\x84\x00\x00\x00\x00\xf6\x00\x00\x00\x00\x00\x02\x0f\x85\x00\x00\x00\x00\x4e\x83\xee\x06\x72\x00\x83\xee\x02\x0f\x82\x00\x00\x00\x00\xe9\x00\x00\x00\x00",
+				  "xxxx????x??????xx????xxxxx?xxxxx????x????", 21, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_ArmorNopEnd, "ArmorNopEnd", true,
+				{ "\xe8\x00\x00\x00\x00\x89\x04\x24\x54\x6a\x00\x33\xc9\x8b\xd3\xb8\x00\x00\x00\x00",
+				  "x????xxxxxxxxxxx????", 0, AddressId::_COUNT }, 0 },
+
+			// ================================================================
+			// Wing hooks (2)
+			// ================================================================
+
+			{ AddressId::Hook_WingDisplay, "WingDisplay", true,
+				{ "\x55\x8b\xec\x83\xc4\x00\x53\x84\xd2\x74\x00\x83\xc4\x00\xe8\x00\x00\x00\x00\x88\x40\x00\x8b\xd8\x8b\x40\x00\x8b\xd0\x83\xfa\x00",
+				  "xxxxx?xxxx?xx?x????x??xxx??xxxx?", 29, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_WingJmpback, "WingJmpback", true,
+				{ "\x6a\xff\x33\xc9\x33\xd2",
+				  "xxxxxx", 0, AddressId::Hook_WingDisplay }, 0 },
+
+			// ================================================================
+			// Aura hooks (2)
+			// ================================================================
+
+			{ AddressId::Hook_AuraDisplay, "AuraDisplay", true,
+				{ "\x55\x8b\xec\x51\x53\x56\x84\xd2\x74\x00\x83\xc4\x00\xe8\x00\x00\x00\x00\x8b\xda\x8b\xf0\x8a\x40\x00\x88\x40\x00\x83\xc1\xf0\x83\xf9\x04\x77\x00",
+				  "xxxxxxxxx?xx?x????xxxxx??x??xxxxxxx?", 28, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_AuraJmpback, "AuraJmpback", true,
+				{ "\x6a\xff\x33\xc9\x33\xd2\x8b\xc6\xe8\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x89\x45\xfc\x8d\x45\xfc\x50\x6a\x00\x8b\x46\x10\x33\xc9\x8b\x55\x0c",
+				  "xxxxxxxxx????x????xxxxxxxxxxxxxxxxx", 0, AddressId::Hook_AuraDisplay }, 0 },
+
+			// ================================================================
+			// Rarity text hooks (7) - text style and display interception
+			// ================================================================
+
+			{ AddressId::Hook_RarityTextStyle, "RarityTextStyle", true,
+				{ "\x0f\xbf\xc0\x83\xc0\x02\x83\xf8\x0a",
+				  "xxxxxxxxx", 3, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityResetTextStyle, "RarityResetTextStyle", true,
+				{ "\x33\xc9\x33\xd2\x8b\xc3\xe8\x00\x00\x00\x00\x8b\x00\x00\x00\x00\x00\xc7\x40\x02\xff\xff\xff\xff\x8b\x00\x00",
+				  "xxxxxxx????x?????xxxxxxxx??", 17, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityTextDisplayHover, "RarityTextDisplayHover", true,
+				{ "\x0f\xbf\xc3\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\xff\x75\xfc\x56",
+				  "xxxxx????xxxxxxxx", 3, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityTextDisplayHoverIf, "RarityTextDisplayHoverIf", true,
+				{ "\x64\xff\x30\x64\x89\x20\x66\x83\xfb\xfe\x7c\x00\x66\x83\xfb\x08\x7e\x00",
+				  "xxxxxxxxxxx?xxxxx?", 6, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityTextSheetArmor, "RarityTextSheetArmor", true,
+				{ "\xba\x11\x00\x00\x00\x8b\xc6\x8b\x38\xff\x57\x0c\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x12\x00\x00\x00\x8b\xc6",
+				  "xxxxxxxxxxxxx?????xxx????xx????xxxxx????x?????xxxxxxx", 25, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityTextSheetMainWeapon, "RarityTextSheetMainWeapon", true,
+				{ "\xba\x0b\x00\x00\x00\x8b\xc6\x8b\x38\xff\x00\x00\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x0c\x00\x00\x00\x8b\xc6",
+				  "xxxxxxxxxx??x?????xxx????xx????xx??x????x?????xxxxxxx", 25, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_RarityTextSheetSecondaryWeapon, "RarityTextSheetSecondaryWeapon", true,
+				{ "\xba\x0e\x00\x00\x00\x8b\xc6\x8b\x38\xff\x00\x00\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x0f\x00\x00\x00\x8b\xc6",
+				  "xxxxxxxxxx??x?????xxx????xx????xx??x????x?????xxxxxxx", 25, AddressId::_COUNT }, 0 },
+
+			// ================================================================
+			// Other hooks (4)
+			// ================================================================
+
+			{ AddressId::Hook_NScliDataNOS, "NScliDataNOS", true,
+				{ "\x75\x00\x53\x56\x57\x8b\xd8\x8d\x00\x00\x33\xc0\x55",
+				  "x?xxxxxx??xxx", 2, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_CtrlZ, "CtrlZ", false,
+				{ "\x53\x8b\xda\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\x8b\x12\x8b\x00\x00\x8b\x0d\x00\x00\x00\x00",
+				  "xxxx????xx????xxx??xx????", 16, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_NpcTalkDefaultRange, "NpcTalkDefaultRange", true,
+				{ "\x8b\x00\x66\xc7\x00\x00\x01\x00\xa1\x00\x00\x00\x00\x8b\x00\x66\xc7\x00\x00\x03\x00\xa1\x00\x00\x00\x00",
+				  "x?xx??xxx????x?xx??xxx????", 19, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_KeyBind, "KeyBind", false,
+				{ "\xe8\x00\x00\x00\x00\x5f\x5e\x5b\x5d\xc2\x00\x00\x55\x8b\xec\x80\xb8",
+				  "x????xxxxx??xxxxx", 0, AddressId::_COUNT }, 0 },
+
+			// ================================================================
+			// Data pointers (4) - runtime data accessed after deref
+			// ================================================================
+
+			{ AddressId::Data_ColorFog, "ColorFog", true,
+				{ "\x80\x3D\x00\x00\x00\x00\x00\x74\x00\xA1\x00\x00\x00\x00\x8B\x00\x50\x6A",
+				  "xx????xx?x????xxxx", 10, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Data_ColorObject, "ColorObject", true,
+				{ "\xA5\xA5\xA5\xA5\x5F\x5E\xA1\x00\x00\x00\x00\x56\x57\x8B\xF7\x8D\x78\x04\xA5\xA5\xA5\xA5\x5F\x5E",
+				  "xxxxxxx????xxxxxxxxxxxxx", 7, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Data_ServChan, "ServChan", true,
+				{ "\xa1\x00\x00\x00\x00\x66\x8b\x00\x8b\x15\x00\x00\x00\x00\x66\x89\x02",
+				  "x????xx?xx????xxx", 10, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Data_FpsSleepTimer, "FpsSleepTimer", false,
+				{ "\xA3\x60\xC7\x6F\x00\xEB\x0A",
+				  "x????xx", 1, AddressId::_COUNT }, 1 },
+
+			// ================================================================
+			// Resolution (4) - screen resolution manipulation
+			// ================================================================
+
+			{ AddressId::Res_WindowBase, "ResWindowBase", false,
+				{ "\x8B\x1D\x00\x00\x00\x00\x8A\x1B\xA1\x00\x00\x00\x00",
+				  "xx????xxx????", 2, AddressId::_COUNT }, 2 },
+
+			{ AddressId::Res_FuncAddy, "ResFuncAddy", false,
+				{ "\x53\x8b\xda\xe8\x00\x00\x00\x00\x8b\xd3\xe8\x00\x00\x00\x00\x8b\x0d",
+				  "xxxx????xxx????xx", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Res_CheckAddress, "ResCheckAddress", false,
+				{ "\x83\xe8\x00\x73\x00\x89\x35",
+				  "xx?x?xx", 2, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Res_HookAddy, "ResHookAddy", false,
+				{ "\x8b\x14\xc5\x00\x00\x00\x00\x8b\x0d\x00\x00\x00\x00\x89\x11\x8b\x04\xc5",
+				  "xxx????xx????xxxxx", 0, AddressId::_COUNT }, 0 },
+
+			// ================================================================
+			// Function pointers (2) - scrollbar button callbacks
+			// ================================================================
+
+			{ AddressId::Func_ScrollBarNext, "ScrollBarNext", false,
+				{ "\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\x8b\xcb\xb2\x01",
+				  "xxxxxxxxxxxxxxxxxx????xxxx", 18, AddressId::_COUNT }, 1 },
+
+			{ AddressId::Func_ScrollBarPrevious, "ScrollBarPrevious", false,
+				{ "\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\xc6\x43\x74\x01\x8b\xc3",
+				  "xxxxxxxxxxxxxxxxxx????xxxxxx", 18, AddressId::_COUNT }, 1 },
+		};
+
+		static Registry r = { kEntries, sizeof(kEntries) / sizeof(kEntries[0]) };
+		return r;
+	}
+
+public:
+	static const PatternRegistryEntry* GetEntries()
+	{
+		return registry().entries;
+	}
+
+	static uint32_t GetEntryCount()
+	{
+		return registry().count;
+	}
+
+	static const PatternRegistryEntry* Find(AddressId id)
+	{
+		const auto& r = registry();
+		for (uint32_t i = 0; i < r.count; i++)
+		{
+			if (r.entries[i].id == id)
+				return &r.entries[i];
+		}
+		return nullptr;
+	}
+};

@@ -2,7 +2,7 @@
 #include "DefaultArmorEffect.h"
 #include "../../../../DelphiClasses/TMapPlayerObj.h"
 #include "../../../../../MemoryHelper/Patch.h"
-#include "../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../Resolver/AddressBook.h"
 
 namespace
 {
@@ -62,10 +62,7 @@ ArmorManager::ArmorManager(const ArmorManagerConfig& Config) noexcept
 
 bool ArmorManager::initialize() noexcept
 {
-	auto patternStartOfNop = PatternScan(
-		"\x84\xc0\x0f\x84\x00\x00\x00\x00\xf6\x00\x00\x00\x00\x00\x02\x0f\x85\x00\x00\x00\x00\x4e\x83\xee\x06\x72\x00\x83\xee\x02\x0f\x82\x00\x00\x00\x00\xe9\x00\x00\x00\x00",
-		"xxxx????x??????xx????xxxxx?xxxxx????x????", 21
-	);
+	auto patternStartOfNop = (void*)AddressBook::Get().GetRaw(AddressId::Hook_ArmorNopStart);
 	if (patternStartOfNop == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");
@@ -73,10 +70,7 @@ bool ArmorManager::initialize() noexcept
 	}
 	Logger::Log("patternStartOfNop = %x", patternStartOfNop);
 
-	auto patternEndOfNop = PatternScan(
-		"\xe8\x00\x00\x00\x00\x89\x04\x24\x54\x6a\x00\x33\xc9\x8b\xd3\xb8\x00\x00\x00\x00",
-		"x????xxxxxxxxxxx????", 0
-	);
+	auto patternEndOfNop = (void*)AddressBook::Get().GetRaw(AddressId::Hook_ArmorNopEnd);
 	if (patternEndOfNop == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");

@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../MemoryHelper/PatternScan.h"
+#include "../../../Resolver/AddressBook.h"
 #include "../../../MemoryHelper/Patch.h"
 #include "../Wrappers/Widgets/NewCharacterStandardInfoWidget.h"
 #include <vector>

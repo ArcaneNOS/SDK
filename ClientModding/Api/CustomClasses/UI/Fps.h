@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../MemoryHelper/PatternScan.h"
+#include "../../../Resolver/AddressBook.h"
 #include <stdio.h>
 
 /**

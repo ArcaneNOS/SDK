@@ -28,10 +28,6 @@ public:
 
 	void Tick() noexcept;
 
-private:
-	void on_PR_pst(std::string& packet) noexcept;
-	void on_PR_aa_pst(std::string& packet) noexcept;
-
 protected:
 	[[nodiscard]] virtual bool beforeRun() noexcept { return true; }
 	virtual void onShowNostaleSplash() noexcept {}

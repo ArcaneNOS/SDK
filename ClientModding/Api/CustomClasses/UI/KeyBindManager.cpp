@@ -101,11 +101,7 @@ bool KeyBindManager::contains(const KeyBind& customKey, KeyBind& result)
 
 void KeyBindManager::getAddresses()
 {
-	hookAddress = (DWORD)PatternScan(
-		"\xe8\x00\x00\x00\x00\x5f\x5e\x5b\x5d\xc2\x00\x00\x55\x8b\xec\x80\xb8",
-		"x????xxxxx??xxxxx",
-		0
-	);
+	hookAddress = (DWORD)AddressBook::Get().GetRaw(AddressId::Hook_KeyBind);
 
 	// Get the address from the [call xxxxxxxx] instruction
 	originalFunctionAddress = *(DWORD*)(hookAddress + 1) + HOOK_SIZE + hookAddress;

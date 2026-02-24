@@ -1,5 +1,5 @@
 #include "NpcTalkRangeManager.h"
-#include "../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../Resolver/AddressBook.h"
 #include "../../../../../MemoryHelper/Patch.h"
 #include "../../../../DelphiClasses/TPlayerObjManager.h"
 
@@ -9,10 +9,7 @@ NpcTalkRangeManager::NpcTalkRangeManager(const NpcTalkRangeManagerConfig& Config
 
 bool NpcTalkRangeManager::initialize() noexcept
 {
-	auto patternDefaultRange = PatternScan(
-		"\x8b\x00\x66\xc7\x00\x00\x01\x00\xa1\x00\x00\x00\x00\x8b\x00\x66\xc7\x00\x00\x03\x00\xa1\x00\x00\x00\x00",
-		"x?xx??xxx????x?xx??xxx????", 19
-	);
+	auto patternDefaultRange = (void*)AddressBook::Get().GetRaw(AddressId::Hook_NpcTalkDefaultRange);
 	if (patternDefaultRange == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");

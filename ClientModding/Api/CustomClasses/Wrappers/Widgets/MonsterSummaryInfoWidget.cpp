@@ -1,5 +1,5 @@
 #include "MonsterSummaryInfoWidget.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../../../Utils/Logger.h"
 
 namespace
@@ -32,20 +32,9 @@ MonsterSummaryInfoWidget::MonsterSummaryInfoWidget()
 
 void MonsterSummaryInfoWidget::getAddresses()
 {
-	auto address = PatternScan(
-		"\x8b\x15\x00\x00\x00\x00\x8b\x12\x89\x82\x00\x00\x00\x00\x8b\xc3",
-		"xx????xxxx????xx",
-		2
-	);
-
-	if (!address)
-	{
+	monsterSummaryInfoWidget = AddressBook::Get().Get<TNTMonsterSummaryInfoWidget*>(AddressId::Widget_TNTMonsterSummaryInfoWidget);
+	if (!monsterSummaryInfoWidget)
 		Logger::Log("Error on TNTMonsterSummaryInfoWidget pattern scan.\n");
-		monsterSummaryInfoWidget = nullptr;
-		return;
-	}
-
-	monsterSummaryInfoWidget = ***(TNTMonsterSummaryInfoWidget****)address;
 }
 
 void MonsterSummaryInfoWidget::makeBeautiful()

@@ -1,7 +1,7 @@
 #include "AuraManager.h"
 #include "DefaultAura.h"
 #include "../../../../../../MemoryHelper/Patch.h"
-#include "../../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../../Resolver/AddressBook.h"
 #include "../../../../../DelphiClasses/TNTSpecialDragonFx.h"
 
 namespace
@@ -53,10 +53,7 @@ AuraManager::AuraManager(const AuraManagerConfig& Config) noexcept
 
 bool AuraManager::initialize() noexcept
 {
-	auto patternAddrAura = PatternScan(
-		"\x55\x8b\xec\x51\x53\x56\x84\xd2\x74\x00\x83\xc4\x00\xe8\x00\x00\x00\x00\x8b\xda\x8b\xf0\x8a\x40\x00\x88\x40\x00\x83\xc1\xf0\x83\xf9\x04\x77\x00",
-		"xxxxxxxxx?xx?x????xxxxx??x??xxxxxxx?", 28
-	);
+	auto patternAddrAura = (void*)AddressBook::Get().GetRaw(AddressId::Hook_AuraDisplay);
 	if (patternAddrAura == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");
@@ -70,10 +67,7 @@ bool AuraManager::initialize() noexcept
 		return false;
 	}
 
-	jmpback = (uintptr_t)PatternScan("\x6a\xff\x33\xc9\x33\xd2\x8b\xc6\xe8\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x89\x45\xfc\x8d\x45\xfc\x50\x6a\x00\x8b\x46\x10\x33\xc9\x8b\x55\x0c",
-		"xxxxxxxxx????x????xxxxxxxxxxxxxxxxx", 0,
-		(uint32_t)patternAddrAura // I want the pattern that follows patternAddrAura - I don't want the first one met
-	);
+	jmpback = AddressBook::Get().GetRaw(AddressId::Hook_AuraJmpback);
 	if (jmpback == NULL)
 	{
 		Logger::Error("Failed scanning pattern");

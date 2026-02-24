@@ -1,0 +1,77 @@
+#pragma once
+#include <cstdint>
+
+enum class AddressId : uint32_t {
+	// Singletons (5)
+	Singleton_TSceneManager,
+	Singleton_TPlayerObjManager,
+	Singleton_TLBSWidgetHandler,
+	Singleton_TNTConsignmentWidget,
+	Singleton_TNTCItemDataList,
+
+	// Widgets (5)
+	Widget_TNTGameOptionWidget,
+	Widget_TNTMonsterSummaryInfoWidget,
+	Widget_TNTNewCharacterSkillInfoWidget,
+	Widget_TNTNewCharacterStandardInfoWidget,
+	Widget_TNTQuickSlotWidget,
+
+	// Packet hooks (3)
+	Hook_PacketSend,
+	Hook_PacketRecv,
+	Hook_PacketThis,
+
+	// Weapon hooks (2)
+	Hook_WeaponUpgradeRarityDisplay,
+	Hook_WeaponJmpback,
+
+	// Armor hooks (2)
+	Hook_ArmorNopStart,
+	Hook_ArmorNopEnd,
+
+	// Wing hooks (2)
+	Hook_WingDisplay,
+	Hook_WingJmpback,
+
+	// Aura hooks (2)
+	Hook_AuraDisplay,
+	Hook_AuraJmpback,
+
+	// Rarity text hooks (7)
+	Hook_RarityTextStyle,
+	Hook_RarityResetTextStyle,
+	Hook_RarityTextDisplayHover,
+	Hook_RarityTextDisplayHoverIf,
+	Hook_RarityTextSheetArmor,
+	Hook_RarityTextSheetMainWeapon,
+	Hook_RarityTextSheetSecondaryWeapon,
+
+	// Other hooks (4)
+	Hook_NScliDataNOS,
+	Hook_CtrlZ,
+	Hook_NpcTalkDefaultRange,
+	Hook_KeyBind,
+
+	// Data pointers (4)
+	Data_ColorFog,
+	Data_ColorObject,
+	Data_ServChan,
+	Data_FpsSleepTimer,
+
+	// Resolution (4)
+	Res_WindowBase,
+	Res_FuncAddy,
+	Res_CheckAddress,
+	Res_HookAddy,
+
+	// Constructor layout patches (3) - resolved via findPatternByImmediate, not AddressBook
+	Patch_CharInfoBaseOffset,
+	Patch_CharInfoCenterWidth,
+	Patch_CharInfoRightPanelX,
+
+	// Function pointers (2)
+	Func_ScrollBarNext,
+	Func_ScrollBarPrevious,
+
+	_COUNT
+};

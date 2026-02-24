@@ -1,7 +1,7 @@
 #include "StuffRarityManager.h"
 #include "DefaultRarityTextStyle.h"
 #include "DefaultRarityTextVnum.h"
-#include "../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../Resolver/AddressBook.h"
 #include "../../../../../MemoryHelper/Patch.h"
 #include "../../../../Properties/Logical/String.h"
 #include "../../../GameFileManager/NScliManager/NScliManager.h"
@@ -236,10 +236,7 @@ void StuffRarityManager::tick() noexcept
 bool StuffRarityManager::initializeRarityTextStyleDisplay() noexcept
 {
 	{
-		auto pattern = PatternScan(
-			"\x0f\xbf\xc0\x83\xc0\x02\x83\xf8\x0a",
-			"xxxxxxxxx", 3
-		);
+		auto pattern = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextStyle);
 		if (pattern == nullptr)
 		{
 			Logger::Error("Failed scanning pattern");
@@ -254,10 +251,7 @@ bool StuffRarityManager::initializeRarityTextStyleDisplay() noexcept
 		}
 	}
 	{
-		auto pattern = PatternScan(
-			"\x33\xc9\x33\xd2\x8b\xc3\xe8\x00\x00\x00\x00\x8b\x00\x00\x00\x00\x00\xc7\x40\x02\xff\xff\xff\xff\x8b\x00\x00",
-			"xxxxxxx????x?????xxxxxxxx??", 17
-		);
+		auto pattern = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityResetTextStyle);
 		if (pattern == nullptr)
 		{
 			Logger::Error("Failed scanning pattern");
@@ -280,10 +274,7 @@ bool StuffRarityManager::initializeRarityTextStyleDisplay() noexcept
 
 bool StuffRarityManager::initializeRarityTextDisplayHover() noexcept
 {
-	auto pattern = PatternScan(
-		"\x0f\xbf\xc3\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\xff\x75\xfc\x56",
-		"xxxxx????xxxxxxxx", 3
-	);
+	auto pattern = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextDisplayHover);
 	if (pattern == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");
@@ -301,10 +292,7 @@ bool StuffRarityManager::initializeRarityTextDisplayHover() noexcept
 	Logger::Log("jmpbackRarityTextHover = %x", jmpbackRarityTextHover);
 
 	// Also need to NOP the "if (rarity < -2 || rarity > 8)" condition and its body
-	auto patternIf = PatternScan(
-		"\x64\xff\x30\x64\x89\x20\x66\x83\xfb\xfe\x7c\x00\x66\x83\xfb\x08\x7e\x00",
-		"xxxxxxxxxxx?xxxxx?", 6
-	);
+	auto patternIf = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextDisplayHoverIf);
 	if (patternIf == nullptr)
 	{
 		Logger::Error("Failed scanning patternIf");
@@ -324,10 +312,7 @@ bool StuffRarityManager::initializeRarityTextDisplayHover() noexcept
 bool StuffRarityManager::initializeRarityTextDisplaySheet() noexcept
 {
 	{
-		auto patternArmor = PatternScan(
-			"\xba\x11\x00\x00\x00\x8b\xc6\x8b\x38\xff\x57\x0c\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x12\x00\x00\x00\x8b\xc6",
-			"xxxxxxxxxxxxx?????xxx????xx????xxxxx????x?????xxxxxxx", 25
-		);
+		auto patternArmor = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextSheetArmor);
 		if (patternArmor == nullptr)
 		{
 			Logger::Error("Failed scanning patternArmor");
@@ -345,10 +330,7 @@ bool StuffRarityManager::initializeRarityTextDisplaySheet() noexcept
 		Logger::Log("jmpbackRarityTextSheetArmor = %x", jmpbackRarityTextSheetArmor);
 	}
 	{
-		auto patternMainWeapon = PatternScan(
-			"\xba\x0b\x00\x00\x00\x8b\xc6\x8b\x38\xff\x00\x00\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x0c\x00\x00\x00\x8b\xc6",
-			"xxxxxxxxxx??x?????xxx????xx????xx??x????x?????xxxxxxx", 25
-		);
+		auto patternMainWeapon = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextSheetMainWeapon);
 		if (patternMainWeapon == nullptr)
 		{
 			Logger::Error("Failed scanning patternMainWeapon");
@@ -366,10 +348,7 @@ bool StuffRarityManager::initializeRarityTextDisplaySheet() noexcept
 		Logger::Log("jmpbackRarityTextSheetMainWeapon = %x", jmpbackRarityTextSheetMainWeapon);
 	}
 	{
-		auto patternSecondaryWeapon = PatternScan(
-			"\xba\x0e\x00\x00\x00\x8b\xc6\x8b\x38\xff\x00\x00\x8b\x00\x00\x00\x00\x00\x33\xd2\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\xff\x74\x82\x08\x68\x00\x00\x00\x00\x8d\x00\x00\x00\x00\x00\xba\x0f\x00\x00\x00\x8b\xc6",
-			"xxxxxxxxxx??x?????xxx????xx????xx??x????x?????xxxxxxx", 25
-		);
+		auto patternSecondaryWeapon = (void*)AddressBook::Get().GetRaw(AddressId::Hook_RarityTextSheetSecondaryWeapon);
 		if (patternSecondaryWeapon == nullptr)
 		{
 			Logger::Error("Failed scanning patternSecondaryWeapon");

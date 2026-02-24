@@ -2,7 +2,7 @@
 #include "DefaultWeaponGlow.h"
 #include "../../../../DelphiClasses/TMapPlayerObj.h"
 #include "../../../../../MemoryHelper/Patch.h"
-#include "../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../Resolver/AddressBook.h"
 
 namespace
 {
@@ -66,10 +66,7 @@ WeaponManager::WeaponManager(const WeaponManagerConfig& Config) noexcept
 
 bool WeaponManager::initialize() noexcept
 {
-	auto patternAddrUpgradeRarityDisplay = PatternScan(
-		"\x53\x85\xc0\x0f\x84\xee\x04\x00\x00\x80\xb8\x06\x02\x00\x00\x00\x0f\x87\xe1\x04\x00\x00\x80\xfa\x09\x73\x00",
-		"xxxxx????x??????xx????xx?x?", 22
-	);
+	auto patternAddrUpgradeRarityDisplay = (void*)AddressBook::Get().GetRaw(AddressId::Hook_WeaponUpgradeRarityDisplay);
 	if (patternAddrUpgradeRarityDisplay == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");
@@ -83,10 +80,7 @@ bool WeaponManager::initialize() noexcept
 		return false;
 	}
 
-	jmpbackUpgradeRarityDisplay = (uintptr_t)PatternScan("\x5B\xC3",
-		"xx", 0,
-		(uint32_t)patternAddrUpgradeRarityDisplay // I want the pattern that follows patternAddrWings - I don't want the first one met
-	);
+	jmpbackUpgradeRarityDisplay = AddressBook::Get().GetRaw(AddressId::Hook_WeaponJmpback);
 	if (jmpbackUpgradeRarityDisplay == NULL)
 	{
 		Logger::Error("Failed scanning pattern");

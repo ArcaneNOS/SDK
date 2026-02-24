@@ -1,7 +1,7 @@
 #include "WingManager.h"
 #include "DefaultWing.h"
 #include "../../../../../../MemoryHelper/Patch.h"
-#include "../../../../../../MemoryHelper/PatternScan.h"
+#include "../../../../../../Resolver/AddressBook.h"
 #include "../../../../../DelphiClasses/TNTSpecialWingFx.h"
 
 namespace
@@ -76,10 +76,7 @@ WingManager::WingManager(const WingManagerConfig& Config) noexcept
 
 bool WingManager::initialize() noexcept
 {
-	auto patternAddrWings = PatternScan(
-		"\x55\x8b\xec\x83\xc4\x00\x53\x84\xd2\x74\x00\x83\xc4\x00\xe8\x00\x00\x00\x00\x88\x40\x00\x8b\xd8\x8b\x40\x00\x8b\xd0\x83\xfa\x00",
-		"xxxxx?xxxx?xx?x????x??xxx??xxxx?", 29
-	);
+	auto patternAddrWings = (void*)AddressBook::Get().GetRaw(AddressId::Hook_WingDisplay);
 	if (patternAddrWings == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");
@@ -93,10 +90,7 @@ bool WingManager::initialize() noexcept
 		return false;
 	}
 
-	jmpback = (uintptr_t)PatternScan("\x6a\xff\x33\xc9\x33\xd2",
-		"xxxxxx", 0,
-		(uint32_t)patternAddrWings // I want the pattern that follows patternAddrWings - I don't want the first one met
-	);
+	jmpback = AddressBook::Get().GetRaw(AddressId::Hook_WingJmpback);
 	if (jmpback == NULL)
 	{
 		Logger::Error("Failed scanning pattern");

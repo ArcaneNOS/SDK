@@ -20,9 +20,5 @@ void Fps::SetFps(int Fps)
 
 void Fps::GetAddress()
 {
-	address = *(uintptr_t*)PatternScan(
-		"\xA3\x60\xC7\x6F\x00\xEB\x0A",
-		"x????xx",
-		1
-	);
+	address = AddressBook::Get().GetResolved(AddressId::Data_FpsSleepTimer);
 }

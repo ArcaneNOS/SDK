@@ -2,7 +2,7 @@
 #include "TObject.h"
 #include "TLBSCamera.h"
 #include "../Properties/Logical/MapGrid.h"
-#include "../../MemoryHelper/PatternScan.h"
+#include "../../Resolver/AddressBook.h"
 #include "../../Utils/Logger.h"
 #pragma pack(push, 1)
 
@@ -19,29 +19,7 @@ public:
 
 	[[nodiscard]] static TSceneManager* getNtInstance()
 	{
-		static void* patternAddr = nullptr;
-
-		if (patternAddr == nullptr)
-		{
-			auto _ = Logger::PushPopModuleName(NAME.data());
-
-			patternAddr = PatternScan(
-				"\xA1\x00\x00\x00\x00\x00\x00\x00\x00\x58\x00\x0F\x84\xBF",
-				"x????????xxxxx", 1
-			);
-			if (patternAddr == nullptr)
-			{
-				Logger::Error("Failed scanning pattern");
-				return nullptr;
-			}
-			Logger::Log("patternAddr = %x", patternAddr);
-
-			Logger::Success("Successfully initialized");
-		}
-		
-		// Note: if it gets delete-d and new-ed, a refresh of the dereferenced address will be required.
-		// Since I don't know if this object ever gets deleted (I HIGHLY doubt it), I am not handling it.
-		return ***(TSceneManager****)patternAddr;
+		return AddressBook::Get().Get<TSceneManager*>(AddressId::Singleton_TSceneManager);
 	}
 
 private:

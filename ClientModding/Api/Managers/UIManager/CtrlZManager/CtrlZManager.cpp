@@ -1,5 +1,5 @@
 #include "CtrlZManager.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../../../MemoryHelper/Patch.h"
 
 CtrlZManager::CtrlZManager(const CtrlZManagerConfig& Config) noexcept
@@ -14,10 +14,7 @@ bool CtrlZManager::initialize() noexcept
 		return true;
 	}
 
-	auto pattern = PatternScan(
-		"\x53\x8b\xda\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\x8b\x12\x8b\x00\x00\x8b\x0d\x00\x00\x00\x00",
-		"xxxx????xx????xxx??xx????", 16
-	);
+	auto pattern = (void*)AddressBook::Get().GetRaw(AddressId::Hook_CtrlZ);
 	if (pattern == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");

@@ -1,5 +1,5 @@
 #include "ServChanManager.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 
 ServChanManager::ServChanManager(const ServChanManagerConfig& Config) noexcept
 	: Manager(Config, "ServChanManager")
@@ -7,29 +7,10 @@ ServChanManager::ServChanManager(const ServChanManagerConfig& Config) noexcept
 
 bool ServChanManager::initialize() noexcept
 {
-	auto patternAddr = PatternScan(
-		"\xa1\x00\x00\x00\x00\x66\x8b\x00\x8b\x15\x00\x00\x00\x00\x66\x89\x02",
-		"x????xx?xx????xxx", 10
-	);
-	if (patternAddr == nullptr)
-	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("patternAddr = %x", patternAddr);
-
-	address = *(uintptr_t*)patternAddr;
+	address = AddressBook::Get().GetResolved(AddressId::Data_ServChan);
 	if (address == NULL)
 	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("address = %x", address);
-
-	address = *(uintptr_t*)address;
-	if (address == NULL)
-	{
-		Logger::Error("Failed scanning pattern");
+		Logger::Error("Failed resolving ServChan address");
 		return false;
 	}
 	Logger::Log("address = %x", address);

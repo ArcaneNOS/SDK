@@ -1,5 +1,5 @@
 #include "GameOptionWidget.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../UI/UI.h"
 #include "../../UI/KeyBindWidget.h"
 
@@ -525,19 +525,7 @@ void GameOptionWidget::makeBeautiful()
 
 void GameOptionWidget::getAddresses()
 {
-	auto address = PatternScan(
-		"\xa1\x00\x00\x00\x00\x8b\x00\x8b\x10\xff\x52\x00\x33\xd2",
-		"x????xxxxxx?xx",
-		1
-	);
-
-	if (!address)
-	{
-		gameOptionWidget = nullptr;
-		return;
-	}
-
-	gameOptionWidget = ***(TNTGameOptionWidget****)address;
+	gameOptionWidget = AddressBook::Get().Get<TNTGameOptionWidget*>(AddressId::Widget_TNTGameOptionWidget);
 }
 
 void GameOptionWidget::on_fpsComboBoxArrowButton_clicked()

@@ -1,5 +1,5 @@
 #include "NScliManager.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../../../MemoryHelper/Patch.h"
 #include "../../../DelphiClasses/TNTConstStringList.h"
 #include <map>
@@ -75,10 +75,7 @@ const char* NScliManager::GetConstString(int32_t Vnum) noexcept
 
 bool NScliManager::initialize() noexcept
 {
-	auto pattern = PatternScan(
-		"\x75\x00\x53\x56\x57\x8b\xd8\x8d\x00\x00\x33\xc0\x55",
-		"x?xxxxxx??xxx", 2
-	);
+	auto pattern = (void*)AddressBook::Get().GetRaw(AddressId::Hook_NScliDataNOS);
 	if (pattern == nullptr)
 	{
 		Logger::Error("Failed scanning pattern");

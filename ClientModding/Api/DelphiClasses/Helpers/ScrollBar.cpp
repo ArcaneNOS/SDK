@@ -1,5 +1,5 @@
 #include "ScrollBar.h"
-#include "../../../MemoryHelper/PatternScan.h"
+#include "../../../Resolver/AddressBook.h"
 
 namespace
 {
@@ -11,32 +11,26 @@ namespace
 
 	uintptr_t getNextButtonFunc()
 	{
-		uintptr_t* patternAddr = (uintptr_t*)PatternScan("\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\x8b\xcb\xb2\x01",
-			"xxxxxxxxxxxxxxxxxx????xxxx",
-			18
-		);
-		if (patternAddr == nullptr || *(uintptr_t*)patternAddr == NULL)
+		uintptr_t addr = AddressBook::Get().GetResolved(AddressId::Func_ScrollBarNext);
+		if (addr == NULL)
 		{
 			Logger::Error("ScrollBar::getNextButtonFunc() pattern is not valid");
 			return NULL;
 		}
-		Logger::Log("ScrollBar::getNextButtonFunc() %x", *(uintptr_t*)patternAddr);
-		return *(uintptr_t*)patternAddr;
+		Logger::Log("ScrollBar::getNextButtonFunc() %x", addr);
+		return addr;
 	}
 
 	uintptr_t getPreviousButtonFunc()
 	{
-		uintptr_t* patternAddr = (uintptr_t*)PatternScan("\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\xc6\x43\x74\x01\x8b\xc3",
-			"xxxxxxxxxxxxxxxxxx????xxxxxx",
-			18
-		);
-		if (patternAddr == nullptr || *(uintptr_t*)patternAddr == NULL)
+		uintptr_t addr = AddressBook::Get().GetResolved(AddressId::Func_ScrollBarPrevious);
+		if (addr == NULL)
 		{
 			Logger::Error("ScrollBar::getPreviousButtonFunc() pattern is not valid");
 			return NULL;
 		}
-		Logger::Log("ScrollBar::getPreviousButtonFunc() %x", *(uintptr_t*)patternAddr);
-		return *(uintptr_t*)patternAddr;
+		Logger::Log("ScrollBar::getPreviousButtonFunc() %x", addr);
+		return addr;
 	}
 }
 

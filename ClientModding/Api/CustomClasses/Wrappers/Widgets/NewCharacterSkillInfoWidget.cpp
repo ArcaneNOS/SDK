@@ -1,5 +1,5 @@
 #include "NewCharacterSkillInfoWidget.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 
 NewCharacterSkillInfoWidget& NewCharacterSkillInfoWidget::getInstance()
 {
@@ -26,19 +26,7 @@ NewCharacterSkillInfoWidget::NewCharacterSkillInfoWidget()
 
 void NewCharacterSkillInfoWidget::getAddresses()
 {
-	auto address = PatternScan(
-		"\xa1\x00\x00\x00\x00\x8b\x00\x8b\x80\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x89\x45\x00\x8b\x45\x00\x83\x38\x00\x0f\x84",
-		"x????xxxx????x????xx?xx?xx?xx",
-		1
-	);
-
-	if (!address)
-	{
-		newCharacterSkillInfoWidget = nullptr;
-		return;
-	}
-
-	newCharacterSkillInfoWidget = ***(TNTNewCharacterSkillInfoWidget****)address;
+	newCharacterSkillInfoWidget = AddressBook::Get().Get<TNTNewCharacterSkillInfoWidget*>(AddressId::Widget_TNTNewCharacterSkillInfoWidget);
 }
 
 void NewCharacterSkillInfoWidget::addCooldownLabels()

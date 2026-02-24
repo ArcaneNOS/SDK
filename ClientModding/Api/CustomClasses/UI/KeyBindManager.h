@@ -1,6 +1,6 @@
 #pragma once
 #include "../../../MemoryHelper/TrampolineHook.h"
-#include "../../../MemoryHelper/PatternScan.h"
+#include "../../../Resolver/AddressBook.h"
 #include "../../../MemoryHelper/Patch.h"
 #include "../../Enums/KeyCode.h"
 #include "../../Enums/KeyModifier.h"

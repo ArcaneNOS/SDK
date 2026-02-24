@@ -1,6 +1,6 @@
 #pragma once
 #include "TObject.h"
-#include "../../MemoryHelper/PatternScan.h"
+#include "../../Resolver/AddressBook.h"
 #include "../../Utils/Logger.h"
 #include "TMapPlayerObj.h"
 #include "TList.h"
@@ -11,25 +11,7 @@ class TPlayerObjManager : public TObject
 public:
 	[[nodiscard]] static TPlayerObjManager* getNtInstance()
 	{
-		auto _ = Logger::PushPopModuleName("TPlayerObjManager");
-
-		static void* patternAddr = nullptr;
-
-		if (patternAddr == nullptr)
-		{
-			patternAddr = PatternScan(
-				"\x50\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x33\xd2\x33\xc0\xe8\x00\x00\x00\x00\x8b\xd0\xa1\x00\x00\x00\x00",
-				"xx?x?x?x?x?x?xxxxx????xxx????", 25);
-			if (patternAddr == nullptr)
-			{
-				Logger::Error("Failed scanning pattern");
-				return nullptr;
-			}
-			Logger::Log("patternAddr = %x", patternAddr);
-		}
-
-		Logger::Success("Successfully initialized");
-		return ***(TPlayerObjManager****)patternAddr;
+		return AddressBook::Get().Get<TPlayerObjManager*>(AddressId::Singleton_TPlayerObjManager);
 	}
 
 	void setNpcTalkRange(int16_t Value) { npcTalkRange = Value; }

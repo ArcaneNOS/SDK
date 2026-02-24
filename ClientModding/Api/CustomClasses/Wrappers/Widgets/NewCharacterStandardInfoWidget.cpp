@@ -1,4 +1,5 @@
 #include "NewCharacterStandardInfoWidget.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../../../MemoryHelper/PatternScan.h"
 #include "../../../../MemoryHelper/Patch.h"
 #include "../../../../Utils/Logger.h"
@@ -368,16 +369,7 @@ NewCharacterStandardInfoWidget::NewCharacterStandardInfoWidget()
 
 void NewCharacterStandardInfoWidget::getAddresses()
 {
-    auto address = PatternScan(
-        "\xA1\x00\x00\x00\x00\xE8\x00\x00\x00\x00\x66\xBA\x24\x00\xA1\x00\x00\x00\x00\xE8\x00\x00\x00\x00",
-        "x????x????xxxxx????x????", 1);
-
-    if (address == nullptr)
-    {
-        characterStandardInfoWidget = nullptr;
+    characterStandardInfoWidget = AddressBook::Get().Get<TNTNewCharacterStandardInfoWidget*>(AddressId::Widget_TNTNewCharacterStandardInfoWidget);
+    if (characterStandardInfoWidget == nullptr)
         Logger::Log("Failed to resolve TNTNewCharacterStandardInfoWidget");
-        return;
-    }
-
-    characterStandardInfoWidget = **(TNTNewCharacterStandardInfoWidget***)address;
 }

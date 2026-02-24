@@ -1,5 +1,5 @@
 #include "ColorManager.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 
 ColorManager::ColorManager(const ColorManagerConfig& Config) noexcept
 	: Manager(Config, "ColorManager")
@@ -26,29 +26,10 @@ void ColorManager::tick() noexcept
 
 bool ColorManager::initializeFog() noexcept
 {
-	auto patternAddr = PatternScan(
-		"\x80\x3D\x00\x00\x00\x00\x00\x74\x00\xA1\x00\x00\x00\x00\x8B\x00\x50\x6A",
-		"xx????xx?x????xxxx", 10
-	);
-	if (patternAddr == nullptr)
-	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("patternAddr = %x", patternAddr);
-
-	fogAddress = *(uintptr_t*)patternAddr;
+	fogAddress = AddressBook::Get().GetResolved(AddressId::Data_ColorFog);
 	if (fogAddress == NULL)
 	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("fogAddress = %x", fogAddress);
-
-	fogAddress = *(uintptr_t*)fogAddress;
-	if (fogAddress == NULL)
-	{
-		Logger::Error("Failed scanning pattern");
+		Logger::Error("Failed resolving ColorFog address");
 		return false;
 	}
 	Logger::Log("fogAddress = %x", fogAddress);
@@ -58,29 +39,10 @@ bool ColorManager::initializeFog() noexcept
 
 bool ColorManager::initializeObject() noexcept
 {
-	auto patternAddr = PatternScan(
-		"\xA5\xA5\xA5\xA5\x5F\x5E\xA1\x00\x00\x00\x00\x56\x57\x8B\xF7\x8D\x78\x04\xA5\xA5\xA5\xA5\x5F\x5E",
-		"xxxxxxx????xxxxxxxxxxxxx", 7
-	);
-	if (patternAddr == nullptr)
-	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("patternAddr = %x", patternAddr);
-
-	objectAddress = *(uintptr_t*)patternAddr;
+	objectAddress = AddressBook::Get().GetResolved(AddressId::Data_ColorObject);
 	if (objectAddress == NULL)
 	{
-		Logger::Error("Failed scanning pattern");
-		return false;
-	}
-	Logger::Log("objectAddress = %x", objectAddress);
-
-	objectAddress = *(uintptr_t*)objectAddress;
-	if (objectAddress == NULL)
-	{
-		Logger::Error("Failed scanning pattern");
+		Logger::Error("Failed resolving ColorObject address");
 		return false;
 	}
 	Logger::Log("objectAddress = %x", objectAddress);

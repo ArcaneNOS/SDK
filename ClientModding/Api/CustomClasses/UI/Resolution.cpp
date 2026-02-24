@@ -67,29 +67,13 @@ void Resolution::SetResolution(int resolutionID)
 
 void Resolution::getAddresses()
 {
-	windowBase = **(WindowBase***)PatternScan(
-		"\x8B\x1D\x00\x00\x00\x00\x8A\x1B\xA1\x00\x00\x00\x00",
-		"xx????xxx????",
-		2
-	);
+	windowBase = (WindowBase*)AddressBook::Get().GetResolved(AddressId::Res_WindowBase);
 
-	funcAddy = (DWORD)PatternScan(
-		"\x53\x8b\xda\xe8\x00\x00\x00\x00\x8b\xd3\xe8\x00\x00\x00\x00\x8b\x0d",
-		"xxxx????xxx????xx",
-		0
-	);
+	funcAddy = (DWORD)AddressBook::Get().GetRaw(AddressId::Res_FuncAddy);
 
-	checkAddress = (DWORD)PatternScan(
-		"\x83\xe8\x00\x73\x00\x89\x35",
-		"xx?x?xx",
-		2
-	);
+	checkAddress = (DWORD)AddressBook::Get().GetRaw(AddressId::Res_CheckAddress);
 
-	hookAddy = (DWORD)PatternScan(
-		"\x8b\x14\xc5\x00\x00\x00\x00\x8b\x0d\x00\x00\x00\x00\x89\x11\x8b\x04\xc5",
-		"xxx????xx????xxxxx",
-		0
-	);
+	hookAddy = (DWORD)AddressBook::Get().GetRaw(AddressId::Res_HookAddy);
 
 	PatchSingleByte((BYTE*)checkAddress, (BYTE)'\x20'); // Set number of max resolutions to 0x20 = 32
 	Hook((void*)hookAddy, resolutionHook, HOOK_SIZE);

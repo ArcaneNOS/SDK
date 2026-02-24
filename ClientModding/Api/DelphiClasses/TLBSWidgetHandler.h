@@ -1,6 +1,6 @@
 #pragma once
 #include "TGameRootWidget.h"
-#include "../../MemoryHelper/PatternScan.h"
+#include "../../Resolver/AddressBook.h"
 #pragma pack(push, 1)
 
 class TLBSWidgetHandler : public TObject
@@ -20,29 +20,7 @@ public:
 
 	static TLBSWidgetHandler* getNtInstance()
 	{
-		static void* patternAddr = nullptr;
-
-		if (patternAddr == nullptr)
-		{
-			auto _ = Logger::PushPopModuleName(NAME.data());
-
-			patternAddr = PatternScan(
-				"\x83\x3d\x00\x00\x00\x00\x00\x74\x0a\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3",
-				"xx????xxxx????x????x", 2
-			);
-			if (patternAddr == nullptr)
-			{
-				Logger::Error("Fail scanning pattern");
-				return nullptr;
-			}
-			Logger::Log("patternAddr = %x", patternAddr);
-
-			Logger::Success("Successfully initialized");
-		}
-
-		// Note: if it gets delete-d and new-ed, a refresh of the dereferenced address will be required.
-		// Since I don't know if this object ever gets deleted (I HIGHLY doubt it), I am not handling it.
-		return **(TLBSWidgetHandler***)patternAddr;
+		return AddressBook::Get().Get<TLBSWidgetHandler*>(AddressId::Singleton_TLBSWidgetHandler);
 	}
 
 private:

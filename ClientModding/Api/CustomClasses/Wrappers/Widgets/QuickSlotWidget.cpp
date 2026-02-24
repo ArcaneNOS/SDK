@@ -1,5 +1,5 @@
 #include "QuickSlotWidget.h"
-#include "../../../../MemoryHelper/PatternScan.h"
+#include "../../../../Resolver/AddressBook.h"
 #include "../../../../Utils/Logger.h"
 
 QuickSlotWidget& QuickSlotWidget::getInstance()
@@ -36,21 +36,13 @@ QuickSlotWidget::QuickSlotWidget()
 
 void QuickSlotWidget::getAddress()
 {
-	auto address = PatternScan(
-		"\xa1\x00\x00\x00\x00\x8b\x00\x8b\x13\xe8\x00\x00\x00\x00\xa1",
-		"x????xxxxx????x",
-		1
-	);
-
-	if (!address)
+	quickSlotWidget = AddressBook::Get().Get<TNTQuickSlotWidget*>(AddressId::Widget_TNTQuickSlotWidget);
+	if (!quickSlotWidget)
 	{
-		quickSlotWidget = nullptr;
 		Logger::Log("Failed loading QuickSlotWidget address");
 		return;
 	}
-
-	quickSlotWidget = ***(TNTQuickSlotWidget****)address;
-	Logger::Log("QuickSlotWidget pattern address: %x - widget address: %x", address, quickSlotWidget);
+	Logger::Log("QuickSlotWidget address: %x", quickSlotWidget);
 }
 
 void QuickSlotWidget::addCooldownLabels()
