@@ -1,5 +1,6 @@
 #include "NewCharacterStandardInfoWidget.h"
 #include "../../../../Resolver/AddressBook.h"
+#include "../../../../Resolver/PatternRegistry.h"
 #include "../../../../MemoryHelper/PatternScan.h"
 #include "../../../../MemoryHelper/Patch.h"
 #include "../../../../Utils/Logger.h"
@@ -37,27 +38,6 @@ namespace
     constexpr std::uint16_t kOrigIndentedX = 0x102; // 258 - indented stat rows
     constexpr std::uint16_t kOrigBottomLeftX = 0x10A; // 266 - bottom-left pair
     constexpr std::uint16_t kOrigBottomRightX = 0x14C; // 332 - bottom-right pair
-
-    constexpr std::uint32_t kConstructorBaseOffsetOld = 0x1D;
-    constexpr std::uint32_t kConstructorCenterWidthOld = 0x8F;
-    constexpr std::uint32_t kConstructorRightPanelXOld = 0x17D;
-
-    // Anchored from FUN_0064e264 blocks around 0x0064E2B9 / 0x0064E530 / 0x0064E5B7.
-    // Compact signatures: wildcard only patch immediates and rel32 call targets.
-    constexpr const char* kConstructorBaseOffsetPattern =
-        "\xC7\x45\xE8\x00\x00\x00\x00\x68\xBB\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\x8B\x4D\xE8\x81\xC1\x34\x02\x00\x00";
-    constexpr const char* kConstructorBaseOffsetMask = "xxx????xxxxxxxxxxxxxxxxxxxxx";
-    constexpr std::size_t kConstructorBaseOffsetImmediateOffset = 3;
-
-    constexpr const char* kConstructorCenterWidthPattern =
-        "\x68\x2D\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\xB9\x00\x00\x00\x00\xBA\x2B\x00\x00\x00\xB8\xED\x00\x00\x00\xE8\x00\x00\x00\x00";
-    constexpr const char* kConstructorCenterWidthMask = "xxxxxxxxxxxxx????xxxxxxxxxxx????";
-    constexpr std::size_t kConstructorCenterWidthImmediateOffset = 13;
-
-    constexpr const char* kConstructorRightPanelXPattern =
-        "\x68\x2D\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\xB9\xA8\x00\x00\x00\xBA\x2B\x00\x00\x00\xB8\x00\x00\x00\x00\xE8\x00\x00\x00\x00";
-    constexpr const char* kConstructorRightPanelXMask = "xxxxxxxxxxxxxxxxxxxxxxx????x????";
-    constexpr std::size_t kConstructorRightPanelXImmediateOffset = 23;
 
     template <typename T>
     inline T* readPtr(void* base, uintptr_t offset)
@@ -222,13 +202,23 @@ bool NewCharacterStandardInfoWidget::patchConstructorLayout()
     static bool success = false;
     if (success) return true;
 
-    const std::uint32_t newBaseOffset = kConstructorBaseOffsetOld + kMainShiftX;
-    const std::uint32_t newCenterWidth = kConstructorCenterWidthOld + kRightSectionShiftX;
-    const std::uint32_t newRightPanelX = kConstructorRightPanelXOld + kRightSectionShiftX;
+    const auto* baseEntry = PatternRegistry::FindImmediatePatch(AddressId::Patch_CharInfoBaseOffset);
+    const auto* centerEntry = PatternRegistry::FindImmediatePatch(AddressId::Patch_CharInfoCenterWidth);
+    const auto* rightEntry = PatternRegistry::FindImmediatePatch(AddressId::Patch_CharInfoRightPanelX);
 
-    auto* baseOffsetInsn = findPatternByImmediate(kConstructorBaseOffsetPattern, kConstructorBaseOffsetMask, kConstructorBaseOffsetImmediateOffset, kConstructorBaseOffsetOld, newBaseOffset);
-    auto* centerWidthInsn = findPatternByImmediate(kConstructorCenterWidthPattern, kConstructorCenterWidthMask, kConstructorCenterWidthImmediateOffset, kConstructorCenterWidthOld, newCenterWidth);
-    auto* rightPanelXInsn = findPatternByImmediate(kConstructorRightPanelXPattern, kConstructorRightPanelXMask, kConstructorRightPanelXImmediateOffset, kConstructorRightPanelXOld, newRightPanelX);
+    if (baseEntry == nullptr || centerEntry == nullptr || rightEntry == nullptr)
+    {
+        Logger::Error("CharacterInfo pre-init patch: registry entries missing");
+        return false;
+    }
+
+    const std::uint32_t newBaseOffset = baseEntry->oldValue + kMainShiftX;
+    const std::uint32_t newCenterWidth = centerEntry->oldValue + kRightSectionShiftX;
+    const std::uint32_t newRightPanelX = rightEntry->oldValue + kRightSectionShiftX;
+
+    auto* baseOffsetInsn = findPatternByImmediate(baseEntry->bytes, baseEntry->mask, baseEntry->immediateOffset, baseEntry->oldValue, newBaseOffset);
+    auto* centerWidthInsn = findPatternByImmediate(centerEntry->bytes, centerEntry->mask, centerEntry->immediateOffset, centerEntry->oldValue, newCenterWidth);
+    auto* rightPanelXInsn = findPatternByImmediate(rightEntry->bytes, rightEntry->mask, rightEntry->immediateOffset, rightEntry->oldValue, newRightPanelX);
 
     if (baseOffsetInsn == nullptr || centerWidthInsn == nullptr || rightPanelXInsn == nullptr)
     {
@@ -240,9 +230,9 @@ bool NewCharacterStandardInfoWidget::patchConstructorLayout()
     Logger::Log("CharacterInfo pre-init scan: base=%p center=%p right=%p",
         baseOffsetInsn, centerWidthInsn, rightPanelXInsn);
 
-    const bool patchedBaseOffset = patchImmediate(baseOffsetInsn + kConstructorBaseOffsetImmediateOffset, kConstructorBaseOffsetOld, newBaseOffset, "baseOffset");
-    const bool patchedCenterWidth = patchImmediate(centerWidthInsn + kConstructorCenterWidthImmediateOffset, kConstructorCenterWidthOld, newCenterWidth, "centerWidth");
-    const bool patchedRightPanelX = patchImmediate(rightPanelXInsn + kConstructorRightPanelXImmediateOffset, kConstructorRightPanelXOld, newRightPanelX, "rightPanelX");
+    const bool patchedBaseOffset = patchImmediate(baseOffsetInsn + baseEntry->immediateOffset, baseEntry->oldValue, newBaseOffset, "baseOffset");
+    const bool patchedCenterWidth = patchImmediate(centerWidthInsn + centerEntry->immediateOffset, centerEntry->oldValue, newCenterWidth, "centerWidth");
+    const bool patchedRightPanelX = patchImmediate(rightPanelXInsn + rightEntry->immediateOffset, rightEntry->oldValue, newRightPanelX, "rightPanelX");
 
     // Patch TextPosition X coordinates in all 3 constructor blocks.
     const std::uint16_t newStatX = kOrigStatX + kTextPositionShiftX;

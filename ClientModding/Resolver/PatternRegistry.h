@@ -1,10 +1,18 @@
 #pragma once
 #include "PatternEntry.h"
+#include "ResolutionDefs.h"
 #include <cstdint>
 
 // ============================================================================
-// SINGLE SOURCE OF TRUTH: All byte patterns for the NosTale client.
+// SINGLE SOURCE OF TRUTH: All address resolution strategies for the NosTale client.
 // When the client updates, ONLY this file needs to be modified.
+//
+// Strategies:
+//   - Byte patterns (kEntries)           : traditional pattern scan
+//   - VMT singletons (kSingletonEntries) : .data scan via known VMT
+//   - IAT xrefs (kIATXrefEntries)        : IAT import tracing
+//   - VMT method+offset (kVmtMethodEntries) : VMT index + offset
+//   - Immediate patches (kImmediatePatchEntries) : scan + validate immediate value
 // ============================================================================
 
 class PatternRegistry
@@ -17,30 +25,6 @@ class PatternRegistry
 	static Registry& registry()
 	{
 		static const PatternRegistryEntry kEntries[] = {
-
-			// ================================================================
-			// Singletons (5) - global game object instances
-			// ================================================================
-
-			{ AddressId::Singleton_TSceneManager, "TSceneManager", true,
-				{ "\xA1\x00\x00\x00\x00\x00\x00\x00\x00\x58\x00\x0F\x84\xBF",
-				  "x????????xxxxx", 1, AddressId::_COUNT }, 3 },
-
-			{ AddressId::Singleton_TPlayerObjManager, "TPlayerObjManager", true,
-				{ "\x50\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x6a\x00\x33\xd2\x33\xc0\xe8\x00\x00\x00\x00\x8b\xd0\xa1\x00\x00\x00\x00",
-				  "xx?x?x?x?x?x?xxxxx????xxx????", 25, AddressId::_COUNT }, 3 },
-
-			{ AddressId::Singleton_TLBSWidgetHandler, "TLBSWidgetHandler", true,
-				{ "\x83\x3d\x00\x00\x00\x00\x00\x74\x0a\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3",
-				  "xx????xxxx????x????x", 2, AddressId::_COUNT }, 2 },
-
-			{ AddressId::Singleton_TNTConsignmentWidget, "TNTConsignmentWidget", true,
-				{ "\x66\xba\x0a\x00\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00\x66\xba\x0a\x00\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00",
-				  "xxxxx????x????xxxxx????x????", 5, AddressId::_COUNT }, 2 },
-
-			{ AddressId::Singleton_TNTCItemDataList, "TNTCItemDataList", true,
-				{ "\xe8\x00\x00\x00\x00\x8b\x55\xa0\x58\xe8\x00\x00\x00\x00\x75\x00\xa1\x00\x00\x00\x00\x8b\x10\xff\x52\x08\x8b\xd7\xa1\x00\x00\x00\x00\xe8\x00\x00\x00\x00",
-				  "x????xxxxx????x?x????xxxxxxxx????x????", 17, AddressId::_COUNT }, 2 },
 
 			// ================================================================
 			// Widgets (5) - UI widget instance pointers
@@ -239,7 +223,106 @@ class PatternRegistry
 		return r;
 	}
 
+	// ================================================================
+	// VMT singleton entries - resolved via .data section scan
+	// ================================================================
+
+	static const VmtSingletonEntry* singletonRegistry(uint32_t& outCount)
+	{
+		static const VmtSingletonEntry kSingletonEntries[] = {
+			{ AddressId::Singleton_TSceneManager,       "TSceneManager",       "TSceneManager",       2 },
+			{ AddressId::Singleton_TPlayerObjManager,   "TPlayerObjManager",   "TPlayerObjManager",   2 },
+			{ AddressId::Singleton_TLBSWidgetHandler,   "TLBSWidgetHandler",   "TLBSWidgetHandler",   1 },
+			{ AddressId::Singleton_TNTConsignmentWidget, "TNTConsignmentWidget", "TNTConsignmentWidget", 1 },
+			{ AddressId::Singleton_TNTCItemDataList,    "TNTCItemDataList",    "TNTCItemDataList",    1 },
+		};
+
+		outCount = sizeof(kSingletonEntries) / sizeof(kSingletonEntries[0]);
+		return kSingletonEntries;
+	}
+
+	// ================================================================
+	// IAT xref entries - resolved via import table tracing
+	// (Placeholder: populated when IAT approach is confirmed for packets)
+	// ================================================================
+
+	static const IATXrefEntry* iatXrefRegistry(uint32_t& outCount)
+	{
+		static const IATXrefEntry kIATXrefEntries[] = {
+			// Uncomment if direct WinSock calls are confirmed:
+			// { AddressId::Hook_PacketSend, "PacketSend_IAT", "ws2_32.dll", "send", 0, true },
+			// { AddressId::Hook_PacketRecv, "PacketRecv_IAT", "ws2_32.dll", "recv", 0, true },
+
+			// Sentinel to ensure non-empty array
+			{ AddressId::_COUNT, nullptr, nullptr, nullptr, 0, false },
+		};
+
+		// Exclude sentinel from count
+		outCount = (sizeof(kIATXrefEntries) / sizeof(kIATXrefEntries[0])) - 1;
+		return kIATXrefEntries;
+	}
+
+	// ================================================================
+	// VMT method + offset entries - resolved via VMT index
+	// (Indices TBD via Ghidra one-shot analysis)
+	// ================================================================
+
+	static const VmtMethodOffsetEntry* vmtMethodRegistry(uint32_t& outCount)
+	{
+		static const VmtMethodOffsetEntry kVmtMethodEntries[] = {
+			// TODO: Fill in after Ghidra one-shot analysis determines vmtIndex + offset
+			// Example format:
+			// { AddressId::Hook_WeaponUpgradeRarityDisplay, "WeaponUpgradeRarityDisplay_VMT", "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_WeaponJmpback,              "WeaponJmpback_VMT",              "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_ArmorNopStart,              "ArmorNopStart_VMT",              "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_ArmorNopEnd,                "ArmorNopEnd_VMT",                "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_WingDisplay,                "WingDisplay_VMT",                "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_WingJmpback,                "WingJmpback_VMT",                "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_AuraDisplay,                "AuraDisplay_VMT",                "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_AuraJmpback,                "AuraJmpback_VMT",                "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextStyle,            "RarityTextStyle_VMT",            "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityResetTextStyle,       "RarityResetTextStyle_VMT",       "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextDisplayHover,     "RarityTextDisplayHover_VMT",     "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextDisplayHoverIf,   "RarityTextDisplayHoverIf_VMT",   "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextSheetArmor,       "RarityTextSheetArmor_VMT",       "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextSheetMainWeapon,  "RarityTextSheetMainWeapon_VMT",  "ClassName", vmtIndex, offset },
+			// { AddressId::Hook_RarityTextSheetSecondaryWeapon, "RarityTextSheetSecondaryWeapon_VMT", "ClassName", vmtIndex, offset },
+
+			// Sentinel to ensure non-empty array
+			{ AddressId::_COUNT, nullptr, nullptr, 0, 0 },
+		};
+
+		outCount = (sizeof(kVmtMethodEntries) / sizeof(kVmtMethodEntries[0])) - 1;
+		return kVmtMethodEntries;
+	}
+
+	// ================================================================
+	// Immediate patch entries - scan + validate/patch an immediate value
+	// Used by constructor layout patches (CharInfo widget resizing)
+	// ================================================================
+
+	static const ImmediatePatchEntry* immediatePatchRegistry(uint32_t& outCount)
+	{
+		static const ImmediatePatchEntry kImmediatePatchEntries[] = {
+			{ AddressId::Patch_CharInfoBaseOffset, "CharInfoBaseOffset",
+				"\xC7\x45\xE8\x00\x00\x00\x00\x68\xBB\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\x8B\x4D\xE8\x81\xC1\x34\x02\x00\x00",
+				"xxx????xxxxxxxxxxxxxxxxxxxxx", 3, 0x1D },
+
+			{ AddressId::Patch_CharInfoCenterWidth, "CharInfoCenterWidth",
+				"\x68\x2D\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\xB9\x00\x00\x00\x00\xBA\x2B\x00\x00\x00\xB8\xED\x00\x00\x00\xE8\x00\x00\x00\x00",
+				"xxxxxxxxxxxxx????xxxxxxxxxxx????", 13, 0x8F },
+
+			{ AddressId::Patch_CharInfoRightPanelX, "CharInfoRightPanelX",
+				"\x68\x2D\x01\x00\x00\x8D\x85\xD8\xFD\xFF\xFF\x50\xB9\xA8\x00\x00\x00\xBA\x2B\x00\x00\x00\xB8\x00\x00\x00\x00\xE8\x00\x00\x00\x00",
+				"xxxxxxxxxxxxxxxxxxxxxxx????x????", 23, 0x17D },
+		};
+
+		outCount = sizeof(kImmediatePatchEntries) / sizeof(kImmediatePatchEntries[0]);
+		return kImmediatePatchEntries;
+	}
+
 public:
+	// --- Byte pattern access ---
 	static const PatternRegistryEntry* GetEntries()
 	{
 		return registry().entries;
@@ -257,6 +340,74 @@ public:
 		{
 			if (r.entries[i].id == id)
 				return &r.entries[i];
+		}
+		return nullptr;
+	}
+
+	// --- VMT singleton access ---
+	static const VmtSingletonEntry* GetSingletonEntries()
+	{
+		uint32_t count;
+		return singletonRegistry(count);
+	}
+
+	static uint32_t GetSingletonEntryCount()
+	{
+		uint32_t count;
+		singletonRegistry(count);
+		return count;
+	}
+
+	// --- IAT xref access ---
+	static const IATXrefEntry* GetIATXrefEntries()
+	{
+		uint32_t count;
+		return iatXrefRegistry(count);
+	}
+
+	static uint32_t GetIATXrefEntryCount()
+	{
+		uint32_t count;
+		iatXrefRegistry(count);
+		return count;
+	}
+
+	// --- VMT method + offset access ---
+	static const VmtMethodOffsetEntry* GetVmtMethodEntries()
+	{
+		uint32_t count;
+		return vmtMethodRegistry(count);
+	}
+
+	static uint32_t GetVmtMethodEntryCount()
+	{
+		uint32_t count;
+		vmtMethodRegistry(count);
+		return count;
+	}
+
+	// --- Immediate patch access ---
+	static const ImmediatePatchEntry* GetImmediatePatchEntries()
+	{
+		uint32_t count;
+		return immediatePatchRegistry(count);
+	}
+
+	static uint32_t GetImmediatePatchEntryCount()
+	{
+		uint32_t count;
+		immediatePatchRegistry(count);
+		return count;
+	}
+
+	static const ImmediatePatchEntry* FindImmediatePatch(AddressId id)
+	{
+		uint32_t count;
+		const auto* entries = immediatePatchRegistry(count);
+		for (uint32_t i = 0; i < count; i++)
+		{
+			if (entries[i].id == id)
+				return &entries[i];
 		}
 		return nullptr;
 	}

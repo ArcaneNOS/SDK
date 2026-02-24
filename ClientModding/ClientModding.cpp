@@ -69,6 +69,9 @@ void ClientModding::OnFreeNostaleSplash() noexcept
 {
 	auto _ = Logger::PushPopModuleName("ClientModding");
 
+	// Resolve singletons via VMT scan now that game objects exist
+	AddressBook::Get().ResolveSingletons();
+
 	if (!TLBSWidgetHandler::getNtInstance())
 		return;
 

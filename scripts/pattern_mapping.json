@@ -1,0 +1,204 @@
+{
+  "TNTGameOptionWidget": {
+    "ghidra_func": "FUN_00629b98",
+    "offset_in_func": 72,
+    "resolved_va": "0x00629BE0"
+  },
+  "TNTMonsterSummaryInfoWidget": {
+    "ghidra_func": "FUN_006f02d8",
+    "offset_in_func": 1557,
+    "resolved_va": "0x006F08ED"
+  },
+  "TNTNewCharacterSkillInfoWidget": {
+    "ghidra_func": "FUN_006f12d0",
+    "offset_in_func": 3578,
+    "resolved_va": "0x006F20CA"
+  },
+  "TNTNewCharacterStandardInfoWidget": {
+    "ghidra_func": "FUN_0057f1e8",
+    "offset_in_func": 808,
+    "resolved_va": "0x0057F510"
+  },
+  "TNTQuickSlotWidget": {
+    "ghidra_func": "FUN_006f12d0",
+    "offset_in_func": 9738,
+    "resolved_va": "0x006F38DA"
+  },
+  "PacketSend": {
+    "ghidra_func": "FUN_004eaef4",
+    "offset_in_func": 0,
+    "resolved_va": "0x004EAEF4"
+  },
+  "PacketRecv": {
+    "ghidra_func": "FUN_004db4a8",
+    "offset_in_func": 0,
+    "resolved_va": "0x004DB4A8"
+  },
+  "PacketThis": {
+    "ghidra_func": "FUN_00567b44",
+    "offset_in_func": 260,
+    "resolved_va": "0x00567C48"
+  },
+  "WeaponUpgradeRarityDisplay": {
+    "ghidra_func": "FUN_0053c488",
+    "offset_in_func": 22,
+    "resolved_va": "0x0053C49E"
+  },
+  "WeaponJmpback": {
+    "ghidra_func": "FUN_0053c488",
+    "offset_in_func": 1685,
+    "resolved_va": "0x0053CB1D"
+  },
+  "ArmorNopStart": {
+    "ghidra_func": "FUN_0053cb20",
+    "offset_in_func": 44,
+    "resolved_va": "0x0053CB4C"
+  },
+  "ArmorNopEnd": {
+    "ghidra_func": "FUN_0053cb20",
+    "offset_in_func": 136,
+    "resolved_va": "0x0053CBA8"
+  },
+  "WingDisplay": {
+    "ghidra_func": "FUN_0053ee98",
+    "offset_in_func": 29,
+    "resolved_va": "0x0053EEB5"
+  },
+  "WingJmpback": {
+    "ghidra_func": "FUN_0053ee98",
+    "offset_in_func": 9117,
+    "resolved_va": "0x00541235"
+  },
+  "AuraDisplay": {
+    "ghidra_func": "FUN_00541384",
+    "offset_in_func": 28,
+    "resolved_va": "0x005413A0"
+  },
+  "AuraJmpback": {
+    "ghidra_func": "FUN_00541384",
+    "offset_in_func": 117,
+    "resolved_va": "0x005413F9"
+  },
+  "RarityTextStyle": {
+    "ghidra_func": "FUN_0073374c",
+    "offset_in_func": 30,
+    "resolved_va": "0x0073376A"
+  },
+  "RarityResetTextStyle": {
+    "ghidra_func": "FUN_0074042c",
+    "offset_in_func": 101,
+    "resolved_va": "0x00740491"
+  },
+  "RarityTextDisplayHover": {
+    "ghidra_func": "FUN_007336c0",
+    "offset_in_func": 64,
+    "resolved_va": "0x00733700"
+  },
+  "RarityTextDisplayHoverIf": {
+    "ghidra_func": "FUN_007336c0",
+    "offset_in_func": 38,
+    "resolved_va": "0x007336E6"
+  },
+  "RarityTextSheetArmor": {
+    "ghidra_func": "FUN_0075bed0",
+    "offset_in_func": 3625,
+    "resolved_va": "0x0075CCF9"
+  },
+  "RarityTextSheetMainWeapon": {
+    "ghidra_func": "FUN_0075bed0",
+    "offset_in_func": 2645,
+    "resolved_va": "0x0075C925"
+  },
+  "RarityTextSheetSecondaryWeapon": {
+    "ghidra_func": "FUN_0075bed0",
+    "offset_in_func": 3135,
+    "resolved_va": "0x0075CB0F"
+  },
+  "NScliDataNOS": {
+    "ghidra_func": "FUN_004b76e4",
+    "offset_in_func": 15,
+    "resolved_va": "0x004B76F3"
+  },
+  "CtrlZ": {
+    "ghidra_func": "FUN_007782d4",
+    "offset_in_func": 16,
+    "resolved_va": "0x007782E4"
+  },
+  "NpcTalkDefaultRange": {
+    "ghidra_func": "FUN_006e99a0",
+    "offset_in_func": 13970,
+    "resolved_va": "0x006ED032"
+  },
+  "KeyBind": {
+    "ghidra_func": "FUN_007788d4",
+    "offset_in_func": 76,
+    "resolved_va": "0x00778920"
+  },
+  "ColorFog": {
+    "ghidra_func": "FUN_0054468c",
+    "offset_in_func": 148,
+    "resolved_va": "0x00544720"
+  },
+  "ColorObject": {
+    "ghidra_func": "FUN_00543330",
+    "offset_in_func": 429,
+    "resolved_va": "0x005434DD"
+  },
+  "ServChan": {
+    "ghidra_func": "FUN_00723208",
+    "offset_in_func": 323,
+    "resolved_va": "0x0072334B"
+  },
+  "ResWindowBase": {
+    "ghidra_func": "FUN_007766f4",
+    "offset_in_func": 358,
+    "resolved_va": "0x0077685A"
+  },
+  "ResFuncAddy": {
+    "ghidra_func": "FUN_00777de4",
+    "offset_in_func": 0,
+    "resolved_va": "0x00777DE4"
+  },
+  "ResCheckAddress": {
+    "ghidra_func": "FUN_007766f4",
+    "offset_in_func": 134,
+    "resolved_va": "0x0077677A"
+  },
+  "ResHookAddy": {
+    "ghidra_func": "FUN_007766f4",
+    "offset_in_func": 280,
+    "resolved_va": "0x0077680C"
+  },
+  "CharInfoBaseOffset": {
+    "ghidra_func": "FUN_0064e264",
+    "offset_in_func": 85,
+    "resolved_va": "0x0064E2B9"
+  },
+  "CharInfoCenterWidth": {
+    "ghidra_func": "FUN_0064e264",
+    "offset_in_func": 716,
+    "resolved_va": "0x0064E530"
+  },
+  "CharInfoRightPanelX": {
+    "ghidra_func": "FUN_0064e264",
+    "offset_in_func": 851,
+    "resolved_va": "0x0064E5B7"
+  },
+  "_struct_offsets": {
+    "NewCharacterStandardInfoWidget": {
+      "source_file": "ClientModding/Api/CustomClasses/Wrappers/Widgets/NewCharacterStandardInfoWidget.cpp",
+      "offsets": [
+        { "name": "kCurrentTabOffset",         "value": "0x2D4",  "ghidra_func": "FUN_0065a554" },
+        { "name": "kCloseButtonOffset",         "value": "0xC8",   "ghidra_func": "FUN_0064e264" },
+        { "name": "kQuestionButtonOffset",      "value": "0xCC",   "ghidra_func": "FUN_0064e264" },
+        { "name": "kPlayerInfoLabelsOffset",    "value": "0xEC",   "ghidra_func": "FUN_0064e264" },
+        { "name": "kEquipmentWidgetsOffset",    "value": "0xF0",   "ghidra_func": "FUN_0064e264" },
+        { "name": "kCenterPanelOffset",         "value": "0xA218", "ghidra_func": "FUN_0064e264" },
+        { "name": "kRightPanelOffset",          "value": "0xA21C", "ghidra_func": "FUN_0064e264" },
+        { "name": "kSpGlowEffect1Offset",       "value": "0xA224", "ghidra_func": "FUN_0064e264" },
+        { "name": "kSpGlowEffect2Offset",       "value": "0xA228", "ghidra_func": "FUN_0064e264" },
+        { "name": "kPlayerStatIconsBaseOffset",  "value": "0x248",  "ghidra_func": "FUN_00659f40" }
+      ]
+    }
+  }
+}
