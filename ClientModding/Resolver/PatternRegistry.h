@@ -207,6 +207,18 @@ class PatternRegistry
 				  "xxx????xx????xxxxx", 0, AddressId::_COUNT }, 0 },
 
 			// ================================================================
+			// Winsock wrapper hooks (2) - low-level send/recv wrappers
+			// ================================================================
+
+			{ AddressId::Hook_WinsockSend, "WinsockSend", true,
+				{ "\x53\x56\x8B\xD8\x33\xC0\x8B\x53\x10\x84\xD2",
+				  "xxxxxxxxxxx", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_WinsockRecv, "WinsockRecv", true,
+				{ "\x53\x8B\xD8\x33\xC0\x8B\x53\x10\x84\xD2",
+				  "xxxxxxxxxx", 0, AddressId::_COUNT }, 0 },
+
+			// ================================================================
 			// Function pointers (2) - scrollbar button callbacks
 			// ================================================================
 

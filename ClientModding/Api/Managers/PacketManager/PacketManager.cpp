@@ -1,3 +1,4 @@
+#include "../../../Utils/NetworkCrypto.h" // Must be first — winsock2.h before windows.h
 #include "PacketManager.h"
 #include "../../Properties/Logical/String.h"
 #include "../../../Utils/Split.h"
@@ -99,6 +100,22 @@ bool PacketManager::initialize() noexcept
 
 	hookSend = new TrampolineHook(lpvSendAddy, detourSendFunc, 6);
 	hookRecv = new TrampolineHook(lpvRecvAddy, detourRcvdFunc, 6);
+
+	uintptr_t wsSend = AddressBook::Get().GetRaw(AddressId::Hook_WinsockSend);
+	uintptr_t wsRecv = AddressBook::Get().GetRaw(AddressId::Hook_WinsockRecv);
+	Logger::Log("wsSend = %x, wsRecv = %x", wsSend, wsRecv);
+
+	if (!wsSend || !wsRecv)
+	{
+		Logger::Error("Failed to resolve WinsockSend/WinsockRecv patterns");
+		return false;
+	}
+
+	if (!NetworkCrypto::Initialize(wsSend, wsRecv))
+	{
+		Logger::Error("Failed to install network crypto hooks");
+		return false;
+	}
 
 	Logger::Success("Successfully initialized");
 	return true;
@@ -218,17 +235,6 @@ std::string PacketManager::getPacketHeader(const std::string& Packet)
 void PacketManager::onSent(char* Packet)
 {
 	std::string packet(Packet);
-	//Logger::Log("Packet: %s", Packet);
-
-	//std::string encryptedPacket = config.EncryptFn(packet);
-
-	//String str(encryptedPacket.c_str());
-	
-	//Logger::Log("%x %x %x", &Packet, Packet, *Packet);
-
-	//memcpy((*Packet - 0x4), (str.get() - 0x4), str.size() + 0x4);
-	//*Packet = str.get();
-	//Logger::Log("EncryptedPacket2: %s", *Packet);
 
 	std::string header = getPacketHeader(packet);
 
@@ -246,11 +252,10 @@ void PacketManager::onSent(char* Packet)
 void PacketManager::onRcvd(char* Packet)
 {
 	std::string packet(Packet);
-	//Logger::Log("Packet: %s", Packet);
 
 	std::string header = getPacketHeader(packet);
 
-	sent.lock();
+	rcvd.lock();
 
 	if (rcvdSubscriptions.find(header) != rcvdSubscriptions.end())
 	{
@@ -258,5 +263,5 @@ void PacketManager::onRcvd(char* Packet)
 			subscriber(packet);
 	}
 
-	sent.unlock();
+	rcvd.unlock();
 }

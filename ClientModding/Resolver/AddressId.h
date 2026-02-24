@@ -69,6 +69,10 @@ enum class AddressId : uint32_t {
 	Patch_CharInfoCenterWidth,
 	Patch_CharInfoRightPanelX,
 
+	// Winsock wrapper hooks (2)
+	Hook_WinsockSend,
+	Hook_WinsockRecv,
+
 	// Function pointers (2)
 	Func_ScrollBarNext,
 	Func_ScrollBarPrevious,

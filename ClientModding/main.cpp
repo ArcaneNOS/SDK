@@ -1,4 +1,6 @@
 #include "Example.h"
+#include "Utils/IntegrityCheck.h"
+#include "Utils/AntiTamper.h"
 
 HMODULE hModule;
 
@@ -117,16 +119,7 @@ ClientModdingConfig config =
     },
     .PacketConfig =
     {
-        .EncryptFn = [](std::string Packet)
-        {
-            // TODO
-            return Packet;
-        },
-        .DecryptFn = [](std::string Packet)
-        {
-            // TODO
-            return Packet;
-        },
+        // Encryption is handled internally by PacketCrypto (ChaCha20)
     },
     .UIConfig =
     {
@@ -187,13 +180,20 @@ DWORD WINAPI MainThread(HMODULE hModule)
     InitLogger();
 
     while (!example->IsReady())
+    {
+        IntegrityCheck::Verify();
         Sleep(config.EventLoopDelay);
+    }
     // This additional sleep is to avoid calling Start so quickly that
     // not everything is initialized. Not clean needs to hook something.
     Sleep(500);
 
+    AntiTamper::Initialize();
+    AntiTamper::StartWatchdog();
+
     Start(hModule);
 
+    AntiTamper::StopWatchdog();
     Logger::Unload();
     FreeLibraryAndExitThread(hModule, 0);
     return 1;
@@ -229,6 +229,7 @@ BOOL APIENTRY DllMain(HMODULE HModule, DWORD  ul_reason_for_call, LPVOID lpReser
     {
     case DLL_PROCESS_ATTACH:
         hModule = HModule;
+        IntegrityCheck::CaptureBaseline(HModule);
         break;
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
