@@ -183,7 +183,7 @@ class PatternRegistry
 				  "x????xx?xx????xxx", 10, AddressId::_COUNT }, 2 },
 
 			{ AddressId::Data_FpsSleepTimer, "FpsSleepTimer", false,
-				{ "\xA3\x60\xC7\x6F\x00\xEB\x0A",
+				{ "\xA3\x00\x00\x00\x00\xEB\x0D",
 				  "x????xx", 1, AddressId::_COUNT }, 1 },
 
 			// ================================================================

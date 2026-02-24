@@ -169,6 +169,11 @@
     "offset_in_func": 280,
     "resolved_va": "0x0077680C"
   },
+  "FpsSleepTimer": {
+    "ghidra_func": "FUN_004b4d90",
+    "offset_in_func": 4643,
+    "resolved_va": "0x004B5FB3"
+  },
   "ScrollBarNext": {
     "ghidra_func": "FUN_00605e10",
     "offset_in_func": 1575,
