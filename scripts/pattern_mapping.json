@@ -169,6 +169,16 @@
     "offset_in_func": 280,
     "resolved_va": "0x0077680C"
   },
+  "ScrollBarNext": {
+    "ghidra_func": "FUN_00605e10",
+    "offset_in_func": 1575,
+    "resolved_va": "0x00606441"
+  },
+  "ScrollBarPrevious": {
+    "ghidra_func": "FUN_00605e10",
+    "offset_in_func": 3819,
+    "resolved_va": "0x00606D03"
+  },
   "CharInfoBaseOffset": {
     "ghidra_func": "FUN_0064e264",
     "offset_in_func": 85,

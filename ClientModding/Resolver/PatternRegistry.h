@@ -211,12 +211,12 @@ class PatternRegistry
 			// ================================================================
 
 			{ AddressId::Func_ScrollBarNext, "ScrollBarNext", false,
-				{ "\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\x8b\xcb\xb2\x01",
-				  "xxxxxxxxxxxxxxxxxx????xxxx", 18, AddressId::_COUNT }, 1 },
+				{ "\x89\x9E\xB4\x00\x00\x00\xC7\x86\xB0\x00\x00\x00\x00\x00\x00\x00\x8B\xCB\xB2\x01",
+				  "xxxxxxxxxxxx????xxxx", 12, AddressId::_COUNT }, 1 },
 
 			{ AddressId::Func_ScrollBarPrevious, "ScrollBarPrevious", false,
-				{ "\x89\x46\x41\x8b\x43\x68\x89\x86\xb4\x00\x00\x00\xc7\x86\xb0\x00\x00\x00\x00\x00\x00\x00\xc6\x43\x74\x01\x8b\xc3",
-				  "xxxxxxxxxxxxxxxxxx????xxxxxx", 18, AddressId::_COUNT }, 1 },
+				{ "\x89\x9E\xBC\x00\x00\x00\xC7\x86\xB8\x00\x00\x00\x00\x00\x00\x00\x8B\x8B\xF8\x00\x00\x00\xB2\x01",
+				  "xxxxxxxxxxxx????xxxxxxxx", 12, AddressId::_COUNT }, 1 },
 		};
 
 		static Registry r = { kEntries, sizeof(kEntries) / sizeof(kEntries[0]) };
