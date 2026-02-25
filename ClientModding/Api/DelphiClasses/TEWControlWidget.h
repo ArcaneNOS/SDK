@@ -33,7 +33,8 @@ protected:
 	int16_t unknown11;			// 0x005E
 	int32_t functionArgument;	// 0x0060 Probably some callbacks. Don't touch it while we don't need it
 	int32_t unknown12;			// 0x0064
+	char unknown13[8];			// 0x0068
 };
-static_assert(sizeof(TEWControlWidget) == 0x68, "TEWControlWidget does not have a size of 0x68.");
+static_assert(sizeof(TEWControlWidget) == 0x70, "TEWControlWidget does not have a size of 0x70.");
 
 #pragma pack(pop)

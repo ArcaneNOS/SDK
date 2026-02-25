@@ -8,11 +8,11 @@ public:
 	static constexpr std::string_view NAME = "TNTCustomMessageCoreWidget";
 
 private:
-	char unknown20[4];		// 0xBC
-	wchar_t* textDisplayed;	// 0xC0
-	char unknown21[4];		// 0xC4
+	char unknown20[4];		// 0xC4
+	wchar_t* textDisplayed;	// 0xC8
+	char unknown21[4];		// 0xCC
+	char unknown22[0xC];	// 0xD0
 
 };
-static_assert(sizeof(TNTCustomMessageCoreWidget) == 0xD0, "TNTCustomMessageCoreWidget does not have a size of 0xD0");
-// 0xBC
+static_assert(sizeof(TNTCustomMessageCoreWidget) == 0xDC, "TNTCustomMessageCoreWidget does not have a size of 0xDC");
 #pragma pack(pop)

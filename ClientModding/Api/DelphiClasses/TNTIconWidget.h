@@ -38,26 +38,26 @@ public:
 	IconProperties* getIconProperties() noexcept { return image; }
 
 protected:
-	bool showEdgesInblue;	// 0x70
-	char unknown14[15];		// 0x71
-	int16_t clickX;			// 0x80
-	int16_t clickY;			// 0x82
-	bool keepTransparency;	// 0x84
-	bool resized;			// 0x85 Weird behaviour, what is it really ?
-	char unknown16[26];		// 0x86
+	bool showEdgesInblue;	// 0x78
+	char unknown14[15];		// 0x79
+	int16_t clickX;			// 0x88
+	int16_t clickY;			// 0x8A
+	bool keepTransparency;	// 0x8C
+	bool resized;			// 0x8D Weird behaviour, what is it really ?
+	char unknown16[26];		// 0x8E
 	/*
-	0x98 : callback doubleleft  click
+	0xA0 : callback doubleleft  click
 	*/
-	int8_t imageIf;			// 0xA0 5 for my turtle, other value = transparent. 1 on my sheep change to something animated.
-	bool showEdgesInOrange;	// 0xA1
-	char unknown17;			// 0xA2
-	bool animate;			// 0xA3
-	char unknown18[4];		// 0xA4
-	IconProperties* image;	// 0xA8
-	char unknown19[4];		// 0xAC
-	int16_t slot;			// 0xB0
-	char unknown20[26];		// 0xB2
+	int8_t imageIf;			// 0xA8 5 for my turtle, other value = transparent. 1 on my sheep change to something animated.
+	bool showEdgesInOrange;	// 0xA9
+	char unknown17;			// 0xAA
+	bool animate;			// 0xAB
+	char unknown18[4];		// 0xAC
+	IconProperties* image;	// 0xB0
+	char unknown19[4];		// 0xB4
+	int16_t slot;			// 0xB8
+	char unknown20[26];		// 0xBA
 };
-static_assert(sizeof(TNTIconWidget) == 0xCC, "TNTIconWidget does not have a size of 0xCC.");
+static_assert(sizeof(TNTIconWidget) == 0xD4, "TNTIconWidget does not have a size of 0xD4.");
 
 #pragma pack(pop)

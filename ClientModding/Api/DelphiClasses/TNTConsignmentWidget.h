@@ -17,10 +17,10 @@ public:
 	TEWControlWidgetMouseEvent* getBodyWidget() { return content; }
 
 protected:
-	char unknown20[4]; // 0x00BC
-	TEWControlWidgetMouseEvent* content; // 0x00C0
-	char unknown21[0x6B8]; // 0x00C4
+	char unknown20[4]; // 0x00C4
+	TEWControlWidgetMouseEvent* content; // 0x00C8
+	char unknown21[0x6E8]; // 0x00CC
 };
-static_assert(sizeof(TNTConsignmentWidget) == 0x077C, "TNTConsignmentWidget does not have a size of 0x077C.");
+static_assert(sizeof(TNTConsignmentWidget) == 0x07B4, "TNTConsignmentWidget does not have a size of 0x07B4.");
 
 #pragma pack(pop)

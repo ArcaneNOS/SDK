@@ -28,9 +28,9 @@ public:
 	}
 
 protected:
-	char unknown19[24];		// 0x00A4 something to do with resize 0xAD for minimap
+	char unknown19[24];		// 0x00AC something to do with resize 0xB5 for minimap
 
 };
-static_assert(sizeof(TEWCustomFormWidget) == 0x00BC, "TEWCustomFormWidget does not have a size of 0x00BC.");
+static_assert(sizeof(TEWCustomFormWidget) == 0x00C4, "TEWCustomFormWidget does not have a size of 0x00C4.");
 
 #pragma pack(pop)

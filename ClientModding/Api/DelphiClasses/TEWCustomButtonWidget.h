@@ -20,17 +20,17 @@ public:
 	void setCallback(Callback Callback) { callback = Callback; }
 
 protected:
-	char unknown17[4];						// 0x00A4
-	bool clickedAndHovered;					// 0x00A8
-	bool hovered;							// 0x00A9
-	char unknown18[6];						// 0x00AA
-	Callback callback;						// 0x00B0
-	char unknown19[8];						// 0x00B8
-	bool unknown20;							// 0x00C0 Strange behaviour : unknown8 ^= 1 on every click on button, but not when triggered by keyboard
-	char unknown21;							// 0x00C1
-	bool makeSound;							// 0x00C2
-	char unknown23[21];						// 0x00C3 some things with a pointer and bool
+	char unknown17[4];						// 0x00AC
+	bool clickedAndHovered;					// 0x00B0
+	bool hovered;							// 0x00B1
+	char unknown18[6];						// 0x00B2
+	Callback callback;						// 0x00B8
+	char unknown19[8];						// 0x00C0
+	bool unknown20;							// 0x00C8 Strange behaviour : unknown8 ^= 1 on every click on button, but not when triggered by keyboard
+	char unknown21;							// 0x00C9
+	bool makeSound;							// 0x00CA
+	char unknown23[21];						// 0x00CB some things with a pointer and bool
 };
-static_assert(sizeof(TEWCustomButtonWidget) == 0x00D8, "TEWCustomButtonWidget does not have a size of 0x00D8.");
+static_assert(sizeof(TEWCustomButtonWidget) == 0x00E0, "TEWCustomButtonWidget does not have a size of 0x00E0.");
 
 #pragma pack(pop)

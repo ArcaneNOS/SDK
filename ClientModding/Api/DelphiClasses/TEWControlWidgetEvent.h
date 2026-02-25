@@ -3,7 +3,7 @@
 #pragma pack(push, 1)
 
 /* TODO :
-* Find those 8 unknowns bytes (0x68)
+* Find those 8 unknowns bytes (0x70)
 */
 
 class TEWControlWidgetEvent : public TEWControlWidget
@@ -16,8 +16,8 @@ public:
 	{}
 
 protected:
-	char unknown13[8]; // 0x68
+	char unknown13[8]; // 0x70
 };
-static_assert(sizeof(TEWControlWidgetEvent) == 0x70, "TEWControlWidgetEvent does not have a size of 0x70.");
+static_assert(sizeof(TEWControlWidgetEvent) == 0x78, "TEWControlWidgetEvent does not have a size of 0x78.");
 
 #pragma pack(pop)

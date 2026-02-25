@@ -36,13 +36,13 @@ public:
 	void setPxPerLine(int16_t px) { textPosition.setPxPerLine(px); }
 
 protected:
-	char unknown14;				// 0x68 avoid parent from displaying on 0
-	char unknown15;				// 0x69 avoid TEWLabel from displaying itself on != 0
-	TextStyle textStyle;		// 0x6A
-	char unknown16[3];			// 0x75
-	TextPosition textPosition;	// 0x78
-	char unknown17[8];			// 0x88
+	char unknown14;				// 0x70 avoid parent from displaying on 0
+	char unknown15;				// 0x71 avoid TEWLabel from displaying itself on != 0
+	TextStyle textStyle;		// 0x72
+	char unknown16[3];			// 0x7D
+	TextPosition textPosition;	// 0x80
+	char unknown17[8];			// 0x90
 };
-static_assert(sizeof(TEWLabel) == 0x90, "TEWLabel does not have a size of 0x90.");
+static_assert(sizeof(TEWLabel) == 0x98, "TEWLabel does not have a size of 0x98.");
 
 #pragma pack(pop)

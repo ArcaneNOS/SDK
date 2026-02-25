@@ -42,12 +42,12 @@ public:
 	[[nodiscard]] TEWGraphicButtonWidget* getButtonScrollNextWidget() noexcept { return buttonScrollNextWidget; }
 
 private:
-	TEWScrollBarTrack* scrollTrack;						// 0x68
-	TEWGraphicButtonWidget* buttonScrollPreviousWidget;	// 0x6C
-	TEWGraphicButtonWidget* buttonScrollNextWidget;		// 0x70
-	int32_t unknown13;									// 0x74 if 0, the scrollbar is white, else it applies the style
-	Callback callback;									// 0x78 eax is equal to parent, and ecx to index of scroll (0 top, 1 scrolled once, etc)
+	TEWScrollBarTrack* scrollTrack;						// 0x70
+	TEWGraphicButtonWidget* buttonScrollPreviousWidget;	// 0x74
+	TEWGraphicButtonWidget* buttonScrollNextWidget;		// 0x78
+	int32_t unknown13;									// 0x7C if 0, the scrollbar is white, else it applies the style
+	Callback callback;									// 0x80 eax is equal to parent, and ecx to index of scroll (0 top, 1 scrolled once, etc)
 };
-static_assert(sizeof(TEWScrollBar) == 0x80, "TEWScrollBar does not have a size of 0x80.");
+static_assert(sizeof(TEWScrollBar) == 0x88, "TEWScrollBar does not have a size of 0x88.");
 
 #pragma pack(pop)

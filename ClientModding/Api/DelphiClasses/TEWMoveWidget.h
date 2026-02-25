@@ -3,7 +3,7 @@
 #pragma pack(push, 1)
 
 /* TODO :
-* Find those 16 unknowns bytes (0x70)
+* Find those 16 unknowns bytes (0x78)
 */
 
 class TEWMoveWidget : public TEWControlWidgetEvent
@@ -28,21 +28,21 @@ public:
 	}
 
 protected:
-	int8_t isBeingDragged; //0x0070
-	uint16_t clickPositionX; //0x0071
-	uint16_t clickPositionY; //0x0073
-	bool isMovable; //0x0075
-	bool lockPositionToScreen; //0x0076 holds wether the widget can get out of the screen or not
-	char pad_0077; //0x0077
-	int16_t lockLeftMargin; //0x0078 these variables hold how many pixels the widget can go outside the screen
-	int16_t lockTopMargin; //0x007A
-	int16_t lockRightMargin; //0x007C
-	int16_t lockBotMargin; //0x007E
+	int8_t isBeingDragged; //0x0078
+	uint16_t clickPositionX; //0x0079
+	uint16_t clickPositionY; //0x007B
+	bool isMovable; //0x007D
+	bool lockPositionToScreen; //0x007E holds wether the widget can get out of the screen or not
+	char pad_007F; //0x007F
+	int16_t lockLeftMargin; //0x0080 these variables hold how many pixels the widget can go outside the screen
+	int16_t lockTopMargin; //0x0082
+	int16_t lockRightMargin; //0x0084
+	int16_t lockBotMargin; //0x0086
 
 	// Nonee stuff
-	// 0x77 seems to be opaque or something like that, it avoid displaying on != 0 for TEWCustomPanelWidget
-	// 0x7F if 1 : apply following color if 2 : add the shadow on bottom, etc
+	// 0x7F seems to be opaque or something like that, it avoid displaying on != 0 for TEWCustomPanelWidget
+	// 0x87 if 1 : apply following color if 2 : add the shadow on bottom, etc
 };
-static_assert(sizeof(TEWMoveWidget) == 0x80, "TEWMoveWidget does not have a size of 0x80.");
+static_assert(sizeof(TEWMoveWidget) == 0x88, "TEWMoveWidget does not have a size of 0x88.");
 
 #pragma pack(pop)

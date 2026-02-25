@@ -8,8 +8,8 @@ public:
 	static constexpr std::string_view NAME = "TNTSpecialaListInfoWidget";
 
 protected:
-	char unknown20[0x420]; // 0xBC
+	char unknown20[0x42C]; // 0xBC
 };
-static_assert(sizeof(TNTSpecialaListInfoWidget) == 0x04DC, "TNTSpecialaListInfoWidget does not have a size of 0x04DC.");
+static_assert(sizeof(TNTSpecialaListInfoWidget) == 0x04F0, "TNTSpecialaListInfoWidget does not have a size of 0x04F0.");
 
 #pragma pack(pop)

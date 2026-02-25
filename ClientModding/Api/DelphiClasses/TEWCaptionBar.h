@@ -23,14 +23,14 @@ public:
 	}
 
 protected:
-	int16_t unknown15;					// 0x78
-	bool unknown16;						// 0x7A strange behaviour on right click (seems to freeze the parent)
-	bool unknown17;						// 0x7B
-	char unknown18[26];					// 0x7C
-	TextStyle textStyle;				// 0x96
-	char unknown19[3];					// 0xA1
-	TextPosition textPosition;			// 0xA4
+	int16_t unknown15;					// 0x80
+	bool unknown16;						// 0x82 strange behaviour on right click (seems to freeze the parent)
+	bool unknown17;						// 0x83
+	char unknown18[26];					// 0x84
+	TextStyle textStyle;				// 0x9E
+	char unknown19[3];					// 0xA9
+	TextPosition textPosition;			// 0xAC
 };
-static_assert(sizeof(TEWCaptionBar) == 0xB4, "TEWCaptionBar does not have a size of 0xB4.");
+static_assert(sizeof(TEWCaptionBar) == 0xBC, "TEWCaptionBar does not have a size of 0xBC.");
 
 #pragma pack(pop)

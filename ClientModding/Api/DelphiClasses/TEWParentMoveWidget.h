@@ -13,14 +13,14 @@ public:
 	}
 
 protected:
-	bool isBeingClickedOn;			// 0x68
-	int16_t clickPositionX;			// 0x69
-	int16_t clickPositionY;			// 0x6B
-	bool canMove;					// 0x6D
-	bool shouldStayInParentBorder;	// 0x6E
-	char unknown13;					// 0x6F
-	GhostBorder ghostBorder;		// 0x70
+	bool isBeingClickedOn;			// 0x70
+	int16_t clickPositionX;			// 0x71
+	int16_t clickPositionY;			// 0x73
+	bool canMove;					// 0x75
+	bool shouldStayInParentBorder;	// 0x76
+	char unknown13;					// 0x77
+	GhostBorder ghostBorder;		// 0x78
 };
-static_assert(sizeof(TEWParentMoveWidget) == 0x78, "TEWParentMoveWidget does not have a size of 0x78.");
+static_assert(sizeof(TEWParentMoveWidget) == 0x80, "TEWParentMoveWidget does not have a size of 0x80.");
 
 #pragma pack(pop)

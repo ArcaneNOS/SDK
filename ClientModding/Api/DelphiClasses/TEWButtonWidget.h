@@ -26,11 +26,11 @@ public:
 	TextPosition& getTextPosition() { return textPosition; }
 
 protected:
-	char pad_00DC[8]; //0x00DC
-	TextStyle textStyle; //0x00E4
-	char pad_00EF[25]; //0x00EF
-	TextPosition textPosition; //0x0108
+	char pad_00E4[8]; //0x00E4
+	TextStyle textStyle; //0x00EC
+	char pad_00F7[25]; //0x00F7
+	TextPosition textPosition; //0x0110
 };
-static_assert(sizeof(TEWButtonWidget) == 0x118, "TEWButtonWidget does not have a size of 0x118");
+static_assert(sizeof(TEWButtonWidget) == 0x120, "TEWButtonWidget does not have a size of 0x120");
 
 #pragma pack(pop)

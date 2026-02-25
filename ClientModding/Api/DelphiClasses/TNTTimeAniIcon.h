@@ -14,7 +14,7 @@ public:
 	{}
 
 protected:
-	char pad_00CC[48]; //0x00CC
+	char pad_00CC[60]; //0x00D4
 	uint32_t coolDownProgressBgra; //0x00FC
 	uint32_t currentCoolDownTime; //0x0100 (ms)
 	uint32_t coolDownTime; //0x0104 (ms)
@@ -24,6 +24,6 @@ protected:
 	uint8_t isOnCooldown; //0x010E
 	char pad_010F[1]; //0x010F
 };
-static_assert(sizeof(TNTTimeAniIcon) == 0x110, "TNTTimeAniIcon does not have a size of 0x110");
+static_assert(sizeof(TNTTimeAniIcon) == 0x124, "TNTTimeAniIcon does not have a size of 0x124");
 
 #pragma pack(pop)

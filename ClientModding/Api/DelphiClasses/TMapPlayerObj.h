@@ -16,8 +16,8 @@ private:
 	char uselessForNow2[0x31]; // 0x1D6
 	RarityType weaponRarity; // 0x207
 	Upgrade weaponUpgrade; // 0x208
-	char unknown[0x7];
+	char unknown[0x17];
 };
-static_assert(sizeof(TMapPlayerObj) == 0x210, "TMapPlayerObj does not have a size of 0x210.");
+static_assert(sizeof(TMapPlayerObj) == 0x220, "TMapPlayerObj does not have a size of 0x220.");
 
 #pragma pack(pop)

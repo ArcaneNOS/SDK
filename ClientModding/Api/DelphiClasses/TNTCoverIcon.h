@@ -21,11 +21,11 @@ public:
 	bool isUsingFilter() const { return useFilter; } bool getUseFilter() const { return isUsingFilter(); }
 
 protected:
-	char unknown21[4];	// 0xCC
-	Bgra filter;		// 0xD0
-	bool useFilter;		// 0xD4
-	char unknown22[3];	// 0xD5
+	char unknown21[4];	// 0xD4
+	Bgra filter;		// 0xD8
+	bool useFilter;		// 0xDC
+	char unknown22[3];	// 0xDD
 };
-static_assert(sizeof(TNTCoverIcon) == 0xD8, "TNTCoverIcon does not have a size of 0xD8.");
+static_assert(sizeof(TNTCoverIcon) == 0xE0, "TNTCoverIcon does not have a size of 0xE0.");
 
 #pragma pack(pop)

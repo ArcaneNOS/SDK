@@ -24,10 +24,10 @@ public:
 	}
 
 private:
-	char unknown19[4];	// 0xA4 Seems unused, but weird, since it is the only add about TEWCustomPanelWidget
+	char unknown19[4];	// 0xAC Seems unused, but weird, since it is the only add about TEWCustomPanelWidget
 						// So maybe it is used only if parent has some differents values from the scrollbar.
 						// Tested on (Title in P)
 };
-static_assert(sizeof(TEWScrollBarThumb) == 0xA8, "TEWScrollBarThumb does not have a size of 0xA8.");
+static_assert(sizeof(TEWScrollBarThumb) == 0xB0, "TEWScrollBarThumb does not have a size of 0xB0.");
 
 #pragma pack(pop)

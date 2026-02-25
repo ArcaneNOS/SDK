@@ -24,8 +24,8 @@ public:
 	}
 
 protected:
-	char unknown24[4];	// 0xD8
+	char unknown24[4];	// 0xE0
 };
-static_assert(sizeof(TEWGraphicButtonWidget) == 0xDC, "TEWGraphicButtonWidget does not have a size of 0xDC.");
+static_assert(sizeof(TEWGraphicButtonWidget) == 0xE4, "TEWGraphicButtonWidget does not have a size of 0xE4.");
 
 #pragma pack(pop)

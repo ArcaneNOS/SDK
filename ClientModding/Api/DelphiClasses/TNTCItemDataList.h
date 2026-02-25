@@ -14,7 +14,10 @@ public:
 	{
 		return AddressBook::Get().Get<TNTCItemDataList*>(AddressId::Singleton_TNTCItemDataList);
 	}
+
+private:
+	char unknownPadding[0x10];
 };
-static_assert(sizeof(TNTCItemDataList) == 0x10, "TNTCItemDataList does not have a size of 0x10.");
+static_assert(sizeof(TNTCItemDataList) == 0x20, "TNTCItemDataList does not have a size of 0x20.");
 
 #pragma pack(pop)

@@ -6,7 +6,7 @@
 class TLBSWidgetHandler : public TObject
 {
 public:
-	static constexpr std::string_view NAME = "TNTNewCharacterSkillInfoWidget";
+	static constexpr std::string_view NAME = "TLBSWidgetHandler";
 
 	TGameRootWidget* getGameRootWidget()
 	{
@@ -28,8 +28,8 @@ private:
 	uint16_t aspectRatioX; // 0x0008
 	uint16_t aspectRatioY; // 0x000A
 	TGameRootWidget* gameRootWidget; // 0x000C
-	char padding[0x2f8];
+	char padding[0x468];
 };
-static_assert(sizeof(TLBSWidgetHandler) == 0x0308, "TLBSWidgetHandler does not have a size of 0x0308.");
+static_assert(sizeof(TLBSWidgetHandler) == 0x478, "TLBSWidgetHandler does not have a size of 0x478.");
 
 #pragma pack(pop)

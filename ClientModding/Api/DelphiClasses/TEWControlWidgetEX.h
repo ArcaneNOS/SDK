@@ -19,6 +19,6 @@ public:
 
 protected:
 };
-static_assert(sizeof(TEWControlWidgetEX) == 0x68, "TEWControlWidgetEX does not have a size of 0x68.");
+static_assert(sizeof(TEWControlWidgetEX) == 0x70, "TEWControlWidgetEX does not have a size of 0x70.");
 
 #pragma pack(pop)

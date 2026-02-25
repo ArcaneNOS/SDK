@@ -10,8 +10,8 @@ public:
 	{}
 
 protected:
-	char unknown21[0x14]; // 0x110
+	char unknown21[0x8]; // 0x124
 };
-static_assert(sizeof(TPetSelectIcon) == 0x124, "TPetSelectIcon does not have a size of 0x124");
+static_assert(sizeof(TPetSelectIcon) == 0x12C, "TPetSelectIcon does not have a size of 0x12C");
 
 #pragma pack(pop)
