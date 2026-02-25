@@ -7,73 +7,118 @@
 #include <cstdint>
 #include <cstring>
 #include "ChaCha20.h"
+#include "Poly1305.h"
 #include "RsaKeyExchange.h"
 #include "Logger.h"
 #include "XorStr.h"
 
 namespace NetworkCrypto
 {
-	static constexpr uint8_t NonceC2S[12] = {
-		0x54, 0x1E, 0xA9, 0x37, 0xC6, 0x82, 0x0B, 0xF4,
-		0x6D, 0x25, 0x9A, 0x00
-	};
-	static constexpr uint8_t NonceS2C[12] = {
-		0x54, 0x1E, 0xA9, 0x37, 0xC6, 0x82, 0x0B, 0xF4,
-		0x6D, 0x25, 0x9A, 0x01
-	};
-
-	class ChaCha20Stream
+	static void BuildNonce(uint8_t direction, uint64_t counter, uint8_t nonce[12])
 	{
-		uint8_t key[32];
+		nonce[0] = direction;
+		nonce[1] = 0; nonce[2] = 0; nonce[3] = 0;
+		nonce[4] = (uint8_t)(counter >> 56);
+		nonce[5] = (uint8_t)(counter >> 48);
+		nonce[6] = (uint8_t)(counter >> 40);
+		nonce[7] = (uint8_t)(counter >> 32);
+		nonce[8] = (uint8_t)(counter >> 24);
+		nonce[9] = (uint8_t)(counter >> 16);
+		nonce[10] = (uint8_t)(counter >> 8);
+		nonce[11] = (uint8_t)(counter);
+	}
+
+	static size_t Pad16(size_t len) { return (16 - (len & 15)) & 15; }
+
+	static void WriteLe64(uint8_t* dst, uint64_t v)
+	{
+		dst[0] = (uint8_t)v; dst[1] = (uint8_t)(v >> 8);
+		dst[2] = (uint8_t)(v >> 16); dst[3] = (uint8_t)(v >> 24);
+		dst[4] = (uint8_t)(v >> 32); dst[5] = (uint8_t)(v >> 40);
+		dst[6] = (uint8_t)(v >> 48); dst[7] = (uint8_t)(v >> 56);
+	}
+
+	static void AeadEncrypt(const uint8_t key[32], uint8_t direction, uint64_t& counter,
+		const uint8_t* plain, size_t plainLen,
+		uint8_t* frameOut, size_t* frameOutLen)
+	{
 		uint8_t nonce[12];
-		uint64_t position = 0;
-		uint32_t cachedBlockIdx = ~0u;
-		uint8_t keystreamBlock[64]{};
+		BuildNonce(direction, counter, nonce);
+		counter++;
 
-		void ensureBlock(uint32_t blockIdx)
-		{
-			if (blockIdx == cachedBlockIdx) return;
-			uint32_t state[16];
-			state[0] = 0x61707865; state[1] = 0x3320646e;
-			state[2] = 0x79622d32; state[3] = 0x6b206574;
-			memcpy(&state[4], key, 32);
-			state[12] = blockIdx;
-			memcpy(&state[13], nonce, 12);
-			uint32_t out[16];
-			ChaCha20::Block(state, out);
-			memcpy(keystreamBlock, out, 64);
-			cachedBlockIdx = blockIdx;
-		}
+		uint8_t polyKey[32] = {};
+		ChaCha20::Transform(key, nonce, 0, polyKey, 32);
 
-	public:
-		void Init(const uint8_t* k, const uint8_t* n)
-		{
-			memcpy(key, k, 32);
-			memcpy(nonce, n, 12);
-			Reset();
-		}
+		uint8_t* ct = frameOut + 2;
+		memcpy(ct, plain, plainLen);
+		ChaCha20::Transform(key, nonce, 1, ct, plainLen);
 
-		void Reset()
-		{
-			position = 0;
-			cachedBlockIdx = ~0u;
-		}
+		size_t padLen = Pad16(plainLen);
+		size_t macDataLen = plainLen + padLen + 8 + 8;
+		uint8_t macData[0x10000 + 32];
+		memcpy(macData, ct, plainLen);
+		memset(macData + plainLen, 0, padLen);
+		WriteLe64(macData + plainLen + padLen, 0);
+		WriteLe64(macData + plainLen + padLen + 8, plainLen);
 
-		void Transform(uint8_t* data, size_t len)
-		{
-			for (size_t i = 0; i < len; i++)
-			{
-				uint32_t block = (uint32_t)(position / 64);
-				uint32_t offset = (uint32_t)(position % 64);
-				ensureBlock(block);
-				data[i] ^= keystreamBlock[offset];
-				position++;
-			}
-		}
+		uint8_t* tag = ct + plainLen;
+		Poly1305::ComputeTag(polyKey, macData, macDataLen, tag);
 
-		uint64_t GetPosition() const { return position; }
-		void SetPosition(uint64_t pos) { position = pos; cachedBlockIdx = ~0u; }
-	};
+		uint16_t wireLen = (uint16_t)(plainLen + 16);
+		frameOut[0] = (uint8_t)(wireLen >> 8);
+		frameOut[1] = (uint8_t)(wireLen);
+
+		*frameOutLen = 2 + plainLen + 16;
+	}
+
+	static bool AeadDecrypt(const uint8_t key[32], uint8_t direction, uint64_t& counter,
+		const uint8_t* frame, size_t frameLen,
+		uint8_t* plainOut, size_t* plainOutLen, size_t* bytesConsumed)
+	{
+		*plainOutLen = 0;
+		*bytesConsumed = 0;
+
+		if (frameLen < 2) return true;
+
+		uint16_t wireLen = ((uint16_t)frame[0] << 8) | frame[1];
+		if (wireLen < 16) return false;
+
+		size_t totalFrame = 2 + (size_t)wireLen;
+		if (frameLen < totalFrame) return true;
+
+		size_t ctLen = wireLen - 16;
+		const uint8_t* ct = frame + 2;
+		const uint8_t* tagIn = ct + ctLen;
+
+		uint8_t nonce[12];
+		BuildNonce(direction, counter, nonce);
+
+		uint8_t polyKey[32] = {};
+		ChaCha20::Transform(key, nonce, 0, polyKey, 32);
+
+		size_t padLen = Pad16(ctLen);
+		size_t macDataLen = ctLen + padLen + 8 + 8;
+		uint8_t macData[0x10000 + 32];
+		memcpy(macData, ct, ctLen);
+		memset(macData + ctLen, 0, padLen);
+		WriteLe64(macData + ctLen + padLen, 0);
+		WriteLe64(macData + ctLen + padLen + 8, ctLen);
+
+		uint8_t expectedTag[16];
+		Poly1305::ComputeTag(polyKey, macData, macDataLen, expectedTag);
+
+		uint8_t diff = 0;
+		for (int i = 0; i < 16; i++) diff |= tagIn[i] ^ expectedTag[i];
+		if (diff != 0) return false;
+
+		memcpy(plainOut, ct, ctLen);
+		ChaCha20::Transform(key, nonce, 1, plainOut, ctLen);
+
+		counter++;
+		*plainOutLen = ctLen;
+		*bytesConsumed = totalFrame;
+		return true;
+	}
 
 	typedef int (WSAAPI* PFN_send)(SOCKET, const char*, int, int);
 	typedef int (WSAAPI* PFN_recv)(SOCKET, char*, int, int);
@@ -81,15 +126,23 @@ namespace NetworkCrypto
 	static SOCKET g_lastSocket = INVALID_SOCKET;
 	static uint32_t g_lastPeerAddr = 0;
 	static uint16_t g_lastPeerPort = 0;
-	static ChaCha20Stream g_sendStream;
-	static ChaCha20Stream g_recvStream;
 	static PFN_send g_originalSend = nullptr;
 	static PFN_recv g_originalRecv = nullptr;
 
 	static bool g_handshakeDone = false;
 	static uint8_t g_sessionKey[32] = {};
 
-	static uint8_t g_sendEncBuf[0x4000];
+	static uint64_t g_sendCounter = 0;
+	static uint64_t g_recvCounter = 0;
+
+	static uint8_t g_recvRawBuf[0x10000];
+	static int g_recvRawLen = 0;
+
+	static uint8_t g_recvPlainBuf[0x10000];
+	static int g_recvPlainLen = 0;
+	static int g_recvPlainOff = 0;
+
+	static uint8_t g_sendFrameBuf[0x10000 + 18];
 
 	static void CheckConnection(SOCKET s)
 	{
@@ -112,9 +165,12 @@ namespace NetworkCrypto
 
 		if (needsReset)
 		{
-			g_sendStream.Reset();
-			g_recvStream.Reset();
 			g_handshakeDone = false;
+			g_sendCounter = 0;
+			g_recvCounter = 0;
+			g_recvRawLen = 0;
+			g_recvPlainLen = 0;
+			g_recvPlainOff = 0;
 			g_lastSocket = s;
 
 			struct sockaddr_in peer = {};
@@ -125,9 +181,49 @@ namespace NetworkCrypto
 				g_lastPeerPort = peer.sin_port;
 			}
 
-			Logger::Log(XS("NetworkCrypto: New connection (socket=%x, port=%u), streams reset"),
+			Logger::Log(XS("NetworkCrypto: New connection (socket=%x, port=%u), AEAD reset"),
 				(uintptr_t)s, ntohs(g_lastPeerPort));
 		}
+	}
+
+	static bool SendAll(SOCKET s, const uint8_t* data, int len)
+	{
+		int sent = 0;
+		while (sent < len)
+		{
+			int r = g_originalSend(s, (const char*)(data + sent), len - sent, 0);
+			if (r <= 0) return false;
+			sent += r;
+		}
+		return true;
+	}
+
+	static bool RecvExact(SOCKET s, uint8_t* buf, int needed)
+	{
+		int total = 0;
+		while (total < needed)
+		{
+			fd_set readSet;
+			FD_ZERO(&readSet);
+			FD_SET(s, &readSet);
+			timeval tv = { 5, 0 };
+
+			int sel = select(0, &readSet, nullptr, nullptr, &tv);
+			if (sel <= 0) return false;
+
+			int r = g_originalRecv(s, (char*)(buf + total), needed - total, 0);
+			if (r > 0)
+				total += r;
+			else if (r == 0)
+				return false;
+			else
+			{
+				if (WSAGetLastError() == WSAEWOULDBLOCK)
+					continue;
+				return false;
+			}
+		}
+		return true;
 	}
 
 	static int WSAAPI HookedSend(SOCKET s, const char* buf, int len, int flags)
@@ -155,62 +251,33 @@ namespace NetworkCrypto
 			memcpy(handshake + 4, ciphertext, 256);
 			g_originalSend(s, (const char*)handshake, 260, 0);
 
-			g_sendStream.Init(g_sessionKey, NonceC2S);
-			g_recvStream.Init(g_sessionKey, NonceS2C);
+			uint8_t ackFrame[26];
+			if (!RecvExact(s, ackFrame, 26))
+				ExitProcess(0);
 
-			char ackBuf[8];
-			int ackTotal = 0;
-			while (ackTotal < 8)
-			{
-				fd_set readSet;
-				FD_ZERO(&readSet);
-				FD_SET(s, &readSet);
-				timeval tv = { 5, 0 };
+			uint8_t ackPlain[8];
+			size_t ackPlainLen = 0, ackConsumed = 0;
+			if (!AeadDecrypt(g_sessionKey, 0x01, g_recvCounter, ackFrame, 26, ackPlain, &ackPlainLen, &ackConsumed))
+				ExitProcess(0);
 
-				int sel = select(0, &readSet, nullptr, nullptr, &tv);
-				if (sel <= 0) ExitProcess(0);
-
-				int r = g_originalRecv(s, ackBuf + ackTotal, 8 - ackTotal, 0);
-				if (r > 0)
-				{
-					ackTotal += r;
-				}
-				else if (r == 0)
-				{
-					ExitProcess(0);
-				}
-				else
-				{
-					if (WSAGetLastError() == WSAEWOULDBLOCK)
-						continue;
-					ExitProcess(0);
-				}
-			}
-
-			g_recvStream.Transform((uint8_t*)ackBuf, 8);
-			if (memcmp(ackBuf, "KEYVALID", 8) != 0)
+			if (ackPlainLen != 8 || memcmp(ackPlain, "KEYVALID", 8) != 0)
 				ExitProcess(0);
 
 			g_handshakeDone = true;
-
-			Logger::Log(XS("NetworkCrypto: Handshake validated (socket=%x)"), (uintptr_t)s);
+			Logger::Log(XS("NetworkCrypto: AEAD handshake validated (socket=%x)"), (uintptr_t)s);
 		}
 
-		if (len > 0 && (size_t)len <= sizeof(g_sendEncBuf))
+		if (len > 0 && (size_t)len <= 0xFFFF - 16)
 		{
-			memcpy(g_sendEncBuf, buf, len);
+			size_t frameLen = 0;
+			AeadEncrypt(g_sessionKey, 0x00, g_sendCounter,
+				(const uint8_t*)buf, (size_t)len,
+				g_sendFrameBuf, &frameLen);
 
-			uint64_t savedPos = g_sendStream.GetPosition();
-			g_sendStream.Transform(g_sendEncBuf, len);
+			if (!SendAll(s, g_sendFrameBuf, (int)frameLen))
+				return SOCKET_ERROR;
 
-			int result = g_originalSend(s, (const char*)g_sendEncBuf, len, flags);
-
-			if (result <= 0)
-				g_sendStream.SetPosition(savedPos);
-			else if (result < len)
-				g_sendStream.SetPosition(savedPos + result);
-
-			return result;
+			return len;
 		}
 
 		return g_originalSend(s, buf, len, flags);
@@ -218,14 +285,84 @@ namespace NetworkCrypto
 
 	static int WSAAPI HookedRecv(SOCKET s, char* buf, int len, int flags)
 	{
-		int result = g_originalRecv(s, buf, len, flags);
+		if (!g_handshakeDone || s != g_lastSocket)
+			return g_originalRecv(s, buf, len, flags);
 
-		if (result > 0 && g_handshakeDone && s == g_lastSocket)
+		if (g_recvPlainOff < g_recvPlainLen)
 		{
-			g_recvStream.Transform((uint8_t*)buf, result);
+			int avail = g_recvPlainLen - g_recvPlainOff;
+			int toCopy = (avail < len) ? avail : len;
+			memcpy(buf, g_recvPlainBuf + g_recvPlainOff, toCopy);
+			g_recvPlainOff += toCopy;
+			if (g_recvPlainOff >= g_recvPlainLen)
+			{
+				g_recvPlainOff = 0;
+				g_recvPlainLen = 0;
+			}
+			return toCopy;
 		}
 
-		return result;
+		g_recvPlainLen = 0;
+		g_recvPlainOff = 0;
+
+		while (true)
+		{
+			int processed = 0;
+			while (processed < g_recvRawLen)
+			{
+				uint8_t plainTmp[0x10000];
+				size_t plainLen = 0, consumed = 0;
+
+				bool ok = AeadDecrypt(g_sessionKey, 0x01, g_recvCounter,
+					g_recvRawBuf + processed, g_recvRawLen - processed,
+					plainTmp, &plainLen, &consumed);
+
+				if (!ok)
+				{
+					Logger::Error(XS("NetworkCrypto: AEAD authentication failure — disconnecting"));
+					ExitProcess(0);
+				}
+
+				if (consumed == 0) break;
+
+				if (g_recvPlainLen + (int)plainLen <= (int)sizeof(g_recvPlainBuf))
+				{
+					memcpy(g_recvPlainBuf + g_recvPlainLen, plainTmp, plainLen);
+					g_recvPlainLen += (int)plainLen;
+				}
+				processed += (int)consumed;
+			}
+
+			if (processed > 0)
+			{
+				g_recvRawLen -= processed;
+				if (g_recvRawLen > 0)
+					memmove(g_recvRawBuf, g_recvRawBuf + processed, g_recvRawLen);
+			}
+
+			if (g_recvPlainLen > 0)
+			{
+				int toCopy = (g_recvPlainLen < len) ? g_recvPlainLen : len;
+				memcpy(buf, g_recvPlainBuf, toCopy);
+				g_recvPlainOff = toCopy;
+				if (g_recvPlainOff >= g_recvPlainLen)
+				{
+					g_recvPlainOff = 0;
+					g_recvPlainLen = 0;
+				}
+				return toCopy;
+			}
+
+			int space = (int)sizeof(g_recvRawBuf) - g_recvRawLen;
+			if (space <= 0)
+				ExitProcess(0);
+
+			int recvd = g_originalRecv(s, (char*)(g_recvRawBuf + g_recvRawLen), space, flags);
+			if (recvd <= 0)
+				return recvd;
+
+			g_recvRawLen += recvd;
+		}
 	}
 
 	static uintptr_t ReadThunkTarget(uintptr_t thunkAddr)
