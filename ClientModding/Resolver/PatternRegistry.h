@@ -154,17 +154,18 @@ class PatternRegistry
 				{ "\x75\x00\x53\x56\x57\x8b\xd8\x8d\x00\x00\x33\xc0\x55",
 				  "x?xxxxxx??xxx", 2, AddressId::_COUNT }, 0 },
 
-			{ AddressId::Hook_CtrlZ, "CtrlZ", false,
-				{ "\x53\x8b\xda\xe8\x00\x00\x00\x00\x8b\x15\x00\x00\x00\x00\x8b\x12\x8b\x00\x00\x8b\x0d\x00\x00\x00\x00",
-				  "xxxx????xx????xxx??xx????", 16, AddressId::_COUNT }, 0 },
-
-			{ AddressId::Hook_NpcTalkDefaultRange, "NpcTalkDefaultRange", true,
-				{ "\x8b\x00\x66\xc7\x00\x00\x01\x00\xa1\x00\x00\x00\x00\x8b\x00\x66\xc7\x00\x00\x03\x00\xa1\x00\x00\x00\x00",
-				  "x?xx??xxx????x?xx??xxx????", 19, AddressId::_COUNT }, 0 },
-
 			{ AddressId::Hook_KeyBind, "KeyBind", false,
 				{ "\xe8\x00\x00\x00\x00\x5f\x5e\x5b\x5d\xc2\x00\x00\x55\x8b\xec\x80\xb8",
 				  "x????xxxxx??xxxxx", 0, AddressId::_COUNT }, 0 },
+
+			// ArkWdg overlay callsites (used to decode show/hide API targets at runtime)
+			{ AddressId::Hook_ArkWdgOverlayShowCallsite, "ArkWdgOverlayShowCallsite", false,
+				{ "\x6A\x00\x6A\x00\x6A\x3F\xB1\x30\xB2\x20\x33\xC0\xE8\x00\x00\x00\x00\x8B\xD0\xB8\x00\x00\x00\x00\xB9\xF4\x01\x00\x00\xE8\x00\x00\x00\x00",
+				  "xxxxxxxxxxxxx????xxx????xxxxxx????", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_ArkWdgOverlayHideCallsite, "ArkWdgOverlayHideCallsite", false,
+				{ "\xB8\x00\x00\x00\x00\x33\xD2\xE8\x00\x00\x00\x00\xA1\x00\x00\x00\x00\x66\xFF\x00",
+				  "x????xxx????x????xxx", 0, AddressId::Hook_ArkWdgOverlayShowCallsite }, 0 },
 
 			// ================================================================
 			// Data pointers (4) - runtime data accessed after deref

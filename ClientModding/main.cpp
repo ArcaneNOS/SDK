@@ -90,13 +90,7 @@ ClientModdingConfig config =
                 },
             },
         },
-        .InteractionConfig =
-        {
-            .NpcTalkRangeConfig =
-            {
-                .DefaultTalkRange = 255,
-            },
-        },
+        .InteractionConfig = {},
     },
     .ConnectionConfig =
     {

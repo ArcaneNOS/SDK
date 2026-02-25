@@ -109,9 +109,6 @@
     <Filter Include="Api\Managers\CharacterManager\InteractionManager">
       <UniqueIdentifier>{0d3c7408-4d2d-43c6-baf1-b1291d0ece2f}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeManager">
-      <UniqueIdentifier>{e333bbd3-6fac-4698-8095-6e434c038235}</UniqueIdentifier>
-    </Filter>
     <Filter Include="Api\Managers\CharacterManager\StuffManager\StuffRarityManager">
       <UniqueIdentifier>{2a241265-bdfa-4c08-9c88-d66d6a1acd95}</UniqueIdentifier>
     </Filter>
@@ -123,9 +120,6 @@
     </Filter>
     <Filter Include="Api\Managers\CharacterManager\StuffManager\ArmorManager">
       <UniqueIdentifier>{8ea75404-c40a-4e59-b42a-21faab13c355}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="Api\Managers\UIManager\CtrlZManager">
-      <UniqueIdentifier>{02b458ee-5a5d-4855-b515-a354fde79720}</UniqueIdentifier>
     </Filter>
     <Filter Include="Api\Managers\UIManager\LoginLayoutManager">
       <UniqueIdentifier>{5a7a3058-f7d0-4900-9d6b-7a884d0ea58a}</UniqueIdentifier>
@@ -370,6 +364,7 @@
     <ClInclude Include="Api\DelphiClasses\TLBSWidgetHandler.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
+    <ClInclude Include="ArkWdgWidget.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="ClientModdingConfig.h" />
@@ -574,12 +569,6 @@
     <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.h">
       <Filter>Api\Managers\CharacterManager\InteractionManager</Filter>
     </ClInclude>
-    <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeNpcManager\NpcTalkRangeConfig.h">
-      <Filter>Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeManager</Filter>
-    </ClInclude>
-    <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeNpcManager\NpcTalkRangeManager.h">
-      <Filter>Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeManager</Filter>
-    </ClInclude>
     <ClInclude Include="Api\Enums\RarityType.h">
       <Filter>Api\Enums</Filter>
     </ClInclude>
@@ -621,12 +610,6 @@
     </ClInclude>
     <ClInclude Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\DefaultArmorEffect.h">
       <Filter>Api\Managers\CharacterManager\StuffManager\ArmorManager</Filter>
-    </ClInclude>
-    <ClInclude Include="Api\Managers\UIManager\CtrlZManager\CtrlZManager.h">
-      <Filter>Api\Managers\UIManager\CtrlZManager</Filter>
-    </ClInclude>
-    <ClInclude Include="Api\Managers\UIManager\CtrlZManager\CtrlZConfig.h">
-      <Filter>Api\Managers\UIManager\CtrlZManager</Filter>
     </ClInclude>
     <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.h">
       <Filter>Api\Managers\UIManager\LoginLayoutManager</Filter>
@@ -719,6 +702,7 @@
     <ClCompile Include="Api\CustomClasses\UI\KeyBindWidget.cpp">
       <Filter>Api\CustomClasses\UI</Filter>
     </ClCompile>
+    <ClCompile Include="ArkWdgWidget.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp">
@@ -814,9 +798,6 @@
     <ClCompile Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.cpp">
       <Filter>Api\Managers\CharacterManager\InteractionManager</Filter>
     </ClCompile>
-    <ClCompile Include="Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeNpcManager\NpcTalkRangeManager.cpp">
-      <Filter>Api\Managers\CharacterManager\InteractionManager\NpcTalkRangeManager</Filter>
-    </ClCompile>
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\StuffRarityManager\StuffRarityManager.cpp">
       <Filter>Api\Managers\CharacterManager\StuffManager\StuffRarityManager</Filter>
     </ClCompile>
@@ -828,9 +809,6 @@
     </ClCompile>
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\ArmorManager.cpp">
       <Filter>Api\Managers\CharacterManager\StuffManager\ArmorManager</Filter>
-    </ClCompile>
-    <ClCompile Include="Api\Managers\UIManager\CtrlZManager\CtrlZManager.cpp">
-      <Filter>Api\Managers\UIManager\CtrlZManager</Filter>
     </ClCompile>
     <ClCompile Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.cpp">
       <Filter>Api\Managers\UIManager\LoginLayoutManager</Filter>

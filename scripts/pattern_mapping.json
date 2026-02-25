@@ -203,17 +203,77 @@
     "NewCharacterStandardInfoWidget": {
       "source_file": "ClientModding/Api/CustomClasses/Wrappers/Widgets/NewCharacterStandardInfoWidget.cpp",
       "offsets": [
-        { "name": "kCurrentTabOffset",         "value": "0x2D4",  "ghidra_func": "FUN_0065a554" },
-        { "name": "kCloseButtonOffset",         "value": "0xC8",   "ghidra_func": "FUN_0064e264" },
-        { "name": "kQuestionButtonOffset",      "value": "0xCC",   "ghidra_func": "FUN_0064e264" },
-        { "name": "kPlayerInfoLabelsOffset",    "value": "0xEC",   "ghidra_func": "FUN_0064e264" },
-        { "name": "kEquipmentWidgetsOffset",    "value": "0xF0",   "ghidra_func": "FUN_0064e264" },
-        { "name": "kCenterPanelOffset",         "value": "0xA218", "ghidra_func": "FUN_0064e264" },
-        { "name": "kRightPanelOffset",          "value": "0xA21C", "ghidra_func": "FUN_0064e264" },
-        { "name": "kSpGlowEffect1Offset",       "value": "0xA224", "ghidra_func": "FUN_0064e264" },
-        { "name": "kSpGlowEffect2Offset",       "value": "0xA228", "ghidra_func": "FUN_0064e264" },
-        { "name": "kPlayerStatIconsBaseOffset",  "value": "0x248",  "ghidra_func": "FUN_00659f40" }
+        {
+          "name": "kCurrentTabOffset",
+          "value": "0x2D4",
+          "ghidra_func": "FUN_0065a554"
+        },
+        {
+          "name": "kCloseButtonOffset",
+          "value": "0xC8",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kQuestionButtonOffset",
+          "value": "0xCC",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kPlayerInfoLabelsOffset",
+          "value": "0xEC",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kEquipmentWidgetsOffset",
+          "value": "0xF0",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kCenterPanelOffset",
+          "value": "0xA218",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kRightPanelOffset",
+          "value": "0xA21C",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kSpGlowEffect1Offset",
+          "value": "0xA224",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kSpGlowEffect2Offset",
+          "value": "0xA228",
+          "ghidra_func": "FUN_0064e264"
+        },
+        {
+          "name": "kPlayerStatIconsBaseOffset",
+          "value": "0x248",
+          "ghidra_func": "FUN_00659f40"
+        }
       ]
     }
+  },
+  "ArkWdgOverlayShowCallsite": {
+    "ghidra_func": "FUN_00583890",
+    "offset_in_func": 3203,
+    "resolved_va": "0x00584513"
+  },
+  "ArkWdgOverlayHideCallsite": {
+    "ghidra_func": "FUN_005870f8",
+    "offset_in_func": 109,
+    "resolved_va": "0x00587165"
+  },
+  "WinsockSend": {
+    "ghidra_func": "FUN_004dac00",
+    "offset_in_func": 44,
+    "resolved_va": "0x004DAC2C"
+  },
+  "WinsockRecv": {
+    "ghidra_func": "FUN_004dabb8",
+    "offset_in_func": 44,
+    "resolved_va": "0x004DABE4"
   }
 }

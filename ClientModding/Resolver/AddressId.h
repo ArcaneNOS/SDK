@@ -48,9 +48,9 @@ enum class AddressId : uint32_t {
 
 	// Other hooks (4)
 	Hook_NScliDataNOS,
-	Hook_CtrlZ,
-	Hook_NpcTalkDefaultRange,
 	Hook_KeyBind,
+	Hook_ArkWdgOverlayShowCallsite,
+	Hook_ArkWdgOverlayHideCallsite,
 
 	// Data pointers (4)
 	Data_ColorFog,

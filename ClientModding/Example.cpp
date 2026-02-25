@@ -1,5 +1,8 @@
 #include "Example.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
+#include "Api/DelphiClasses/TPlayerObjManager.h"
+#include "Utils/Split.h"
+#include <Windows.h>
 
 Example::Example(const ClientModdingConfig& Config) noexcept
 	: ClientModding(Config)
@@ -24,6 +27,37 @@ bool Example::beforeRun() noexcept
 	// if (!ratufuWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), [this]{ packetMng.Receive("info test"); }))
 	// 	return false;
 
+	if (!arkWdgWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
+		return false;
+
+	// ark_wdg <type>
+	// e.g.: ark_wdg 0
+	auto onArkWdgPacket = [this](std::string& packet) {
+		auto parts = Split(packet, " ");
+		if (parts.size() < 2)
+			return;
+
+		int windowType = 0;
+		try { windowType = std::stoi(parts[1]); }
+		catch (...) { return; }
+		if (windowType != static_cast<int>(ArkWdgType::UpgradeEq))
+			return;
+
+		Logger::Log("ark_wdg trigger: %s", packet.c_str());
+		arkWdgWidget.Show(ArkWdgType::UpgradeEq);
+	};
+
+	packetMng.Subscribe(PacketType::RCVD, "ark_wdg", onArkWdgPacket);
+
+	auto onMapOutPacket = [this](std::string& packet) {
+		if (!arkWdgWidget.IsVisible())
+			return;
+
+		Logger::Log("Received mapout, closing ark widget: %s", packet.c_str());
+		arkWdgWidget.Hide();
+	};
+	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
+
 	Logger::Success("Successfully initialized");
 	return true;
 }
@@ -44,4 +78,21 @@ void Example::tick() noexcept
 	// beforeRun returns true.
 	// You should add here, everything that must be done periodically.
 	// Example: refreshing the clock if you have one, etc.
+	bool isArkVisible = arkWdgWidget.IsVisible();
+
+	const bool isEscapeDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+	if (isArkVisible && isEscapeDown && !wasEscapeDown)
+	{
+		Logger::Log("ESC pressed, closing ark widget");
+		arkWdgWidget.Hide();
+		isArkVisible = false;
+	}
+	wasEscapeDown = isEscapeDown;
+
+	auto* playerObjMng = TPlayerObjManager::getNtInstance();
+	if (playerObjMng == nullptr)
+		return;
+
+	if (isArkVisible)
+		playerObjMng->forceStopMovement();
 }

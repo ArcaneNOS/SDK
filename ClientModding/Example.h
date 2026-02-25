@@ -1,6 +1,8 @@
 #pragma once
 #include "ClientModding.h"
 #include "ExampleRatufuWidget.h"
+#include "ArkWdgWidget.h"
+#include <cstdint>
 
 class Example : public ClientModding // We need to inherit from ClientModding
 {
@@ -14,4 +16,6 @@ private:
 	void tick() noexcept override;
 
 	ExampleRatufuWidget ratufuWidget;
+	ArkWdgWidget arkWdgWidget;
+	bool wasEscapeDown{ false };
 };

@@ -238,15 +238,15 @@ void PacketManager::onSent(char* Packet)
 
 	std::string header = getPacketHeader(packet);
 
+	std::vector<std::function<void(std::string&)>> callbacks;
 	sent.lock();
-
-	if (sentSubscriptions.find(header) != sentSubscriptions.end())
-	{
-		for (auto& subscriber : sentSubscriptions[header])
-			subscriber(packet);
-	}
-
+	auto sentIt = sentSubscriptions.find(header);
+	if (sentIt != sentSubscriptions.end())
+		callbacks = sentIt->second;
 	sent.unlock();
+
+	for (auto& subscriber : callbacks)
+		subscriber(packet);
 }
 
 void PacketManager::onRcvd(char* Packet)
@@ -255,13 +255,13 @@ void PacketManager::onRcvd(char* Packet)
 
 	std::string header = getPacketHeader(packet);
 
+	std::vector<std::function<void(std::string&)>> callbacks;
 	rcvd.lock();
-
-	if (rcvdSubscriptions.find(header) != rcvdSubscriptions.end())
-	{
-		for (auto& subscriber : rcvdSubscriptions[header])
-			subscriber(packet);
-	}
-
+	auto rcvdIt = rcvdSubscriptions.find(header);
+	if (rcvdIt != rcvdSubscriptions.end())
+		callbacks = rcvdIt->second;
 	rcvd.unlock();
+
+	for (auto& subscriber : callbacks)
+		subscriber(packet);
 }

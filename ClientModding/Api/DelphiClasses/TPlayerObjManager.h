@@ -14,7 +14,14 @@ public:
 		return AddressBook::Get().Get<TPlayerObjManager*>(AddressId::Singleton_TPlayerObjManager);
 	}
 
+	[[nodiscard]] int16_t getNpcTalkRange() const { return npcTalkRange; }
 	void setNpcTalkRange(int16_t Value) { npcTalkRange = Value; }
+	void forceStopMovement()
+	{
+		destX = currentX;
+		destY = currentY;
+		state = 0;
+	}
 
 private:
 	int16_t currentX; // 0x04
