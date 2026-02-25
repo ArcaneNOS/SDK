@@ -61,6 +61,15 @@ public:
 		items = newItems;
 	}
 
+	void remove(uint32_t index) noexcept
+	{
+		if (index >= length)
+			return;
+		for (uint32_t i = index; i < length - 1; i++)
+			items[i] = items[i + 1];
+		length--;
+	}
+
 	void pop_back() noexcept
 	{
 		if (length <= 0) return;

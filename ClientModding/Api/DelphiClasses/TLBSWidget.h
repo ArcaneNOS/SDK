@@ -68,6 +68,33 @@ public:
         Child->setWidgetParent(this);
     }
 
+    bool removeWidget(TLBSWidget* Child)
+    {
+        if (children == nullptr)
+            return false;
+        for (uint32_t i = 0; i < children->size(); i++)
+        {
+            if (children->getItem(i) == Child)
+            {
+                children->remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int getChildIndex(TLBSWidget* Child) const
+    {
+        if (children == nullptr)
+            return -1;
+        for (uint32_t i = 0; i < children->size(); i++)
+        {
+            if (children->getItem(i) == Child)
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+
     void setCursor(Cursor Cursor, bool UseCustomCursor)
     {
         cursor = Cursor;

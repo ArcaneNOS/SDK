@@ -83,17 +83,32 @@ void ArkWdgWidget::Show(ArkWdgType type)
 		modalInputBlocker->setVisible(true);
 	}
 
-	form->setVisible(true);
-	Logger::Log("ArkWdgWidget::Show: form visible=%d", form->isVisible() ? 1 : 0);
-
+	// Show overlay FIRST — it brings itself to the end of the children list.
+	// Then bring our widgets to front AFTER, so they render above the overlay.
+	// This matches the game's NPC shop flow (overlay -> bringToFront shop -> bringToFront inventory).
 	showGameModalOverlay();
 
+	// Bring form above overlay
+	if (rootParent != nullptr)
+	{
+		rootParent->removeWidget(form);
+		rootParent->addWidget(form);
+	}
+	form->setVisible(true);
+
+	// Bring inventory above overlay and form
+	showInventory();
+
+	centerWidgets();
+
+	Logger::Log("ArkWdgWidget::Show: form visible=%d", form->isVisible() ? 1 : 0);
 	Logger::Log("ArkWdgWidget shown (type=%d)", static_cast<int>(type));
 }
 
 void ArkWdgWidget::Hide()
 {
 	hideGameModalOverlay();
+	hideInventory();
 	if (modalInputBlocker != nullptr)
 		modalInputBlocker->setVisible(false);
 	if (form != nullptr)
@@ -240,6 +255,87 @@ void ArkWdgWidget::buildMainWindow(TLBSWidget* Parent)
 	}
 }
 
+void ArkWdgWidget::showInventory()
+{
+	if (rootParent == nullptr)
+		return;
+
+	auto results = rootParent->findClasses(std::string("TNTCharacterInventoryInfoWidget"));
+	if (results.empty())
+	{
+		Logger::Error("ArkWdgWidget: inventory widget not found");
+		return;
+	}
+
+	inventoryWidget = results[0];
+	inventoryWasAlreadyVisible = inventoryWidget->isVisible();
+
+	// Save original position in the children list, then move to the end
+	// so the inventory renders above our modal blocker and form.
+	inventoryOriginalIndex = rootParent->getChildIndex(inventoryWidget);
+	rootParent->removeWidget(inventoryWidget);
+	rootParent->addWidget(inventoryWidget);
+
+	inventoryWidget->setVisible(true);
+	Logger::Log("ArkWdgWidget: inventory shown (wasAlreadyVisible=%d origIndex=%d)", inventoryWasAlreadyVisible ? 1 : 0, inventoryOriginalIndex);
+}
+
+void ArkWdgWidget::hideInventory()
+{
+	if (inventoryWidget == nullptr)
+		return;
+
+	if (!inventoryWasAlreadyVisible)
+		inventoryWidget->setVisible(false);
+
+	// Restore inventory to its original position in the children list.
+	if (inventoryOriginalIndex >= 0 && rootParent != nullptr)
+	{
+		rootParent->removeWidget(inventoryWidget);
+		rootParent->addWidget(inventoryWidget, static_cast<uint32_t>(inventoryOriginalIndex));
+	}
+
+	inventoryWidget = nullptr;
+	inventoryWasAlreadyVisible = false;
+	inventoryOriginalIndex = -1;
+}
+
+void ArkWdgWidget::centerWidgets()
+{
+	if (rootParent == nullptr || form == nullptr)
+		return;
+
+	const int screenW = rootParent->getWidth();
+	const int screenH = rootParent->getHeight();
+	const int formW = form->getWidth();
+	const int formH = form->getHeight();
+	constexpr int gap = 10;
+
+	if (inventoryWidget != nullptr)
+	{
+		const int invW = inventoryWidget->getWidth();
+		const int invH = inventoryWidget->getHeight();
+		const int totalW = formW + gap + invW;
+
+		const int formX = (screenW - totalW) / 2;
+		const int invX = formX + formW + gap;
+		const int formY = (screenH - formH) / 2;
+		const int invY = (screenH - invH) / 2;
+
+		form->setWidgetPosition(static_cast<int16_t>(formX), static_cast<int16_t>(formY));
+		inventoryWidget->setWidgetPosition(static_cast<int16_t>(invX), static_cast<int16_t>(invY));
+
+		Logger::Log("ArkWdgWidget: centered side-by-side (form=%dx%d@%d,%d inv=%dx%d@%d,%d screen=%dx%d)",
+			formW, formH, formX, formY, invW, invH, invX, invY, screenW, screenH);
+	}
+	else
+	{
+		const int formX = (screenW - formW) / 2;
+		const int formY = (screenH - formH) / 2;
+		form->setWidgetPosition(static_cast<int16_t>(formX), static_cast<int16_t>(formY));
+	}
+}
+
 void ArkWdgWidget::showGameModalOverlay()
 {
 	GameModalOverlay::Show(500, 0x30, 0x20, 0x00, 0x3F);
@@ -363,7 +459,7 @@ void ArkWdgWidget::buildContent()
 		5,
 		3,
 		TextStyle(1, TextShadowOrientation::ShadowAll, Bgra(255, 219, 187, 255), Bgra(198, 82, 16, 255), TextAlignment::CenteredCentered),
-		TextPosition(1, 7, 136, 14, new WString(L"Reinforce"), true)
+		TextPosition(1, 7, 136, 14, new WString(L"Upgrade"), true)
 	);
 	if (reinforceBtn != nullptr)
 	{

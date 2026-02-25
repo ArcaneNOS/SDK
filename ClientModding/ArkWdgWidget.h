@@ -40,6 +40,9 @@ private:
 	void buildContent();
 	void showGameModalOverlay();
 	void hideGameModalOverlay();
+	void showInventory();
+	void hideInventory();
+	void centerWidgets();
 
 	static bool isValidType(ArkWdgType type);
 	static UpgradeRequirements getStaticRequirements(ArkWdgType type);
@@ -56,7 +59,11 @@ private:
 
 	TEWButtonWidget* reinforceBtn{ nullptr };
 
+	TLBSWidget* inventoryWidget{ nullptr };
+
 	ArkWdgType currentType{ ArkWdgType::UpgradeEq };
 	UpgradeRequirements currentReq{};
 	bool initialized{ false };
+	bool inventoryWasAlreadyVisible{ false };
+	int inventoryOriginalIndex{ -1 };
 };

@@ -78,6 +78,7 @@ public:
 			"TNTLoginWidget",
 			"TNTMaskingGaugeWidget",
 			"TNTMonsterSummaryInfoWidget",
+			"TNTCharacterInventoryInfoWidget",
 			"TNTNewCharacterSkillInfoWidget",
 			"TNTNewCharacterStandardInfoWidget",
 			"TNTRaidPartyInvitationWidget",
