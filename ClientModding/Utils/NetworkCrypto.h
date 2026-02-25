@@ -9,6 +9,7 @@
 #include "ChaCha20.h"
 #include "Poly1305.h"
 #include "RsaKeyExchange.h"
+#include "HkdfSha256.h"
 #include "Logger.h"
 #include "XorStr.h"
 
@@ -130,6 +131,7 @@ namespace NetworkCrypto
 	static PFN_recv g_originalRecv = nullptr;
 
 	static bool g_handshakeDone = false;
+	static bool g_firstRecvAfterHandshake = false;
 	static uint8_t g_sessionKey[32] = {};
 
 	static uint64_t g_sendCounter = 0;
@@ -166,6 +168,7 @@ namespace NetworkCrypto
 		if (needsReset)
 		{
 			g_handshakeDone = false;
+			g_firstRecvAfterHandshake = false;
 			g_sendCounter = 0;
 			g_recvCounter = 0;
 			g_recvRawLen = 0;
@@ -232,17 +235,31 @@ namespace NetworkCrypto
 
 		if (!g_handshakeDone)
 		{
-			if (!RsaKeyExchange::GenerateSessionKey(g_sessionKey))
+			uint8_t serverChallenge[32];
+			if (!RecvExact(s, serverChallenge, 32))
 			{
-				Logger::Error(XS("NetworkCrypto: Failed to generate session key"));
+				Logger::Error(XS("NetworkCrypto: Failed to receive server challenge"));
 				return g_originalSend(s, buf, len, flags);
 			}
 
+			uint8_t clientRandom[32];
+			if (!RsaKeyExchange::GenerateSessionKey(clientRandom))
+			{
+				Logger::Error(XS("NetworkCrypto: Failed to generate client random"));
+				return g_originalSend(s, buf, len, flags);
+			}
+
+			uint8_t payload[64];
+			memcpy(payload, clientRandom, 32);
+			memcpy(payload + 32, serverChallenge, 32);
+
 			uint8_t ciphertext[256];
 			size_t cipherLen = 0;
-			if (!RsaKeyExchange::RsaEncrypt(g_sessionKey, 32, ciphertext, &cipherLen))
+			if (!RsaKeyExchange::RsaEncrypt(payload, 64, ciphertext, &cipherLen))
 			{
-				Logger::Error(XS("NetworkCrypto: Failed to RSA-encrypt session key"));
+				Logger::Error(XS("NetworkCrypto: Failed to RSA-encrypt handshake payload"));
+				SecureZeroMemory(clientRandom, 32);
+				SecureZeroMemory(payload, 64);
 				return g_originalSend(s, buf, len, flags);
 			}
 
@@ -250,6 +267,21 @@ namespace NetworkCrypto
 			memcpy(handshake, "KEYS", 4);
 			memcpy(handshake + 4, ciphertext, 256);
 			g_originalSend(s, (const char*)handshake, 260, 0);
+
+			if (!HkdfSha256::DeriveKey(
+				payload, 64,
+				(const uint8_t*)"NostaleAEAD-v1", 14,
+				(const uint8_t*)"session-key", 11,
+				g_sessionKey))
+			{
+				Logger::Error(XS("NetworkCrypto: HKDF key derivation failed"));
+				SecureZeroMemory(clientRandom, 32);
+				SecureZeroMemory(payload, 64);
+				ExitProcess(0);
+			}
+
+			SecureZeroMemory(clientRandom, 32);
+			SecureZeroMemory(payload, 64);
 
 			uint8_t ackFrame[26];
 			if (!RecvExact(s, ackFrame, 26))
@@ -264,6 +296,7 @@ namespace NetworkCrypto
 				ExitProcess(0);
 
 			g_handshakeDone = true;
+			g_firstRecvAfterHandshake = true;
 			Logger::Log(XS("NetworkCrypto: AEAD handshake validated (socket=%x)"), (uintptr_t)s);
 		}
 
@@ -359,8 +392,33 @@ namespace NetworkCrypto
 
 			int recvd = g_originalRecv(s, (char*)(g_recvRawBuf + g_recvRawLen), space, flags);
 			if (recvd <= 0)
-				return recvd;
+			{
+				if (g_firstRecvAfterHandshake && WSAGetLastError() == WSAEWOULDBLOCK)
+				{
+					fd_set readSet;
+					FD_ZERO(&readSet);
+					FD_SET(s, &readSet);
+					timeval tv = { 5, 0 };
 
+					int sel = select(0, &readSet, nullptr, nullptr, &tv);
+					if (sel > 0)
+					{
+						recvd = g_originalRecv(s, (char*)(g_recvRawBuf + g_recvRawLen), space, 0);
+						if (recvd > 0)
+						{
+							g_firstRecvAfterHandshake = false;
+							g_recvRawLen += recvd;
+							continue;
+						}
+					}
+
+					g_firstRecvAfterHandshake = false;
+				}
+
+				return recvd;
+			}
+
+			g_firstRecvAfterHandshake = false;
 			g_recvRawLen += recvd;
 		}
 	}
