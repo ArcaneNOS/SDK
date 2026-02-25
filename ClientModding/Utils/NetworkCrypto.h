@@ -9,6 +9,7 @@
 #include "ChaCha20.h"
 #include "Poly1305.h"
 #include "RsaKeyExchange.h"
+#include "EcdhKeyExchange.h"
 #include "HkdfSha256.h"
 #include "Logger.h"
 #include "XorStr.h"
@@ -235,31 +236,49 @@ namespace NetworkCrypto
 
 		if (!g_handshakeDone)
 		{
-			uint8_t serverChallenge[32];
-			if (!RecvExact(s, serverChallenge, 32))
+			uint8_t serverHello[96];
+			if (!RecvExact(s, serverHello, 96))
 			{
-				Logger::Error(XS("NetworkCrypto: Failed to receive server challenge"));
+				Logger::Error(XS("NetworkCrypto: Failed to receive server hello"));
 				return g_originalSend(s, buf, len, flags);
 			}
+
+			uint8_t serverChallenge[32];
+			uint8_t serverEcdhPub[64];
+			memcpy(serverChallenge, serverHello, 32);
+			memcpy(serverEcdhPub, serverHello + 32, 64);
 
 			uint8_t clientRandom[32];
 			if (!RsaKeyExchange::GenerateSessionKey(clientRandom))
 			{
 				Logger::Error(XS("NetworkCrypto: Failed to generate client random"));
+				SecureZeroMemory(serverHello, 96);
 				return g_originalSend(s, buf, len, flags);
 			}
 
-			uint8_t payload[64];
+			EcdhKeyExchange::EcdhKeyPair myEcdh = {};
+			if (!EcdhKeyExchange::Generate(myEcdh))
+			{
+				Logger::Error(XS("NetworkCrypto: Failed to generate ECDH key pair"));
+				SecureZeroMemory(clientRandom, 32);
+				SecureZeroMemory(serverHello, 96);
+				return g_originalSend(s, buf, len, flags);
+			}
+
+			uint8_t payload[128];
 			memcpy(payload, clientRandom, 32);
 			memcpy(payload + 32, serverChallenge, 32);
+			memcpy(payload + 64, myEcdh.pubXY, 64);
 
 			uint8_t ciphertext[256];
 			size_t cipherLen = 0;
-			if (!RsaKeyExchange::RsaEncrypt(payload, 64, ciphertext, &cipherLen))
+			if (!RsaKeyExchange::RsaEncrypt(payload, 128, ciphertext, &cipherLen))
 			{
 				Logger::Error(XS("NetworkCrypto: Failed to RSA-encrypt handshake payload"));
+				EcdhKeyExchange::Destroy(myEcdh);
 				SecureZeroMemory(clientRandom, 32);
-				SecureZeroMemory(payload, 64);
+				SecureZeroMemory(payload, 128);
+				SecureZeroMemory(serverHello, 96);
 				return g_originalSend(s, buf, len, flags);
 			}
 
@@ -268,20 +287,46 @@ namespace NetworkCrypto
 			memcpy(handshake + 4, ciphertext, 256);
 			g_originalSend(s, (const char*)handshake, 260, 0);
 
+			uint8_t ecdhShared[32];
+			if (!EcdhKeyExchange::ComputeSharedSecret(myEcdh, serverEcdhPub, ecdhShared))
+			{
+				Logger::Error(XS("NetworkCrypto: ECDH shared secret computation failed"));
+				EcdhKeyExchange::Destroy(myEcdh);
+				SecureZeroMemory(clientRandom, 32);
+				SecureZeroMemory(payload, 128);
+				SecureZeroMemory(serverHello, 96);
+				ExitProcess(0);
+			}
+
+			EcdhKeyExchange::Destroy(myEcdh);
+
+			uint8_t ikm[96];
+			memcpy(ikm, ecdhShared, 32);
+			memcpy(ikm + 32, clientRandom, 32);
+			memcpy(ikm + 64, serverChallenge, 32);
+
 			if (!HkdfSha256::DeriveKey(
-				payload, 64,
-				(const uint8_t*)"NostaleAEAD-v1", 14,
+				ikm, 96,
+				(const uint8_t*)"NostaleAEAD-v2", 14,
 				(const uint8_t*)"session-key", 11,
 				g_sessionKey))
 			{
 				Logger::Error(XS("NetworkCrypto: HKDF key derivation failed"));
+				SecureZeroMemory(ecdhShared, 32);
+				SecureZeroMemory(ikm, 96);
 				SecureZeroMemory(clientRandom, 32);
-				SecureZeroMemory(payload, 64);
+				SecureZeroMemory(payload, 128);
+				SecureZeroMemory(serverHello, 96);
 				ExitProcess(0);
 			}
 
+			SecureZeroMemory(ecdhShared, 32);
+			SecureZeroMemory(ikm, 96);
 			SecureZeroMemory(clientRandom, 32);
-			SecureZeroMemory(payload, 64);
+			SecureZeroMemory(payload, 128);
+			SecureZeroMemory(serverHello, 96);
+			SecureZeroMemory(serverChallenge, 32);
+			SecureZeroMemory(serverEcdhPub, 64);
 
 			uint8_t ackFrame[26];
 			if (!RecvExact(s, ackFrame, 26))
@@ -297,7 +342,7 @@ namespace NetworkCrypto
 
 			g_handshakeDone = true;
 			g_firstRecvAfterHandshake = true;
-			Logger::Log(XS("NetworkCrypto: AEAD handshake validated (socket=%x)"), (uintptr_t)s);
+			Logger::Log(XS("NetworkCrypto: AEAD handshake validated with ECDHE (socket=%x)"), (uintptr_t)s);
 		}
 
 		if (len > 0 && (size_t)len <= 0xFFFF - 16)
