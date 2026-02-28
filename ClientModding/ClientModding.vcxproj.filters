@@ -371,6 +371,7 @@
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
     <ClInclude Include="ArkWidget.h" />
+    <ClInclude Include="DraggableSlot.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="ClientModdingConfig.h" />
@@ -709,6 +710,7 @@
       <Filter>Api\CustomClasses\UI</Filter>
     </ClCompile>
     <ClCompile Include="ArkWidget.cpp" />
+    <ClCompile Include="DraggableSlot.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp">

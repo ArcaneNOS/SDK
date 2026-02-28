@@ -9,6 +9,7 @@
 #include "Api/DelphiClasses/TNTCoverIcon.h"
 #include "Api/Properties/Graphical/IconProperties.h"
 #include "Api/Managers/PacketManager/PacketManager.h"
+#include "DraggableSlot.h"
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -28,7 +29,7 @@ struct UpgradeRequirements
 	int failRate = 0;      // out of 1000
 };
 
-class ArkWidget
+class ArkWidget : public DraggableSlot
 {
 public:
 	[[nodiscard]] bool Initialize(TLBSWidget* Parent, PacketManager* packetMng);
@@ -76,6 +77,10 @@ private:
 	void observeEquipmentSlotIconChange(const char* reason);
 	void applyNativeSlotVisualStyleFromInventory();
 	void configureEquipmentDropSlot();
+	const char* dragSlotLogTag() const noexcept override;
+	TNTDragIconWidget* getTopDragSlotWidget() const noexcept override;
+	void onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* senderWidget, IconProperties* sourceIcon) override;
+	void onTopDragSlotClickRelease(TNTDragIconWidget* slot, void* sender) noexcept override;
 	bool loadUpgradeProfiles();
 	void applyUpgradeProfile(int upgrade);
 

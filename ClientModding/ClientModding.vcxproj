@@ -150,6 +150,7 @@
     <ClInclude Include="ClientModding.h" />
     <ClInclude Include="ClientModdingConfig.h" />
     <ClInclude Include="ArkWidget.h" />
+    <ClInclude Include="DraggableSlot.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="MemoryHelper\HwndGetter.h" />
@@ -252,6 +253,7 @@
     <ClCompile Include="Api\Managers\DiscordManager\DiscordManager.cpp" />
     <ClCompile Include="ClientModding.cpp" />
     <ClCompile Include="ArkWidget.cpp" />
+    <ClCompile Include="DraggableSlot.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="main.cpp" />

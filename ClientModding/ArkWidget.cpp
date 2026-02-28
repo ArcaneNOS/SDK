@@ -143,267 +143,6 @@ namespace
 		d[0xAB] = s[0xAB];
 	}
 
-	// --- Diagnostic Delphi callbacks for the equipment drop slot ---
-	// Delphi method pointer convention: EAX = context, EDX = sender.
-	// These naked thunks convert to __cdecl so we can call Logger safely.
-
-	// Delphi drop callback: the caller may pass additional args on the stack.
-	// We log register params (EAX=ctx, EDX=sender) plus inspect the stack
-	// for extra args to determine the correct cleanup (ret N).
-	//
-	// Probing approach: save ESP on entry, log stack slots, and try ret 4
-	// (the most common Delphi event convention with one stack arg).
-
-	static void __cdecl onDropImpl(void* ctx, void* sender,
-		uint32_t retAddr, uint32_t stk0, uint32_t stk1, uint32_t stk2) noexcept
-	{
-		Logger::Log(
-			"ArkWidget: DROP cb ctx=%p sender=%p retAddr=%08X stk[0]=%08X stk[1]=%08X stk[2]=%08X",
-			ctx, sender, retAddr, stk0, stk1, stk2);
-
-		if (gArkWidgetInstance == nullptr || sender == nullptr)
-			return;
-
-		// The sender is the inventory icon widget being dragged onto our slot.
-		auto* senderWidget = reinterpret_cast<TNTIconWidget*>(sender);
-		IconProperties* srcIcon = senderWidget->getIconProperties();
-		if (srcIcon == nullptr)
-		{
-			Logger::Log("ArkWidget: DROP sender has no icon — ignoring");
-			return;
-		}
-
-		// Read item info for logging
-		const auto* raw = reinterpret_cast<const uint8_t*>(srcIcon);
-		const int16_t vnum = *reinterpret_cast<const int16_t*>(raw + 0x0C);
-		const int8_t upgrade = *reinterpret_cast<const int8_t*>(raw + 0x23);
-		const int8_t rarity = *reinterpret_cast<const int8_t*>(raw + 0x22);
-		Logger::Log("ArkWidget: DROP item vnum=%d upgrade=%d rarity=%d",
-			static_cast<int>(vnum), static_cast<int>(upgrade), static_cast<int>(rarity));
-
-		// Get our equipment slot
-		TNTIconWidget* equipSlot = gArkWidgetInstance->GetMainSlot(0);
-		if (equipSlot == nullptr)
-		{
-			Logger::Log("ArkWidget: DROP equip slot is null — ignoring");
-			return;
-		}
-
-		// Deep-copy the sender's IconProperties so our slot gets a fully populated icon
-		// (including ItemDataProperties*, image data, etc.) rather than a minimal stub.
-		auto* newIcon = new IconProperties();
-		std::memcpy(newIcon, srcIcon, sizeof(IconProperties));
-		equipSlot->setIconProperties(newIcon);
-
-		Logger::Log("ArkWidget: DROP icon copied to equipment slot successfully");
-	}
-
-	static __declspec(naked) void onDropThunk() noexcept
-	{
-		__asm
-		{
-			// On entry: EAX=ctx, EDX=sender, [ESP]=retAddr, [ESP+4..]=stack args
-			// Push everything so onDropImpl can inspect the full stack layout
-			push [esp+12]   // stk2
-			push [esp+12]   // stk1 (shifted by our push)
-			push [esp+12]   // stk0 (shifted by 2 pushes)
-			push [esp+12]   // retAddr (shifted by 3 pushes)
-			push edx        // sender
-			push eax        // ctx
-			call onDropImpl
-			add esp, 24     // clean 6 args
-			ret 4            // clean one stack param (Delphi stdcall convention)
-		}
-	}
-
-	static void __cdecl onClickImpl(void* ctx, void* sender) noexcept
-	{
-		Logger::Log("ArkWidget: CLICK callback fired ctx=%p sender=%p", ctx, sender);
-	}
-
-	static __declspec(naked) void onClickThunk() noexcept
-	{
-		__asm
-		{
-			push edx
-			push eax
-			call onClickImpl
-			add esp, 8
-			ret
-		}
-	}
-
-	// Native TNTDragIconWidget constructor (Delphi register calling convention).
-	//
-	// The Ghidra DB may be from a different binary build than the running game.
-	// Instead of hardcoding the constructor address, we find it dynamically by
-	// scanning call sites.  Delphi emits:
-	//     MOV EAX, [vmtSelfPtrAddr]    ; A1 <addr32>  — load class reference
-	//     CALL ctorAddr                ; E8 <rel32>   — call constructor
-	// vmtSelfPtrAddr = ClassSearcher::GetAddressPtrVTable("TNTDragIconWidget").
-	//
-	// We pass ECX=0 (null parent) because our C++ TEWCustomPanelWidget uses a
-	// C++ children list, not a native Delphi TList.  Every ctor in the chain
-	// null-checks the parent before accessing it.
-
-	// Populated by findNativeDragIconCtor().  Non-const so it has an address
-	// for indirect CALL in the naked asm thunk.
-	static uintptr_t sFnTNTDragIconWidgetCtor = 0;
-
-	// Find the constructor at runtime by scanning for call sites that load the
-	// TNTDragIconWidget class reference.  Separated from the SEH caller to
-	// avoid C2712 (can't use __try with C++ objects needing unwinding).
-	static uintptr_t findNativeDragIconCtor() noexcept
-	{
-		const auto& ci = ClassSearcher::GetClassInfoFromName("TNTDragIconWidget");
-		const uintptr_t classRefAddr = ci.GetAddressPtrVTable();
-		if (classRefAddr == 0)
-		{
-			Logger::Error("ArkWidget: no class ref address for TNTDragIconWidget");
-			return 0;
-		}
-
-		MODULEINFO mInfo{};
-		HMODULE hExe = GetModuleHandle(nullptr);
-		if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mInfo, sizeof(mInfo)))
-		{
-			Logger::Error("ArkWidget: GetModuleInformation failed");
-			return 0;
-		}
-
-		const auto* base = static_cast<const uint8_t*>(mInfo.lpBaseOfDll);
-		const size_t size = mInfo.SizeOfImage;
-
-		// Pattern: A1 <classRefAddr_LE>  (MOV EAX, [classRefAddr])
-		uint8_t pat[5];
-		pat[0] = 0xA1;
-		std::memcpy(&pat[1], &classRefAddr, 4);
-
-		for (size_t i = 0; i + 10 <= size; ++i)
-		{
-			if (std::memcmp(base + i, pat, 5) != 0)
-				continue;
-
-			// Found MOV EAX,[classRefAddr].  Look for E8 (CALL rel32) within
-			// the next 12 bytes (gap for MOV DL / MOV ECX between).
-			for (size_t j = 5; j <= 12 && i + j + 5 <= size; ++j)
-			{
-				if (base[i + j] != 0xE8)
-					continue;
-
-				int32_t rel;
-				std::memcpy(&rel, &base[i + j + 1], 4);
-				uintptr_t target = reinterpret_cast<uintptr_t>(&base[i + j]) + 5 + rel;
-
-				// Sanity: target must be within the module
-				uintptr_t modBase = reinterpret_cast<uintptr_t>(base);
-				if (target < modBase || target >= modBase + size)
-					continue;
-
-				Logger::Log(
-					"ArkWidget: found ctor @%08X (callsite @%08X classRef @%08X)",
-					target, reinterpret_cast<uintptr_t>(&base[i + j]), classRefAddr);
-
-				// Dump first 8 bytes at ctor entry for verification
-				const auto* p = reinterpret_cast<const uint8_t*>(target);
-				Logger::Log(
-					"ArkWidget: ctor prologue: %02X %02X %02X %02X %02X %02X %02X %02X",
-					p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-
-				return target;
-			}
-		}
-
-		Logger::Error("ArkWidget: scan found no TNTDragIconWidget ctor (classRefAddr=%08X)", classRefAddr);
-		return 0;
-	}
-
-	// Pure asm thunk — calls the Delphi constructor with DL=1 (full alloc + init).
-	// No MSVC prologue/epilogue/SEH, so no interference with the Delphi ctor's own SEH.
-	static __declspec(naked) TNTDragIconWidget* __cdecl rawDelphiCtorCall(void* /*klass*/) noexcept
-	{
-		__asm
-		{
-			mov eax, [esp+4]                  // EAX = klass (class reference)
-			xor edx, edx
-			mov dl, 1                         // DL  = 1  (allocate new instance)
-			xor ecx, ecx                      // ECX = 0  (null parent)
-			call [sFnTNTDragIconWidgetCtor]    // Delphi register-call ctor
-			ret                               // EAX = new instance
-		}
-	}
-
-	// VEH crash logger — fires before SEH, logs the exception address, then continues.
-	static LONG CALLBACK ctorCrashLogger(EXCEPTION_POINTERS* ep) noexcept
-	{
-		if (ep && ep->ExceptionRecord && ep->ContextRecord)
-		{
-			Logger::Error(
-				"ArkWidget VEH: code=0x%08X addr=%p EAX=%08X EBX=%08X ECX=%08X EDX=%08X ESI=%08X EDI=%08X EBP=%08X ESP=%08X",
-				ep->ExceptionRecord->ExceptionCode,
-				ep->ExceptionRecord->ExceptionAddress,
-				ep->ContextRecord->Eax, ep->ContextRecord->Ebx,
-				ep->ContextRecord->Ecx, ep->ContextRecord->Edx,
-				ep->ContextRecord->Esi, ep->ContextRecord->Edi,
-				ep->ContextRecord->Ebp, ep->ContextRecord->Esp);
-		}
-		return EXCEPTION_CONTINUE_SEARCH;
-	}
-
-	// Resolve VMT and ctor address.  Separated from the __try function to
-	// avoid C2712 (ClassInfo contains std::string which needs unwinding).
-	static uintptr_t resolveNativeDragIconVmt() noexcept
-	{
-		const auto& ci = ClassSearcher::GetClassInfoFromName("TNTDragIconWidget");
-		return ci.GetVTable();
-	}
-
-	static void ensureCtorResolved() noexcept
-	{
-		if (sFnTNTDragIconWidgetCtor == 0)
-			sFnTNTDragIconWidgetCtor = findNativeDragIconCtor();
-	}
-
-	static __declspec(noinline) TNTDragIconWidget* delphiCreateNativeDragIconWidget() noexcept
-	{
-		// --- Resolve VMT (class reference) ---
-		uintptr_t vmtPtr = resolveNativeDragIconVmt();
-		if (vmtPtr == 0)
-		{
-			Logger::Error("ArkWidget: ClassSearcher has no VMT for TNTDragIconWidget");
-			return nullptr;
-		}
-
-		// --- Find constructor address (once) ---
-		ensureCtorResolved();
-		if (sFnTNTDragIconWidgetCtor == 0)
-			return nullptr;
-
-		void* klass = reinterpret_cast<void*>(vmtPtr);
-		Logger::Log("ArkWidget: native ctor calling rawDelphiCtorCall klass=%p ctor=%08X",
-			klass, sFnTNTDragIconWidgetCtor);
-
-		PVOID veh = AddVectoredExceptionHandler(1, ctorCrashLogger);
-
-		TNTDragIconWidget* result = nullptr;
-		__try
-		{
-			result = rawDelphiCtorCall(klass);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			Logger::Error("ArkWidget: native ctor crashed (klass=%p ctor=%08X)", klass, sFnTNTDragIconWidgetCtor);
-			result = nullptr;
-		}
-
-		if (veh) RemoveVectoredExceptionHandler(veh);
-
-		if (result != nullptr)
-			Logger::Log("ArkWidget: native TNTDragIconWidget constructed at %p", result);
-
-		return result;
-	}
-
 	int clampInt(int value, int minValue, int maxValue)
 	{
 		if (value < minValue)
@@ -1766,26 +1505,10 @@ bool ArkWidget::createUpgradeWidget()
 		rateLabels[i]->setVisible(true);
 	}
 
-	auto* equipSlot = delphiCreateNativeDragIconWidget();
+	auto* equipSlot = createTopDragSlot(upgradeWidget, Border(144, 74, 42, 42));
 	if (equipSlot == nullptr)
-	{
-		Logger::Error("ArkWidget: native TNTDragIconWidget ctor failed, using C++ fallback");
-		equipSlot = new TNTDragIconWidget(upgradeWidget, Border(144, 74, 42, 42));
-	}
-	else
-	{
-		Logger::Log(
-			"ArkWidget: native equip-slot created at %p (null parent, will C++-parent manually)",
-			equipSlot);
-	}
+		return false;
 
-	// Native ctor was called with nullptr parent to avoid Delphi TList.Add crash.
-	// Now manually set position/size and add to our C++ widget tree.
-	equipSlot->setWidgetPosition(144, 74);
-	equipSlot->setWidgetSize(42, 42);
-	equipSlot->setIconProperties(nullptr); // open empty
-	upgradeWidget->addWidget(equipSlot);
-	equipSlot->setVisible(true);
 	cachedMainSlots[0] = equipSlot;
 
 	constexpr int16_t kMatY = 181;
@@ -1933,67 +1656,60 @@ void ArkWidget::configureEquipmentDropSlot()
 	if (cachedMainSlots[0] == nullptr)
 		return;
 
+	DraggableSlot::SlotSetup slotSetup{};
+	slotSetup.slotType = 0xD; // Native TNTItemUpgradeWidget equipment slot type.
+	slotSetup.slotSubType = 0;
+	slotSetup.slotIndex = 0;
+	slotSetup.gridBehavior = 0;
+	slotSetup.acceptDrop = true;
+	slotSetup.dragEnabled = false;
+	slotSetup.setNativeActiveFlag = true;
+	configureTopDragSlot(cachedMainSlots[0], slotSetup);
+}
+
+const char* ArkWidget::dragSlotLogTag() const noexcept
+{
+	return "ArkWidget";
+}
+
+TNTDragIconWidget* ArkWidget::getTopDragSlotWidget() const noexcept
+{
+	if (cachedMainSlotCount < 1 || cachedMainSlots[0] == nullptr)
+		return nullptr;
+
 	const uint32_t dragVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
 	if (cachedMainSlots[0]->getVTable() != dragVtable)
+		return nullptr;
+
+	return reinterpret_cast<TNTDragIconWidget*>(cachedMainSlots[0]);
+}
+
+void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* senderWidget, IconProperties* sourceIcon)
+{
+	if (slot == nullptr || senderWidget == nullptr || sourceIcon == nullptr)
+		return;
+
+	const auto* raw = reinterpret_cast<const uint8_t*>(sourceIcon);
+	const int16_t vnum = *reinterpret_cast<const int16_t*>(raw + 0x0C);
+	const int8_t upgrade = *reinterpret_cast<const int8_t*>(raw + 0x23);
+	const int8_t rarity = *reinterpret_cast<const int8_t*>(raw + 0x22);
+	Logger::Log("ArkWidget: DROP item vnum=%d upgrade=%d rarity=%d sender=%p",
+		static_cast<int>(vnum), static_cast<int>(upgrade), static_cast<int>(rarity), senderWidget);
+
+	auto* newIcon = cloneIconProperties(sourceIcon);
+	if (newIcon == nullptr)
 	{
-		Logger::Error("ArkWidget: equip-slot has unexpected vtable=%08X (expected drag=%08X)",
-			cachedMainSlots[0]->getVTable(), dragVtable);
+		Logger::Error("ArkWidget: DROP failed to clone icon properties");
 		return;
 	}
 
-	auto* equipSlot = reinterpret_cast<TNTDragIconWidget*>(cachedMainSlots[0]);
-	const uintptr_t dropFnBefore = equipSlot->getDropCallbackFunc();
-	uintptr_t dropCtxBefore = equipSlot->getDropCallbackCtx();
-	const uintptr_t clickFnBefore = equipSlot->getClickReleaseCallbackFunc();
-	uintptr_t clickCtxBefore = equipSlot->getClickReleaseCallbackCtx();
-	const uintptr_t dblFnBefore = equipSlot->getDoubleClickCallbackFunc();
-	uintptr_t dblCtxBefore = equipSlot->getDoubleClickCallbackCtx();
+	slot->setIconProperties(newIcon);
+	Logger::Log("ArkWidget: DROP icon copied to equipment slot successfully");
+}
 
-	// Dump key offsets right after native construction (before we change anything)
-	{
-		auto* raw = reinterpret_cast<uint8_t*>(equipSlot);
-		Logger::Log(
-			"ArkWidget: equip-slot native state: handler70=%08X ctx74=%08X drop80=%08X dropCtx84=%08X slotB4=%04X D0=%02X D1=%02X D2=%02X D3=%02X",
-			*reinterpret_cast<uint32_t*>(raw + 0x70),
-			*reinterpret_cast<uint32_t*>(raw + 0x74),
-			*reinterpret_cast<uint32_t*>(raw + 0x80),
-			*reinterpret_cast<uint32_t*>(raw + 0x84),
-			*reinterpret_cast<uint16_t*>(raw + 0xB4),
-			raw[0xD0], raw[0xD1], raw[0xD2], raw[0xD3]);
-	}
-
-	equipSlot->setHandlingClick(true);
-	equipSlot->setGridBehavior(0);
-	equipSlot->setAcceptDrop(true);
-	equipSlot->setDragEnabled(false);
-	// Use slot type 0xD — the type used by the native TNTItemUpgradeWidget's equipment slot.
-	equipSlot->setSlotType(0xD);
-	equipSlot->setSlotSubType(0);
-	equipSlot->setSlotIndex(0);
-	*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(equipSlot) + 0xD3) = 1;
-
-	// Install diagnostic callbacks so we can detect whether events reach this slot.
-	const uintptr_t ownerCtx = reinterpret_cast<uintptr_t>(upgradeWidget);
-	equipSlot->setDropCallback(
-		reinterpret_cast<uintptr_t>(&onDropThunk), ownerCtx);
-	equipSlot->setClickReleaseCallback(
-		reinterpret_cast<uintptr_t>(&onClickThunk), ownerCtx);
-
-	Logger::Log(
-		"ArkWidget: equip-slot configured drop=%d drag=%d type=%d sub=%d idx=%d grid=%u parent=%p cbDrop=%08X/%08X cbClick=%08X/%08X cbDbl=%08X/%08X",
-		equipSlot->isAcceptDrop() ? 1 : 0,
-		equipSlot->isDragEnabled() ? 1 : 0,
-		static_cast<int>(equipSlot->getSlotType()),
-		static_cast<int>(equipSlot->getSlotSubType()),
-		static_cast<int>(equipSlot->getSlotIndex()),
-		static_cast<unsigned>(equipSlot->getGridBehavior()),
-		equipSlot->getParent(),
-		static_cast<uint32_t>(equipSlot->getDropCallbackFunc()),
-		static_cast<uint32_t>(equipSlot->getDropCallbackCtx()),
-		static_cast<uint32_t>(equipSlot->getClickReleaseCallbackFunc()),
-		static_cast<uint32_t>(equipSlot->getClickReleaseCallbackCtx()),
-		static_cast<uint32_t>(equipSlot->getDoubleClickCallbackFunc()),
-		static_cast<uint32_t>(equipSlot->getDoubleClickCallbackCtx()));
+void ArkWidget::onTopDragSlotClickRelease(TNTDragIconWidget* slot, void* sender) noexcept
+{
+	Logger::Log("ArkWidget: CLICK callback fired slot=%p sender=%p", slot, sender);
 }
 
 void ArkWidget::applyNativeSlotVisualStyleFromInventory()
