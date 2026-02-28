@@ -7,7 +7,6 @@
 #include "Api/DelphiClasses/ClassSearcher.h"
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
 #include "Api/Properties/Logical/String.h"
-#include "MemoryHelper/HwndGetter.h"
 #include "Utils/GameModalOverlay.h"
 #include "Utils/Logger.h"
 
@@ -558,18 +557,6 @@ namespace
 		}
 	}
 
-	void logEInfoLookupSnapshot(uint32_t vnum, void* proto, uint16_t itemType) noexcept
-	{
-		const std::string name = safeAnsiPreview(getItemNamePtrFromProto(proto));
-		Logger::Log(
-			"ArkWidget: showEInfoPanel vnum=%u proto=%p id=%d imageId=%u type=%u name='%s'",
-			vnum,
-			proto,
-			getItemRuntimeIdFromProto(proto),
-			getItemImageIdFromProto(proto),
-			itemType,
-			name.c_str());
-	}
 
 	// Some configs/users provide an image id while game APIs expect an item vnum.
 	// Resolve configured id -> best matching item vnum by imageId when needed.
@@ -687,187 +674,6 @@ namespace
 		if (icon != nullptr && resolvedVnum != vnum)
 			icon->setImageId(static_cast<int16_t>(vnum));
 		return icon;
-	}
-
-	// Reads the item type field (proto+0x4a) from a prototype returned by getItemPrototype.
-	// Lives in its own function so __try/__except doesn't conflict with C++ objects in callers.
-	uint16_t getItemTypeFromProto(void* proto) noexcept
-	{
-		if (proto == nullptr)
-			return 10;
-		uint16_t result = 10;
-		__try
-		{
-			result = *reinterpret_cast<const uint16_t*>(
-				reinterpret_cast<const uint8_t*>(proto) + 0x4a);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = 10;
-		}
-		return result;
-	}
-
-	// Delphi register-convention helpers (noinline = no SEH in these frames).
-	// MSVC prohibits inline __asm inside __try blocks with LTCG; extract calls here.
-
-	// SetField(self, index, str): EAX=self, EDX=index, ECX=AnsiString char*
-	// vtable+0x20 is the SetField slot (confirmed from FUN_004db4a8 disasm).
-	static __declspec(noinline) void delphiSetField(int fieldSetter, int index, const char* str) noexcept
-	{
-		int vtable = *reinterpret_cast<int*>(fieldSetter);
-		uintptr_t fn = *reinterpret_cast<uintptr_t*>(vtable + 0x20);
-		__asm {
-			push ebx
-			push esi
-			push edi
-			mov eax, fieldSetter
-			mov edx, index
-			mov ecx, str
-			call fn
-			pop edi
-			pop esi
-			pop ebx
-		}
-	}
-
-	// GetCount(self): EAX=self -> EAX=count
-	// vtable+0x14 is used by FUN_004db4a8 to size/trim command fields.
-	static __declspec(noinline) int delphiGetFieldCount(int fieldSetter) noexcept
-	{
-		int vtable = *reinterpret_cast<int*>(fieldSetter);
-		uintptr_t fn = *reinterpret_cast<uintptr_t*>(vtable + 0x14);
-		int result = 0;
-		__asm {
-			push ebx
-			push esi
-			push edi
-			mov eax, fieldSetter
-			call fn
-			mov result, eax
-			pop edi
-			pop esi
-			pop ebx
-		}
-		return result;
-	}
-
-	// DeleteField(self, index): EAX=self, EDX=index
-	// vtable+0x48 is used by FUN_004db4a8 to clear stale trailing fields.
-	static __declspec(noinline) void delphiDeleteField(int fieldSetter, int index) noexcept
-	{
-		int vtable = *reinterpret_cast<int*>(fieldSetter);
-		uintptr_t fn = *reinterpret_cast<uintptr_t*>(vtable + 0x48);
-		__asm {
-			push ebx
-			push esi
-			push edi
-			mov eax, fieldSetter
-			mov edx, index
-			call fn
-			pop edi
-			pop esi
-			pop ebx
-		}
-	}
-
-	// Calls FUN_0071346c (the e_info display handler) with the fieldSetter.
-	// FUN_0071346c parses field 0 as TYPE and routes to FUN_0075beac (equip)
-	// or FUN_0074a008 (other). Downstream readers fetch VNUM from field 1.
-	// param_1 (EAX) is not used by FUN_0071346c; EDX = fieldSetter.
-	static __declspec(noinline) void delphiCallEInfoHandler(int fieldSetter) noexcept
-	{
-		uintptr_t fn = 0x0071346c;
-		__asm {
-			push ebx
-			push esi
-			push edi
-			xor eax, eax
-			mov edx, fieldSetter
-			call fn
-			pop edi
-			pop esi
-			pop ebx
-		}
-	}
-
-	// Shows the game's full item detail panel for a given vnum.
-	//
-	// Expected field layout for FUN_0071346c/FUN_0075aa58:
-	//   field 0 = TYPE
-	//   field 1 = VNUM
-	// Any stale trailing fields must be removed, otherwise old tooltip state leaks in.
-	void showEInfoPanel(uint32_t vnum) noexcept
-	{
-		static constexpr uintptr_t kOuterMgrPtr = 0x0078964c;
-
-		if (vnum == 0)
-			return;
-
-		void*    proto    = getItemPrototype(vnum);
-		uint16_t itemType = getItemTypeFromProto(proto);
-		logEInfoLookupSnapshot(vnum, proto, itemType);
-
-		// Build type string
-		char typeStr[8] = {}; int typeLen = 0;
-		{
-			uint32_t t = itemType;
-			if (t == 0) { typeStr[typeLen++] = '0'; }
-			else { char tmp[8]; int n = 0; while (t) { tmp[n++] = static_cast<char>('0' + t % 10); t /= 10; } for (int j = n - 1; j >= 0; --j) typeStr[typeLen++] = tmp[j]; }
-		}
-
-		// Build vnum string
-		char vnumStr[8] = {}; int vnumLen = 0;
-		{
-			uint32_t v = vnum;
-			if (v == 0) { vnumStr[vnumLen++] = '0'; }
-			else { char tmp[8]; int n = 0; while (v) { tmp[n++] = static_cast<char>('0' + v % 10); v /= 10; } for (int j = n - 1; j >= 0; --j) vnumStr[vnumLen++] = tmp[j]; }
-		}
-
-		// Delphi 7 AnsiString layout: [refcount=-1][length][data+NUL]
-		char typeBuf[24] = {};
-		*reinterpret_cast<int32_t*>(typeBuf) = -1;
-		*reinterpret_cast<int32_t*>(typeBuf + 4) = typeLen;
-		char* typeData = typeBuf + 8;
-		for (int i = 0; i <= typeLen; ++i)
-			typeData[i] = typeStr[i];
-
-		char vnumBuf[24] = {};
-		*reinterpret_cast<int32_t*>(vnumBuf) = -1;
-		*reinterpret_cast<int32_t*>(vnumBuf + 4) = vnumLen;
-		char* vnumData = vnumBuf + 8;
-		for (int i = 0; i <= vnumLen; ++i)
-			vnumData[i] = vnumStr[i];
-
-		__try
-		{
-			int outerMgr = *reinterpret_cast<int*>(kOuterMgrPtr);
-			if (outerMgr == 0) return;
-
-			int innerMgr = *reinterpret_cast<int*>(outerMgr + 0x34);
-			if (innerMgr == 0) return;
-
-			int fieldSetter = *reinterpret_cast<int*>(innerMgr + 8);
-			if (fieldSetter == 0) return;
-
-			delphiSetField(fieldSetter, 0, typeData);
-			delphiSetField(fieldSetter, 1, vnumData);
-
-			// Keep the argument list clean so stale values from previous e_info usage
-			// cannot override text/details for the current vnum.
-			int fieldCount = delphiGetFieldCount(fieldSetter);
-			while (fieldCount > 2)
-			{
-				--fieldCount;
-				delphiDeleteField(fieldSetter, fieldCount);
-			}
-
-			delphiCallEInfoHandler(fieldSetter);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			Logger::Error("ArkWidget: showEInfoPanel exception (vnum=%u)", vnum);
-		}
 	}
 
 }
@@ -1015,45 +821,7 @@ void ArkWidget::Tick()
 		return;
 
 	observeEquipmentSlotIconChange("tick");
-
-	// Right-click detection on material slots
-	const bool isRightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-	if (isRightDown && !wasRightMouseDown && materialsApplied && cachedMainSlotCount >= 4)
-	{
-		POINT cursorPos;
-		if (GetCursorPos(&cursorPos))
-		{
-			HWND gameWnd = getHwnd();
-			if (gameWnd != nullptr && ScreenToClient(gameWnd, &cursorPos))
-			{
-				Border upgradeBorder = upgradeWidget->getBorder();
-				for (int i = 0; i < 3; i++)
-				{
-					int slotIdx = i + 1;
-					if (cachedMainSlots[slotIdx] == nullptr || materialData[i].vnum == 0)
-						continue;
-
-					Border slotBorder = cachedMainSlots[slotIdx]->getBorder();
-					int absLeft = upgradeBorder.topLeftX + slotBorder.topLeftX;
-					int absTop = upgradeBorder.topLeftY + slotBorder.topLeftY;
-					int absRight = upgradeBorder.topLeftX + slotBorder.botRightX;
-					int absBottom = upgradeBorder.topLeftY + slotBorder.botRightY;
-
-					if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
-						cursorPos.y >= absTop && cursorPos.y <= absBottom)
-					{
-						const uint32_t configuredId = static_cast<uint32_t>(materialData[i].vnum);
-						const uint32_t resolvedVnum = resolveConfiguredMaterialToVnum(configuredId);
-						Logger::Log("ArkWidget: right-click material[%d] configured=%u resolved=%u",
-							i, configuredId, resolvedVnum);
-						showEInfoPanel(resolvedVnum);
-						break;
-					}
-				}
-			}
-		}
-	}
-	wasRightMouseDown = isRightDown;
+	tickTopDragSlotEqInfoRightClick();
 }
 
 void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int8_t rarity)
@@ -1067,6 +835,7 @@ void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int
 	if (slotIndex == 0)
 	{
 		currentEquipmentUpgrade = static_cast<int>(upgrade);
+		setTopDragEqInfoSourceSlot(-1);
 		applyUpgradeProfile(currentEquipmentUpgrade);
 	}
 
@@ -1087,6 +856,7 @@ void ArkWidget::ClearMainSlot(int slotIndex)
 	if (slotIndex == 0)
 	{
 		currentEquipmentUpgrade = 0;
+		setTopDragEqInfoSourceSlot(-1);
 		applyUpgradeProfile(currentEquipmentUpgrade);
 	}
 	if (cachedMainSlots[slotIndex] != nullptr)
@@ -1664,6 +1434,11 @@ void ArkWidget::configureEquipmentDropSlot()
 	slotSetup.acceptDrop = true;
 	slotSetup.dragEnabled = false;
 	slotSetup.setNativeActiveFlag = true;
+	slotSetup.enableEqInfoOnRightClick = true;
+	slotSetup.eqInfoType = 1;
+	slotSetup.eqInfoInitialSourceSlot = -1;
+	slotSetup.eqInfoPacketManager = packetMng;
+	slotSetup.eqInfoAnchorWidget = upgradeWidget;
 	configureTopDragSlot(cachedMainSlots[0], slotSetup);
 }
 
@@ -1693,8 +1468,10 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	const int16_t vnum = *reinterpret_cast<const int16_t*>(raw + 0x0C);
 	const int8_t upgrade = *reinterpret_cast<const int8_t*>(raw + 0x23);
 	const int8_t rarity = *reinterpret_cast<const int8_t*>(raw + 0x22);
-	Logger::Log("ArkWidget: DROP item vnum=%d upgrade=%d rarity=%d sender=%p",
-		static_cast<int>(vnum), static_cast<int>(upgrade), static_cast<int>(rarity), senderWidget);
+
+	Logger::Log("ArkWidget: DROP item vnum=%d upgrade=%d rarity=%d sender=%p sourceSlot=%d",
+		static_cast<int>(vnum), static_cast<int>(upgrade), static_cast<int>(rarity),
+		senderWidget, static_cast<int>(getTopDragEqInfoSourceSlot()));
 
 	auto* newIcon = cloneIconProperties(sourceIcon);
 	if (newIcon == nullptr)

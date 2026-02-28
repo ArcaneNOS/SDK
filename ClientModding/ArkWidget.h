@@ -127,5 +127,4 @@ private:
 	int currentEquipmentUpgrade{ 0 };
 	bool materialsApplied{ false };
 	bool slotVisualStyleCopied{ false };
-	bool wasRightMouseDown{ false };
 };

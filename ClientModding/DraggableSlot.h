@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+class PacketManager;
+
 class DraggableSlot
 {
 public:
@@ -18,14 +20,23 @@ public:
 		bool acceptDrop{ true };
 		bool dragEnabled{ false };
 		bool setNativeActiveFlag{ true };
+		bool enableEqInfoOnRightClick{ false };
+		int16_t eqInfoType{ 1 };
+		int16_t eqInfoInitialSourceSlot{ -1 };
+		PacketManager* eqInfoPacketManager{ nullptr };
+		TLBSWidget* eqInfoAnchorWidget{ nullptr };
 	};
 
 	virtual ~DraggableSlot() = default;
 
 protected:
 	[[nodiscard]] TNTDragIconWidget* createTopDragSlot(TLBSWidget* parent, Border border) const noexcept;
-	[[nodiscard]] bool configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& setup) const noexcept;
+	[[nodiscard]] bool configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& setup) noexcept;
 	[[nodiscard]] static IconProperties* cloneIconProperties(const IconProperties* source) noexcept;
+	[[nodiscard]] bool hasNativeClickReleaseCallback() const noexcept;
+	void tickTopDragSlotEqInfoRightClick() noexcept;
+	void setTopDragEqInfoSourceSlot(int16_t sourceSlot) noexcept;
+	[[nodiscard]] int16_t getTopDragEqInfoSourceSlot() const noexcept;
 
 	[[nodiscard]] virtual const char* dragSlotLogTag() const noexcept = 0;
 	[[nodiscard]] virtual TNTDragIconWidget* getTopDragSlotWidget() const noexcept = 0;
@@ -35,6 +46,7 @@ protected:
 private:
 	void handleDrop(void* sender, uint32_t retAddr, uint32_t stk0, uint32_t stk1, uint32_t stk2) noexcept;
 	void handleClickRelease(void* sender) noexcept;
+	static void callClickReleaseCallback(uintptr_t callbackFunc, uintptr_t callbackCtx, void* sender) noexcept;
 
 	static void __cdecl onDropImpl(void* ctx, void* sender, uint32_t retAddr, uint32_t stk0, uint32_t stk1, uint32_t stk2) noexcept;
 	static void __cdecl onClickImpl(void* ctx, void* sender) noexcept;
@@ -45,4 +57,13 @@ private:
 	static uintptr_t resolveNativeDragIconVmt() noexcept;
 	static void ensureCtorResolved() noexcept;
 	static TNTDragIconWidget* delphiCreateNativeDragIconWidget() noexcept;
+
+	uintptr_t nativeClickReleaseFunc_{ 0 };
+	uintptr_t nativeClickReleaseCtx_{ 0 };
+	bool eqInfoEnabled_{ false };
+	bool eqInfoWasRightMouseDown_{ false };
+	int16_t eqInfoType_{ 1 };
+	int16_t eqInfoSourceSlot_{ -1 };
+	PacketManager* eqInfoPacketManager_{ nullptr };
+	TLBSWidget* eqInfoAnchorWidget_{ nullptr };
 };

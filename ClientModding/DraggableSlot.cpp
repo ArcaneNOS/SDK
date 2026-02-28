@@ -5,11 +5,14 @@
 #include "DraggableSlot.h"
 
 #include "Api/DelphiClasses/ClassSearcher.h"
+#include "Api/Managers/PacketManager/PacketManager.h"
+#include "MemoryHelper/HwndGetter.h"
 #include "Utils/Logger.h"
 
 #include <Windows.h>
 #include <Psapi.h>
 #include <cstring>
+#include <string>
 
 void __cdecl DraggableSlotOnDropThunkImpl(
 	void* ctx,
@@ -86,6 +89,28 @@ namespace
 		}
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
+
+	static __declspec(noinline) void delphiCallClickReleaseCallback(
+		uintptr_t callbackFunc,
+		uintptr_t callbackCtx,
+		void* sender) noexcept
+	{
+		if (callbackFunc == 0)
+			return;
+
+		__asm
+		{
+			push ebx
+			push esi
+			push edi
+			mov eax, callbackCtx
+			mov edx, sender
+			call callbackFunc
+			pop edi
+			pop esi
+			pop ebx
+		}
+	}
 }
 
 IconProperties* DraggableSlot::cloneIconProperties(const IconProperties* source) noexcept
@@ -99,6 +124,86 @@ IconProperties* DraggableSlot::cloneIconProperties(const IconProperties* source)
 
 	std::memcpy(copy, source, sizeof(IconProperties));
 	return copy;
+}
+
+bool DraggableSlot::hasNativeClickReleaseCallback() const noexcept
+{
+	return nativeClickReleaseFunc_ != 0;
+}
+
+void DraggableSlot::tickTopDragSlotEqInfoRightClick() noexcept
+{
+	if (!eqInfoEnabled_)
+		return;
+
+	const bool isRightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+	if (isRightDown && !eqInfoWasRightMouseDown_)
+	{
+		auto* slot = getTopDragSlotWidget();
+		if (slot != nullptr && eqInfoSourceSlot_ >= 0 && slot->getIconProperties() != nullptr)
+		{
+			POINT cursorPos;
+			if (GetCursorPos(&cursorPos))
+			{
+				HWND gameWnd = getHwnd();
+				if (gameWnd != nullptr && ScreenToClient(gameWnd, &cursorPos))
+				{
+					TLBSWidget* anchor = eqInfoAnchorWidget_;
+					if (anchor == nullptr)
+						anchor = slot->getParent();
+
+					if (anchor != nullptr)
+					{
+						const Border anchorBorder = anchor->getBorder();
+						const Border slotBorder = slot->getBorder();
+						const int absLeft = anchorBorder.topLeftX + slotBorder.topLeftX;
+						const int absTop = anchorBorder.topLeftY + slotBorder.topLeftY;
+						const int absRight = anchorBorder.topLeftX + slotBorder.botRightX;
+						const int absBottom = anchorBorder.topLeftY + slotBorder.botRightY;
+
+						if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
+							cursorPos.y >= absTop && cursorPos.y <= absBottom)
+						{
+							const char* tag = dragSlotLogTag();
+							if (tag == nullptr)
+								tag = "DraggableSlot";
+
+							if (eqInfoPacketManager_ != nullptr)
+							{
+								std::string packet = "eqinfo ";
+								packet += std::to_string(static_cast<int>(eqInfoType_));
+								packet += " ";
+								packet += std::to_string(static_cast<int>(eqInfoSourceSlot_));
+								eqInfoPacketManager_->Send(packet);
+								Logger::Log(
+									"%s: right-click eqinfo sent type=%d sourceSlot=%d slot=%p",
+									tag,
+									static_cast<int>(eqInfoType_),
+									static_cast<int>(eqInfoSourceSlot_),
+									slot);
+							}
+							else
+							{
+								Logger::Error("%s: right-click eqinfo not sent (packet manager is null)", tag);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	eqInfoWasRightMouseDown_ = isRightDown;
+}
+
+void DraggableSlot::setTopDragEqInfoSourceSlot(int16_t sourceSlot) noexcept
+{
+	eqInfoSourceSlot_ = sourceSlot;
+}
+
+int16_t DraggableSlot::getTopDragEqInfoSourceSlot() const noexcept
+{
+	return eqInfoSourceSlot_;
 }
 
 void DraggableSlot::onTopDragSlotClickRelease(TNTDragIconWidget* slot, void* sender) noexcept
@@ -147,7 +252,7 @@ TNTDragIconWidget* DraggableSlot::createTopDragSlot(TLBSWidget* parent, Border b
 	return slot;
 }
 
-bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& setup) const noexcept
+bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& setup) noexcept
 {
 	if (slot == nullptr)
 		return false;
@@ -165,6 +270,25 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 	}
 
 	auto* dragSlot = reinterpret_cast<TNTDragIconWidget*>(slot);
+	const uintptr_t ownerCtx = reinterpret_cast<uintptr_t>(this);
+	const uintptr_t ourClickThunk = reinterpret_cast<uintptr_t>(&onClickThunk);
+	const uintptr_t existingClickFunc = static_cast<uintptr_t>(dragSlot->getClickReleaseCallbackFunc());
+	const uintptr_t existingClickCtx = static_cast<uintptr_t>(dragSlot->getClickReleaseCallbackCtx());
+	eqInfoEnabled_ = setup.enableEqInfoOnRightClick;
+	eqInfoType_ = setup.eqInfoType;
+	eqInfoSourceSlot_ = setup.eqInfoInitialSourceSlot;
+	eqInfoPacketManager_ = setup.eqInfoPacketManager;
+	eqInfoAnchorWidget_ = setup.eqInfoAnchorWidget;
+	eqInfoWasRightMouseDown_ = false;
+
+	// Preserve the native click callback so right-click behavior remains identical
+	// to TNTItemUpgradeWidget even after installing our thunk.
+	if (existingClickFunc != 0 &&
+		!(existingClickFunc == ourClickThunk && existingClickCtx == ownerCtx))
+	{
+		nativeClickReleaseFunc_ = existingClickFunc;
+		nativeClickReleaseCtx_ = existingClickCtx;
+	}
 
 	// Dump key offsets right after native construction (before we change anything)
 	{
@@ -190,14 +314,13 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 	if (setup.setNativeActiveFlag)
 		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(dragSlot) + 0xD3) = 1;
 
-	const uintptr_t ownerCtx = reinterpret_cast<uintptr_t>(this);
 	dragSlot->setDropCallback(
 		reinterpret_cast<uintptr_t>(&onDropThunk), ownerCtx);
 	dragSlot->setClickReleaseCallback(
-		reinterpret_cast<uintptr_t>(&onClickThunk), ownerCtx);
+		ourClickThunk, ownerCtx);
 
 	Logger::Log(
-		"%s: drag-slot configured drop=%d drag=%d type=%d sub=%d idx=%d grid=%u parent=%p cbDrop=%08X/%08X cbClick=%08X/%08X cbDbl=%08X/%08X",
+		"%s: drag-slot configured drop=%d drag=%d type=%d sub=%d idx=%d grid=%u parent=%p cbDrop=%08X/%08X cbClick=%08X/%08X cbDbl=%08X/%08X nativeClick=%08X/%08X",
 		tag,
 		dragSlot->isAcceptDrop() ? 1 : 0,
 		dragSlot->isDragEnabled() ? 1 : 0,
@@ -211,7 +334,9 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 		static_cast<uint32_t>(dragSlot->getClickReleaseCallbackFunc()),
 		static_cast<uint32_t>(dragSlot->getClickReleaseCallbackCtx()),
 		static_cast<uint32_t>(dragSlot->getDoubleClickCallbackFunc()),
-		static_cast<uint32_t>(dragSlot->getDoubleClickCallbackCtx()));
+		static_cast<uint32_t>(dragSlot->getDoubleClickCallbackCtx()),
+		static_cast<uint32_t>(nativeClickReleaseFunc_),
+		static_cast<uint32_t>(nativeClickReleaseCtx_));
 
 	return true;
 }
@@ -244,6 +369,15 @@ void DraggableSlot::handleDrop(void* sender, uint32_t retAddr, uint32_t stk0, ui
 		return;
 	}
 
+	// Generic source-slot capture for eqinfo right-click flow.
+	if (eqInfoEnabled_)
+	{
+		eqInfoSourceSlot_ = -1;
+		if (!IsBadReadPtr(senderWidget, 0xBA))
+			eqInfoSourceSlot_ = *reinterpret_cast<const int16_t*>(
+				reinterpret_cast<const uint8_t*>(senderWidget) + 0xB8);
+	}
+
 	onTopDragSlotDrop(slot, senderWidget, sourceIcon);
 }
 
@@ -255,7 +389,33 @@ void DraggableSlot::handleClickRelease(void* sender) noexcept
 
 	auto* slot = getTopDragSlotWidget();
 	Logger::Log("%s: CLICK callback fired slot=%p sender=%p", tag, slot, sender);
+
+	if (nativeClickReleaseFunc_ != 0)
+	{
+		__try
+		{
+			callClickReleaseCallback(nativeClickReleaseFunc_, nativeClickReleaseCtx_, sender);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			Logger::Error(
+				"%s: native click callback crashed fn=%08X ctx=%08X sender=%p",
+				tag,
+				static_cast<uint32_t>(nativeClickReleaseFunc_),
+				static_cast<uint32_t>(nativeClickReleaseCtx_),
+				sender);
+		}
+	}
+
 	onTopDragSlotClickRelease(slot, sender);
+}
+
+void DraggableSlot::callClickReleaseCallback(
+	uintptr_t callbackFunc,
+	uintptr_t callbackCtx,
+	void* sender) noexcept
+{
+	delphiCallClickReleaseCallback(callbackFunc, callbackCtx, sender);
 }
 
 void __cdecl DraggableSlot::onDropImpl(
