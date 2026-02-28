@@ -1,3 +1,4 @@
+#pragma optimize("", off)
 #include "ExampleRatufuWidget.h"
 #include "Utils/Logger.h"
 

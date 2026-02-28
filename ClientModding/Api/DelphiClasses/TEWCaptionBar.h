@@ -22,6 +22,8 @@ public:
 		ghostBorder = GhostBorder;
 	}
 
+	void setText(wchar_t* text) { textPosition.setText(text); }
+
 protected:
 	int16_t unknown15;					// 0x80
 	bool unknown16;						// 0x82 strange behaviour on right click (seems to freeze the parent)

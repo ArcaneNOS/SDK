@@ -3,6 +3,7 @@
 #include "../../../../DelphiClasses/TMapPlayerObj.h"
 #include "../../../../../MemoryHelper/Patch.h"
 #include "../../../../../Resolver/AddressBook.h"
+#include <cstdint>
 
 namespace
 {
@@ -11,14 +12,24 @@ namespace
 
 	void __stdcall upgradeRarityDisplay(TMapPlayerObj* player, RarityType weaponRarity, Upgrade weaponUpgrade)
 	{
-		player->setWeaponRarity(weaponRarity);
-		player->setWeaponUpgrade(weaponUpgrade);
+		// Mirror the original client bounds checks for cached rarity/upgrade bytes.
+		const auto rarityValue = static_cast<std::uint8_t>(weaponRarity);
+		const auto upgradeValue = static_cast<std::uint8_t>(weaponUpgrade);
+		if (rarityValue < 9 && upgradeValue < 0xE)
+		{
+			player->setWeaponRarity(weaponRarity);
+			player->setWeaponUpgrade(weaponUpgrade);
+		}
 
-		WeaponGlow glow;
-		glow = defaultNoGlow;
+		WeaponGlow glow = defaultNoGlow;
 
-		if (weaponGlows.count(weaponRarity) > 0 && weaponGlows[weaponRarity].count(weaponUpgrade) > 0)
-			glow = weaponGlows[weaponRarity][weaponUpgrade];
+		const auto rarityIt = weaponGlows.find(weaponRarity);
+		if (rarityIt != weaponGlows.end())
+		{
+			const auto upgradeIt = rarityIt->second.find(weaponUpgrade);
+			if (upgradeIt != rarityIt->second.end())
+				glow = upgradeIt->second;
+		}
 
 		player->setWeaponGlow(glow);
 	}
@@ -30,8 +41,9 @@ namespace
 			pushad;
 			pushfd;
 
-			push cl;
-			push dl;
+			// FUN_0053c488 ABI at hook point 0x0053C49E: EAX=player, DL=rarity, CL=upgrade.
+			push ecx;
+			push edx;
 			push eax;
 
 			call upgradeRarityDisplay;
@@ -74,7 +86,7 @@ bool WeaponManager::initialize() noexcept
 	}
 	Logger::Log("patternAddrUpgradeRarityDisplay = %x", patternAddrUpgradeRarityDisplay);
 
-	if (!Hook((BYTE*)patternAddrUpgradeRarityDisplay, (BYTE*)hk_upgradeRarityDisplay, 6))
+	if (!Hook((BYTE*)patternAddrUpgradeRarityDisplay, (BYTE*)hk_upgradeRarityDisplay, 8))
 	{
 		Logger::Error("Failed hooking");
 		return false;

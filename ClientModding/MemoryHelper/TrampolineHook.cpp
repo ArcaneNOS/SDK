@@ -1,3 +1,4 @@
+#pragma optimize("", off)
 #include "TrampolineHook.h"
 #include <Windows.h>
 #include <iostream>

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -149,7 +149,7 @@
     <ClInclude Include="Api\Managers\DiscordManager\DiscordManager.h" />
     <ClInclude Include="ClientModding.h" />
     <ClInclude Include="ClientModdingConfig.h" />
-    <ClInclude Include="ArkWdgWidget.h" />
+    <ClInclude Include="ArkWidget.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="MemoryHelper\HwndGetter.h" />
@@ -168,7 +168,9 @@
     <ClInclude Include="Api\DelphiClasses\TEWScrollBarTrack.h" />
     <ClInclude Include="Api\DelphiClasses\TEWMoveWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TNTCoverIcon.h" />
+    <ClInclude Include="Api\DelphiClasses\TNTDragIconWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TNTIconWidget.h" />
+    <ClInclude Include="Api\DelphiClasses\TNTItemUpgradeWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TEWControlWidgetEX.h" />
     <ClInclude Include="Api\DelphiClasses\TEWLabels.h" />
     <ClInclude Include="Api\DelphiClasses\TEWLabel.h" />
@@ -249,7 +251,7 @@
     <ClCompile Include="Api\Managers\UIManager\UIManager.cpp" />
     <ClCompile Include="Api\Managers\DiscordManager\DiscordManager.cpp" />
     <ClCompile Include="ClientModding.cpp" />
-    <ClCompile Include="ArkWdgWidget.cpp" />
+    <ClCompile Include="ArkWidget.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="main.cpp" />
@@ -259,7 +261,11 @@
     <ClCompile Include="MemoryHelper\TrampolineHook.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="ArkWidgetUpgradeConfig.ini" />
     <None Include="Api\DelphiClasses\TNTMonsterSummaryInfoWidget.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="ArkWidgetConfig.rc" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>

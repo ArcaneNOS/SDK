@@ -10,6 +10,7 @@
 class TEWCustomPanelWidget : public TEWMoveWidget
 {
 public:
+	explicit TEWCustomPanelWidget() {} // Allows deep copy
 	TEWCustomPanelWidget(uint32_t VTable, int8_t EvenThing, TLBSWidget* Parent, TLBSWidgetList* Childs, Border Border)
 		: TEWMoveWidget(VTable, EvenThing, Parent, Childs, Border)
 	{}

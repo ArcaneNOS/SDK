@@ -56,7 +56,7 @@ public:
 
 	TextPosition* getTextPosition(int index)
 	{
-		if (index < 0 || index > nbLines) return nullptr;
+		if (index < 0 || index >= nbLines) return nullptr;
 		if (textPositionArrayPtr == nullptr) return nullptr;
 
 		return &textPositionArrayPtr[index];

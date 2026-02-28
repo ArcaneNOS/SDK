@@ -11,13 +11,13 @@ public:
 	void setWeaponUpgrade(Upgrade WeaponUpgrade) { weaponUpgrade = WeaponUpgrade; }
 
 private:
-	char uselessForNow[0x1C4];
-	WeaponGlow weaponGlow; // 0x1C4;
-	char uselessForNow2[0x31]; // 0x1D6
-	RarityType weaponRarity; // 0x207
-	Upgrade weaponUpgrade; // 0x208
+	char uselessForNow[0x1D0];
+	WeaponGlow weaponGlow; // 0x1D0 (FUN_0053c488 uses [eax+0x1d0]..[eax+0x1e1])
+	char uselessForNow2[0x35]; // 0x1E2
+	RarityType weaponRarity; // 0x217
+	Upgrade weaponUpgrade; // 0x218
 	char unknown[0x17];
 };
-static_assert(sizeof(TMapPlayerObj) == 0x220, "TMapPlayerObj does not have a size of 0x220.");
+static_assert(sizeof(TMapPlayerObj) == 0x230, "TMapPlayerObj does not have a size of 0x230.");
 
 #pragma pack(pop)

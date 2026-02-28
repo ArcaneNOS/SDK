@@ -56,8 +56,8 @@ public:
 	{
 		if (str == nullptr) return;
 
-		length = wcslen(str) * 2;
-		buffer = (wchar_t*)malloc(length + 0x08 + 1);
+		length = wcslen(str) * sizeof(wchar_t);
+		buffer = (wchar_t*)malloc(length + 0x08 + sizeof(wchar_t));
 
 		if (buffer == nullptr) return;
 

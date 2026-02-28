@@ -1,3 +1,4 @@
+#pragma optimize("", off)
 #include "ClientModding.h"
 #include "MemoryHelper/HwndGetter.h"
 #include "Utils/Split.h"

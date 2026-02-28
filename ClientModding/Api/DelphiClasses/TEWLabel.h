@@ -18,6 +18,7 @@ public:
 		: TEWControlWidgetEX(ClassSearcher::GetClassInfoFromName("TEWLabel").GetVTable()
 		, 0x21, Parent, nullptr, Border)
 		, unknown14(1)
+		, unknown15(0)
 		, textStyle(TextStyle)
 		, textPosition(TextPosition)
 	{

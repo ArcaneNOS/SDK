@@ -1,0 +1,126 @@
+#pragma once
+#include "Api/DelphiClasses/TLBSWidget.h"
+#include "Api/DelphiClasses/TEWCustomFormWidget.h"
+#include "Api/DelphiClasses/TEWCustomPanelWidget.h"
+#include "Api/DelphiClasses/TEWCaptionBar.h"
+#include "Api/DelphiClasses/TEWLabel.h"
+#include "Api/DelphiClasses/TNTIconWidget.h"
+#include "Api/DelphiClasses/TNTDragIconWidget.h"
+#include "Api/DelphiClasses/TNTCoverIcon.h"
+#include "Api/Properties/Graphical/IconProperties.h"
+#include "Api/Managers/PacketManager/PacketManager.h"
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+
+enum class ArkWidgetType : int
+{
+	UpgradeEq = 0
+};
+
+struct UpgradeRequirements
+{
+	int gold = 0;
+	int cella = 0;
+	int gem = 0;
+	int successRate = 0;   // out of 1000
+	int fixedRate = 0;     // out of 1000
+	int failRate = 0;      // out of 1000
+};
+
+class ArkWidget
+{
+public:
+	[[nodiscard]] bool Initialize(TLBSWidget* Parent, PacketManager* packetMng);
+	void Show(ArkWidgetType type);
+	void Hide();
+	bool IsVisible() const;
+
+	void SetRequirements(const UpgradeRequirements& req);
+	void Reinforce();
+	void Tick();
+
+	// --- Slot manipulation ---
+	// Slot 0 = equipment slot (TNTDragIconWidget), slots 1-3 = material icons (TNTCoverIcon)
+	void SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade = 0, int8_t rarity = 0);
+	void ClearMainSlot(int slotIndex);
+	TNTIconWidget* GetMainSlot(int slotIndex) const;
+
+	// --- Material requirement slots (3 icon+label pairs below the main grid) ---
+	void SetMaterialSlot(int index, int16_t vnum, int baseQuantity);
+	void SetUpgradeLevel(int level);
+
+private:
+	struct MaterialSlotData {
+		int16_t vnum{ 0 };
+		int baseQuantity{ 0 };
+	};
+
+	struct UpgradeProfile {
+		MaterialSlotData materials[3]{};
+		UpgradeRequirements req{};
+		bool valid{ false };
+	};
+
+	bool createUpgradeWidget();
+	void applyMaterialIcons();
+	void invalidateMaterialIconCache();
+	void updateMaterialQuantities();
+	void updateDisplay();
+	void showGameModalOverlay();
+	void hideGameModalOverlay();
+	void showInventory();
+	void hideInventory();
+	void centerWidgets();
+	void refreshTitle();
+	void observeEquipmentSlotIconChange(const char* reason);
+	void applyNativeSlotVisualStyleFromInventory();
+	void configureEquipmentDropSlot();
+	bool loadUpgradeProfiles();
+	void applyUpgradeProfile(int upgrade);
+
+	static bool isValidType(ArkWidgetType type);
+	static wchar_t* getTitleForType(ArkWidgetType type);
+	static UpgradeRequirements getStaticRequirements(ArkWidgetType type);
+	static int readUpgradeFromIcon(const IconProperties* icon);
+
+	PacketManager* packetMng{ nullptr };
+	TLBSWidget* rootParent{ nullptr };
+
+	TEWCustomPanelWidget* upgradeWidget{ nullptr };
+	TEWCustomPanelWidget* modalInputBlocker{ nullptr };
+	TEWCaptionBar* captionBar{ nullptr };
+
+	TLBSWidget* inventoryWidget{ nullptr };
+
+	ArkWidgetType currentType{ ArkWidgetType::UpgradeEq };
+	UpgradeRequirements currentReq{};
+	void* previousEquipmentSlotIcon{ nullptr };
+	bool hasObservedEquipmentSlotIcon{ false };
+	bool initialized{ false };
+	bool inventoryWasAlreadyVisible{ false };
+	int inventoryOriginalIndex{ -1 };
+
+	// Slot 0 = TNTDragIconWidget (equipment drop slot)
+	// Slots 1-3 = TNTCoverIcon (material display icons)
+	TNTIconWidget* cachedMainSlots[10]{};
+	int cachedMainSlotCount{ 0 };
+
+	// Label inside the reinforce button (grandchild — not reached by setDirectChildrenVisible)
+	TEWLabel* reinforceLabel{ nullptr };
+
+	// Rate display labels (success / level fixed / fail)
+	TEWLabel* rateLabels[3]{};
+
+	// Material requirement display (icon labels below the material slots)
+	TEWLabel* materialLabels[3]{};
+	MaterialSlotData materialData[3]{};
+	IconProperties* cachedMaterialIcons[3]{};
+	std::unordered_map<int, UpgradeProfile> upgradeProfiles{};
+	UpgradeProfile defaultProfile{};
+	bool hasDefaultProfile{ false };
+	int currentEquipmentUpgrade{ 0 };
+	bool materialsApplied{ false };
+	bool slotVisualStyleCopied{ false };
+	bool wasRightMouseDown{ false };
+};

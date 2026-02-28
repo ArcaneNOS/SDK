@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="MemoryHelper">
@@ -216,6 +216,12 @@
     <ClInclude Include="Api\DelphiClasses\TNTCoverIcon.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
+    <ClInclude Include="Api\DelphiClasses\TNTDragIconWidget.h">
+      <Filter>Api\DelphiClasses</Filter>
+    </ClInclude>
+    <ClInclude Include="Api\DelphiClasses\TNTItemUpgradeWidget.h">
+      <Filter>Api\DelphiClasses</Filter>
+    </ClInclude>
     <ClInclude Include="Api\DelphiClasses\TEWMoveWidget.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
@@ -364,7 +370,7 @@
     <ClInclude Include="Api\DelphiClasses\TLBSWidgetHandler.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
-    <ClInclude Include="ArkWdgWidget.h" />
+    <ClInclude Include="ArkWidget.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="ClientModdingConfig.h" />
@@ -702,7 +708,7 @@
     <ClCompile Include="Api\CustomClasses\UI\KeyBindWidget.cpp">
       <Filter>Api\CustomClasses\UI</Filter>
     </ClCompile>
-    <ClCompile Include="ArkWdgWidget.cpp" />
+    <ClCompile Include="ArkWidget.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp">
@@ -821,8 +827,12 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <None Include="ArkWidgetUpgradeConfig.ini" />
     <None Include="Api\DelphiClasses\TNTMonsterSummaryInfoWidget.h">
       <Filter>Api\DelphiClasses</Filter>
     </None>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="ArkWidgetConfig.rc" />
   </ItemGroup>
 </Project>

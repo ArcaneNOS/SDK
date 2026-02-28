@@ -9,6 +9,7 @@
 class TEWMoveWidget : public TEWControlWidgetEvent
 {
 public:
+	explicit TEWMoveWidget() {} // Allows deep copy
 	TEWMoveWidget(int VTable, int8_t EvenThing, TLBSWidget* Parent, TLBSWidgetList* Childs, Border Border)
 		: TEWControlWidgetEvent(VTable, EvenThing, Parent, Childs, Border)
 	{

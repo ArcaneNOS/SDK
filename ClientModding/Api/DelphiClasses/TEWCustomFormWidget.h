@@ -9,6 +9,8 @@
 class TEWCustomFormWidget : public TEWCustomPanelWidget
 {
 public:
+	explicit TEWCustomFormWidget() {} // Allows deep copy
+
 	TEWCustomFormWidget(uint32_t VTable, int8_t EvenThing, TLBSWidget* Parent, TLBSWidgetList* Childs, Border Border)
 		: TEWCustomPanelWidget(VTable, EvenThing, Parent, Childs, Border)
 	{}

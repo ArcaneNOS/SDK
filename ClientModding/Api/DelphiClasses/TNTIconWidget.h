@@ -2,6 +2,7 @@
 #include "TEWControlWidgetEvent.h"
 #include "../Properties/Graphical/Border.h"
 #include "../Properties/Graphical/IconProperties.h"
+#include <cstring>
 #pragma pack(push, 1)
 
 /* TODO :
@@ -14,6 +15,16 @@ class TNTIconWidget : public TEWControlWidgetEvent
 {
 public:
 	explicit TNTIconWidget() {} // Allows deep copy
+
+	// Delphi zeroes all object memory before running constructors.
+	// C++ operator new does not, so unknown fields get garbage.
+	static void* operator new(size_t size)
+	{
+		void* p = ::operator new(size);
+		std::memset(p, 0, size);
+		return p;
+	}
+	static void operator delete(void* p) { ::operator delete(p); }
 
 	TNTIconWidget(uint32_t VTable, int8_t EvenThing, TLBSWidget* Parent, TLBSWidgetList* Childs, Border Border)
 		: TEWControlWidgetEvent(VTable, EvenThing, Parent, Childs, Border)

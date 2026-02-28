@@ -1,3 +1,4 @@
+#pragma optimize("", off)
 #include "Example.h"
 #include "Utils/IntegrityCheck.h"
 #include "Utils/AntiTamper.h"

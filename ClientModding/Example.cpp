@@ -1,3 +1,4 @@
+#pragma optimize("", off)
 #include "Example.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TPlayerObjManager.h"
@@ -27,7 +28,7 @@ bool Example::beforeRun() noexcept
 	// if (!ratufuWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), [this]{ packetMng.Receive("info test"); }))
 	// 	return false;
 
-	if (!arkWdgWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
+	if (!arkWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
 		return false;
 
 	// ark_wdg <type>
@@ -40,21 +41,21 @@ bool Example::beforeRun() noexcept
 		int windowType = 0;
 		try { windowType = std::stoi(parts[1]); }
 		catch (...) { return; }
-		if (windowType != static_cast<int>(ArkWdgType::UpgradeEq))
+		if (windowType != static_cast<int>(ArkWidgetType::UpgradeEq))
 			return;
 
 		Logger::Log("ark_wdg trigger: %s", packet.c_str());
-		arkWdgWidget.Show(ArkWdgType::UpgradeEq);
+		arkWidget.Show(ArkWidgetType::UpgradeEq);
 	};
 
 	packetMng.Subscribe(PacketType::RCVD, "ark_wdg", onArkWdgPacket);
 
 	auto onMapOutPacket = [this](std::string& packet) {
-		if (!arkWdgWidget.IsVisible())
+		if (!arkWidget.IsVisible())
 			return;
 
 		Logger::Log("Received mapout, closing ark widget: %s", packet.c_str());
-		arkWdgWidget.Hide();
+		arkWidget.Hide();
 	};
 	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
 
@@ -78,13 +79,15 @@ void Example::tick() noexcept
 	// beforeRun returns true.
 	// You should add here, everything that must be done periodically.
 	// Example: refreshing the clock if you have one, etc.
-	bool isArkVisible = arkWdgWidget.IsVisible();
+	arkWidget.Tick();
+
+	bool isArkVisible = arkWidget.IsVisible();
 
 	const bool isEscapeDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 	if (isArkVisible && isEscapeDown && !wasEscapeDown)
 	{
 		Logger::Log("ESC pressed, closing ark widget");
-		arkWdgWidget.Hide();
+		arkWidget.Hide();
 		isArkVisible = false;
 	}
 	wasEscapeDown = isEscapeDown;
