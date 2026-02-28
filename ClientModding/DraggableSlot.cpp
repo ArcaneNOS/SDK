@@ -7,8 +7,6 @@
 #include "Api/DelphiClasses/ClassSearcher.h"
 #include "Api/Managers/PacketManager/PacketManager.h"
 #include "MemoryHelper/HwndGetter.h"
-#include "Utils/Logger.h"
-
 #include <Windows.h>
 #include <Psapi.h>
 #include <cstring>
@@ -71,23 +69,6 @@ namespace
 			call [sFnTNTDragIconWidgetCtor]   // Delphi register-call ctor
 			ret                               // EAX = new instance
 		}
-	}
-
-	// VEH crash logger - fires before SEH, logs the exception address, then continues.
-	LONG CALLBACK ctorCrashLogger(EXCEPTION_POINTERS* ep) noexcept
-	{
-		if (ep && ep->ExceptionRecord && ep->ContextRecord)
-		{
-			Logger::Error(
-				"DraggableSlot VEH: code=0x%08X addr=%p EAX=%08X EBX=%08X ECX=%08X EDX=%08X ESI=%08X EDI=%08X EBP=%08X ESP=%08X",
-				ep->ExceptionRecord->ExceptionCode,
-				ep->ExceptionRecord->ExceptionAddress,
-				ep->ContextRecord->Eax, ep->ContextRecord->Ebx,
-				ep->ContextRecord->Ecx, ep->ContextRecord->Edx,
-				ep->ContextRecord->Esi, ep->ContextRecord->Edi,
-				ep->ContextRecord->Ebp, ep->ContextRecord->Esp);
-		}
-		return EXCEPTION_CONTINUE_SEARCH;
 	}
 
 	static __declspec(noinline) void delphiCallClickReleaseCallback(
@@ -164,28 +145,14 @@ void DraggableSlot::tickTopDragSlotEqInfoRightClick() noexcept
 						if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
 							cursorPos.y >= absTop && cursorPos.y <= absBottom)
 						{
-							const char* tag = dragSlotLogTag();
-							if (tag == nullptr)
-								tag = "DraggableSlot";
-
 							if (eqInfoPacketManager_ != nullptr)
-							{
-								std::string packet = "eqinfo ";
-								packet += std::to_string(static_cast<int>(eqInfoType_));
-								packet += " ";
-								packet += std::to_string(static_cast<int>(eqInfoSourceSlot_));
-								eqInfoPacketManager_->Send(packet);
-								Logger::Log(
-									"%s: right-click eqinfo sent type=%d sourceSlot=%d slot=%p",
-									tag,
-									static_cast<int>(eqInfoType_),
-									static_cast<int>(eqInfoSourceSlot_),
-									slot);
-							}
-							else
-							{
-								Logger::Error("%s: right-click eqinfo not sent (packet manager is null)", tag);
-							}
+						{
+							std::string packet = "eqinfo ";
+							packet += std::to_string(static_cast<int>(eqInfoType_));
+							packet += " ";
+							packet += std::to_string(static_cast<int>(eqInfoSourceSlot_));
+							eqInfoPacketManager_->Send(packet);
+						}
 						}
 					}
 				}
@@ -217,23 +184,9 @@ TNTDragIconWidget* DraggableSlot::createTopDragSlot(TLBSWidget* parent, Border b
 	if (parent == nullptr)
 		return nullptr;
 
-	const char* tag = dragSlotLogTag();
-	if (tag == nullptr)
-		tag = "DraggableSlot";
-
 	auto* slot = delphiCreateNativeDragIconWidget();
 	if (slot == nullptr)
-	{
-		Logger::Error("%s: native TNTDragIconWidget ctor failed, using C++ fallback", tag);
 		slot = new TNTDragIconWidget(parent, border);
-	}
-	else
-	{
-		Logger::Log(
-			"%s: native drag-slot created at %p (null parent, will C++-parent manually)",
-			tag,
-			slot);
-	}
 
 	if (slot == nullptr)
 		return nullptr;
@@ -257,17 +210,9 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 	if (slot == nullptr)
 		return false;
 
-	const char* tag = dragSlotLogTag();
-	if (tag == nullptr)
-		tag = "DraggableSlot";
-
 	const uint32_t dragVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
 	if (slot->getVTable() != dragVtable)
-	{
-		Logger::Error("%s: drag-slot has unexpected vtable=%08X (expected drag=%08X)",
-			tag, slot->getVTable(), dragVtable);
 		return false;
-	}
 
 	auto* dragSlot = reinterpret_cast<TNTDragIconWidget*>(slot);
 	const uintptr_t ownerCtx = reinterpret_cast<uintptr_t>(this);
@@ -290,20 +235,6 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 		nativeClickReleaseCtx_ = existingClickCtx;
 	}
 
-	// Dump key offsets right after native construction (before we change anything)
-	{
-		auto* raw = reinterpret_cast<uint8_t*>(dragSlot);
-		Logger::Log(
-			"%s: drag-slot native state: handler70=%08X ctx74=%08X drop80=%08X dropCtx84=%08X slotB4=%04X D0=%02X D1=%02X D2=%02X D3=%02X",
-			tag,
-			*reinterpret_cast<uint32_t*>(raw + 0x70),
-			*reinterpret_cast<uint32_t*>(raw + 0x74),
-			*reinterpret_cast<uint32_t*>(raw + 0x80),
-			*reinterpret_cast<uint32_t*>(raw + 0x84),
-			*reinterpret_cast<uint16_t*>(raw + 0xB4),
-			raw[0xD0], raw[0xD1], raw[0xD2], raw[0xD3]);
-	}
-
 	dragSlot->setHandlingClick(true);
 	dragSlot->setGridBehavior(setup.gridBehavior);
 	dragSlot->setAcceptDrop(setup.acceptDrop);
@@ -319,55 +250,22 @@ bool DraggableSlot::configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& s
 	dragSlot->setClickReleaseCallback(
 		ourClickThunk, ownerCtx);
 
-	Logger::Log(
-		"%s: drag-slot configured drop=%d drag=%d type=%d sub=%d idx=%d grid=%u parent=%p cbDrop=%08X/%08X cbClick=%08X/%08X cbDbl=%08X/%08X nativeClick=%08X/%08X",
-		tag,
-		dragSlot->isAcceptDrop() ? 1 : 0,
-		dragSlot->isDragEnabled() ? 1 : 0,
-		static_cast<int>(dragSlot->getSlotType()),
-		static_cast<int>(dragSlot->getSlotSubType()),
-		static_cast<int>(dragSlot->getSlotIndex()),
-		static_cast<unsigned>(dragSlot->getGridBehavior()),
-		dragSlot->getParent(),
-		static_cast<uint32_t>(dragSlot->getDropCallbackFunc()),
-		static_cast<uint32_t>(dragSlot->getDropCallbackCtx()),
-		static_cast<uint32_t>(dragSlot->getClickReleaseCallbackFunc()),
-		static_cast<uint32_t>(dragSlot->getClickReleaseCallbackCtx()),
-		static_cast<uint32_t>(dragSlot->getDoubleClickCallbackFunc()),
-		static_cast<uint32_t>(dragSlot->getDoubleClickCallbackCtx()),
-		static_cast<uint32_t>(nativeClickReleaseFunc_),
-		static_cast<uint32_t>(nativeClickReleaseCtx_));
-
 	return true;
 }
 
 void DraggableSlot::handleDrop(void* sender, uint32_t retAddr, uint32_t stk0, uint32_t stk1, uint32_t stk2) noexcept
 {
-	const char* tag = dragSlotLogTag();
-	if (tag == nullptr)
-		tag = "DraggableSlot";
-
-	Logger::Log(
-		"%s: DROP cb ctx=%p sender=%p retAddr=%08X stk[0]=%08X stk[1]=%08X stk[2]=%08X",
-		tag, this, sender, retAddr, stk0, stk1, stk2);
-
 	if (sender == nullptr)
 		return;
 
 	auto* slot = getTopDragSlotWidget();
 	if (slot == nullptr)
-	{
-		Logger::Log("%s: DROP slot is null - ignoring", tag);
 		return;
-	}
 
 	auto* senderWidget = reinterpret_cast<TNTIconWidget*>(sender);
 	IconProperties* sourceIcon = senderWidget->getIconProperties();
 	if (sourceIcon == nullptr)
-	{
-		Logger::Log("%s: DROP sender has no icon - ignoring", tag);
 		return;
-	}
 
 	// Generic source-slot capture for eqinfo right-click flow.
 	if (eqInfoEnabled_)
@@ -383,12 +281,7 @@ void DraggableSlot::handleDrop(void* sender, uint32_t retAddr, uint32_t stk0, ui
 
 void DraggableSlot::handleClickRelease(void* sender) noexcept
 {
-	const char* tag = dragSlotLogTag();
-	if (tag == nullptr)
-		tag = "DraggableSlot";
-
 	auto* slot = getTopDragSlotWidget();
-	Logger::Log("%s: CLICK callback fired slot=%p sender=%p", tag, slot, sender);
 
 	if (nativeClickReleaseFunc_ != 0)
 	{
@@ -398,12 +291,6 @@ void DraggableSlot::handleClickRelease(void* sender) noexcept
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
-			Logger::Error(
-				"%s: native click callback crashed fn=%08X ctx=%08X sender=%p",
-				tag,
-				static_cast<uint32_t>(nativeClickReleaseFunc_),
-				static_cast<uint32_t>(nativeClickReleaseCtx_),
-				sender);
 		}
 	}
 
@@ -463,18 +350,12 @@ uintptr_t DraggableSlot::findNativeDragIconCtor() noexcept
 	const auto& ci = ClassSearcher::GetClassInfoFromName("TNTDragIconWidget");
 	const uintptr_t classRefAddr = ci.GetAddressPtrVTable();
 	if (classRefAddr == 0)
-	{
-		Logger::Error("DraggableSlot: no class ref address for TNTDragIconWidget");
 		return 0;
-	}
 
 	MODULEINFO mInfo{};
 	HMODULE hExe = GetModuleHandle(nullptr);
 	if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mInfo, sizeof(mInfo)))
-	{
-		Logger::Error("DraggableSlot: GetModuleInformation failed");
 		return 0;
-	}
 
 	const auto* base = static_cast<const uint8_t*>(mInfo.lpBaseOfDll);
 	const size_t size = mInfo.SizeOfImage;
@@ -505,21 +386,10 @@ uintptr_t DraggableSlot::findNativeDragIconCtor() noexcept
 			if (target < modBase || target >= modBase + size)
 				continue;
 
-			Logger::Log(
-				"DraggableSlot: found ctor @%08X (callsite @%08X classRef @%08X)",
-				target, reinterpret_cast<uintptr_t>(&base[i + j]), classRefAddr);
-
-			// Dump first 8 bytes at ctor entry for verification
-			const auto* p = reinterpret_cast<const uint8_t*>(target);
-			Logger::Log(
-				"DraggableSlot: ctor prologue: %02X %02X %02X %02X %02X %02X %02X %02X",
-				p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-
 			return target;
 		}
 	}
 
-	Logger::Error("DraggableSlot: scan found no TNTDragIconWidget ctor (classRefAddr=%08X)", classRefAddr);
 	return 0;
 }
 
@@ -540,10 +410,7 @@ TNTDragIconWidget* DraggableSlot::delphiCreateNativeDragIconWidget() noexcept
 	// --- Resolve VMT (class reference) ---
 	uintptr_t vmtPtr = resolveNativeDragIconVmt();
 	if (vmtPtr == 0)
-	{
-		Logger::Error("DraggableSlot: ClassSearcher has no VMT for TNTDragIconWidget");
 		return nullptr;
-	}
 
 	// --- Find constructor address (once) ---
 	ensureCtorResolved();
@@ -551,10 +418,6 @@ TNTDragIconWidget* DraggableSlot::delphiCreateNativeDragIconWidget() noexcept
 		return nullptr;
 
 	void* klass = reinterpret_cast<void*>(vmtPtr);
-	Logger::Log("DraggableSlot: native ctor calling rawDelphiCtorCall klass=%p ctor=%08X",
-		klass, sFnTNTDragIconWidgetCtor);
-
-	PVOID veh = AddVectoredExceptionHandler(1, ctorCrashLogger);
 
 	TNTDragIconWidget* result = nullptr;
 	__try
@@ -563,15 +426,8 @@ TNTDragIconWidget* DraggableSlot::delphiCreateNativeDragIconWidget() noexcept
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER)
 	{
-		Logger::Error("DraggableSlot: native ctor crashed (klass=%p ctor=%08X)", klass, sFnTNTDragIconWidgetCtor);
 		result = nullptr;
 	}
-
-	if (veh)
-		RemoveVectoredExceptionHandler(veh);
-
-	if (result != nullptr)
-		Logger::Log("DraggableSlot: native TNTDragIconWidget constructed at %p", result);
 
 	return result;
 }

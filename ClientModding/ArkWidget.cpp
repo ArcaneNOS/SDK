@@ -3,22 +3,19 @@
 #pragma optimize("", off)
 
 #include "ArkWidget.h"
+#include "ItemImageIds.h"
 
 #include "Api/DelphiClasses/ClassSearcher.h"
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
 #include "Api/Properties/Logical/String.h"
 #include "Utils/GameModalOverlay.h"
-#include "Utils/Logger.h"
-
 #include <Windows.h>
 #include <string>
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
 #include <cstdlib>
 #include <fstream>
-#include <cctype>
 #include <sstream>
 #include <vector>
 
@@ -27,28 +24,6 @@ namespace
 	ArkWidget* gArkWidgetInstance = nullptr;
 	constexpr int kArkConfigResourceId = 101;
 	constexpr int kMaxConfiguredUpgrade = 15;
-
-	std::string safeAnsiPreview(const char* text, size_t maxLen = 96)
-	{
-		if (text == nullptr || IsBadReadPtr(text, 1))
-			return "(null)";
-
-		std::string out;
-		out.reserve(maxLen + 3);
-		for (size_t i = 0; i < maxLen; ++i)
-		{
-			if (IsBadReadPtr(text + i, 1))
-			{
-				out += "...";
-				break;
-			}
-			const unsigned char ch = static_cast<unsigned char>(text[i]);
-			if (ch == 0)
-				break;
-			out.push_back(std::isprint(ch) ? static_cast<char>(ch) : '.');
-		}
-		return out;
-	}
 
 	std::string trimAscii(std::string value)
 	{
@@ -314,339 +289,6 @@ namespace
 			gArkWidgetInstance->Reinforce();
 	}
 
-	// Calls the game's item-database lookup (FUN_004d26e8, Delphi register conv: EAX=db EDX=vnum).
-	// Returns the raw item prototype pointer for the given vnum, or nullptr if not found.
-	// The prototype layout starts with a 4-byte id, then fields matching ItemDataProperties:
-	//   +0x4a = item type (uint16), +0x5c = item sub-type (uint16), +0x38 = name (char*).
-	void* getItemPrototype(uint32_t vnum) noexcept
-	{
-		static constexpr uintptr_t kItemDBGlobal = 0x00787a34; // *(void**) here = item list object
-		static constexpr uintptr_t kFnGetProto   = 0x004d26e8; // FUN_004d26e8
-
-		if (vnum == 0)
-			return nullptr;
-
-		void* itemDB = *reinterpret_cast<void**>(kItemDBGlobal);
-		if (itemDB == nullptr || IsBadReadPtr(itemDB, 4))
-			return nullptr;
-
-		void* result = nullptr;
-		__try
-		{
-			uintptr_t fn = kFnGetProto;
-			__asm
-			{
-				push ebx
-				push esi
-				push edi
-				mov eax, itemDB
-				mov edx, vnum
-				call fn
-				mov result, eax
-				pop edi
-				pop esi
-				pop ebx
-			}
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = nullptr;
-		}
-		return result;
-	}
-
-	constexpr uintptr_t kItemProtoNotFound = 0x00781890;
-
-	bool isValidItemPrototype(void* proto) noexcept
-	{
-		if (proto == nullptr)
-			return false;
-		const uintptr_t p = reinterpret_cast<uintptr_t>(proto);
-		if (p == kItemProtoNotFound)
-			return false;
-		return !IsBadReadPtr(proto, 0x60);
-	}
-
-	uint16_t getItemImageIdFromProto(void* proto) noexcept
-	{
-		if (!isValidItemPrototype(proto))
-			return 0;
-		uint16_t result = 0;
-		__try
-		{
-			result = *reinterpret_cast<const uint16_t*>(
-				reinterpret_cast<const uint8_t*>(proto) + 0x48);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = 0;
-		}
-		return result;
-	}
-
-	uint16_t getItemTypeRawFromProto(void* proto) noexcept
-	{
-		if (!isValidItemPrototype(proto))
-			return 0;
-		uint16_t result = 0;
-		__try
-		{
-			result = *reinterpret_cast<const uint16_t*>(
-				reinterpret_cast<const uint8_t*>(proto) + 0x4A);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = 0;
-		}
-		return result;
-	}
-
-	uint16_t getItemSubTypeFromProto(void* proto) noexcept
-	{
-		if (!isValidItemPrototype(proto))
-			return 0;
-		uint16_t result = 0;
-		__try
-		{
-			result = *reinterpret_cast<const uint16_t*>(
-				reinterpret_cast<const uint8_t*>(proto) + 0x5C);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = 0;
-		}
-		return result;
-	}
-
-	int32_t getItemRuntimeIdFromProto(void* proto) noexcept
-	{
-		if (!isValidItemPrototype(proto))
-			return -1;
-		int32_t result = -1;
-		__try
-		{
-			result = *reinterpret_cast<const int32_t*>(proto);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = -1;
-		}
-		return result;
-	}
-
-	const char* getItemNamePtrFromProto(void* proto) noexcept
-	{
-		if (!isValidItemPrototype(proto))
-			return nullptr;
-		const char* result = nullptr;
-		__try
-		{
-			result = *reinterpret_cast<const char* const*>(
-				reinterpret_cast<const uint8_t*>(proto) + 0x38);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = nullptr;
-		}
-		return result;
-	}
-
-	void logMaterialProtoSnapshot(
-		const char* phase,
-		int index,
-		uint32_t configuredId,
-		uint32_t resolvedVnum,
-		void* proto) noexcept
-	{
-		const int32_t runtimeId = getItemRuntimeIdFromProto(proto);
-		const uint16_t imageId = getItemImageIdFromProto(proto);
-		const uint16_t itemType = getItemTypeRawFromProto(proto);
-		const uint16_t subType = getItemSubTypeFromProto(proto);
-		const std::string name = safeAnsiPreview(getItemNamePtrFromProto(proto));
-
-		Logger::Log(
-			"ArkWidget: %s material[%d] configured=%u resolved=%u proto=%p id=%d imageId=%u type=%u subType=%u name='%s'",
-			phase,
-			index,
-			configuredId,
-			resolvedVnum,
-			proto,
-			runtimeId,
-			imageId,
-			itemType,
-			subType,
-			name.c_str());
-	}
-
-	void logMaterialIconSnapshot(const char* phase, int index, IconProperties* icon) noexcept
-	{
-		if (icon == nullptr)
-		{
-			Logger::Log("ArkWidget: %s material[%d] icon=null", phase, index);
-			return;
-		}
-
-		const auto* raw = reinterpret_cast<const uint8_t*>(icon);
-		void* itemProp = nullptr;
-		int16_t imageId = 0;
-		int8_t type = 0;
-		int8_t rarity = 0;
-		int16_t upgrade16 = 0;
-		__try
-		{
-			itemProp = *reinterpret_cast<void* const*>(raw + 0x08);
-			imageId = *reinterpret_cast<const int16_t*>(raw + 0x0C);
-			type = *reinterpret_cast<const int8_t*>(raw + 0x10);
-			rarity = *reinterpret_cast<const int8_t*>(raw + 0x1C);
-			upgrade16 = *reinterpret_cast<const int16_t*>(raw + 0x1E);
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			Logger::Error("ArkWidget: %s material[%d] icon=%p payload read exception", phase, index, icon);
-			return;
-		}
-
-		Logger::Log(
-			"ArkWidget: %s material[%d] icon=%p itemProp=%p imageId=%d type=%d rarity=%d upgrade=%d",
-			phase,
-			index,
-			icon,
-			itemProp,
-			static_cast<int>(imageId),
-			static_cast<int>(type),
-			static_cast<int>(rarity),
-			static_cast<int>(upgrade16));
-
-		if (isValidItemPrototype(itemProp))
-		{
-			logMaterialProtoSnapshot(
-				"icon-itemProp",
-				index,
-				static_cast<uint32_t>(imageId),
-				static_cast<uint32_t>(getItemRuntimeIdFromProto(itemProp)),
-				itemProp);
-		}
-	}
-
-
-	// Some configs/users provide an image id while game APIs expect an item vnum.
-	// Resolve configured id -> best matching item vnum by imageId when needed.
-	uint32_t resolveConfiguredMaterialToVnum(uint32_t configuredId) noexcept
-	{
-		static std::unordered_map<uint32_t, uint32_t> cache;
-
-		if (configuredId == 0)
-			return 0;
-
-		const auto it = cache.find(configuredId);
-		if (it != cache.end())
-			return it->second;
-
-		uint32_t resolved = configuredId;
-		void* directProto = getItemPrototype(configuredId);
-		if (!isValidItemPrototype(directProto) || getItemImageIdFromProto(directProto) != configuredId)
-		{
-			uint32_t firstMatch = 0;
-			for (uint32_t v = 1; v <= 0x7FFF; ++v)
-			{
-				void* proto = getItemPrototype(v);
-				if (!isValidItemPrototype(proto))
-					continue;
-				if (getItemImageIdFromProto(proto) != configuredId)
-					continue;
-
-				firstMatch = v;
-				break;
-			}
-			if (firstMatch != 0)
-				resolved = firstMatch;
-		}
-
-		cache[configuredId] = resolved;
-		if (resolved != configuredId)
-			Logger::Log("ArkWidget: resolved configured material id %u -> item vnum %u",
-				configuredId, resolved);
-		return resolved;
-	}
-
-	// Build/refresh a widget icon payload via the game's native path (FUN_004ce8b0).
-	// This updates all tooltip-relevant fields, not only image id.
-	static __declspec(noinline) IconProperties* delphiBuildWidgetIconPayload(
-		TNTIconWidget* widget,
-		void* itemProto) noexcept
-	{
-		static constexpr uintptr_t kIconBuilderGlobal = 0x004cbc98;
-		static constexpr uintptr_t kFnBuildIconPayload = 0x004ce8b0;
-
-		if (widget == nullptr || itemProto == nullptr)
-			return nullptr;
-
-		IconProperties* result = nullptr;
-		__try
-		{
-			int slotImageFieldAddr = reinterpret_cast<int>(reinterpret_cast<uint8_t*>(widget) + 0xB0);
-			int builderSelf = *reinterpret_cast<int*>(kIconBuilderGlobal);
-			const uint16_t imageId = *reinterpret_cast<const uint16_t*>(
-				reinterpret_cast<const uint8_t*>(itemProto) + 0x4A);
-			const int16_t itemSubType = *reinterpret_cast<const int16_t*>(
-				reinterpret_cast<const uint8_t*>(itemProto) + 0x5C);
-			uintptr_t fn = kFnBuildIconPayload;
-
-			// Native widget code mirrors subtype at widget+0xB6 before building the payload.
-			*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(widget) + 0xB6) = itemSubType;
-
-			__asm
-			{
-				push ebx
-				push esi
-				push edi
-				push imageId
-				mov eax, builderSelf
-				mov edx, slotImageFieldAddr
-				mov ecx, itemProto
-				call fn
-				pop edi
-				pop esi
-				pop ebx
-			}
-
-			result = *reinterpret_cast<IconProperties**>(slotImageFieldAddr);
-			if (result != nullptr)
-				*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(result) + 0x20) = -1;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			result = nullptr;
-		}
-		return result;
-	}
-
-	static IconProperties* buildMaterialIconFromVnum(
-		TNTIconWidget* widget,
-		uint32_t vnum,
-		uint32_t* resolvedVnumOut = nullptr,
-		void** resolvedProtoOut = nullptr) noexcept
-	{
-		if (widget == nullptr || vnum == 0)
-			return nullptr;
-
-		const uint32_t resolvedVnum = resolveConfiguredMaterialToVnum(vnum);
-		if (resolvedVnumOut != nullptr)
-			*resolvedVnumOut = resolvedVnum;
-
-		void* proto = getItemPrototype(resolvedVnum);
-		if (resolvedProtoOut != nullptr)
-			*resolvedProtoOut = proto;
-		if (!isValidItemPrototype(proto))
-			return nullptr;
-
-		IconProperties* icon = delphiBuildWidgetIconPayload(widget, proto);
-		// Preserve configured icon id even when we resolved via image-id -> vnum mapping.
-		if (icon != nullptr && resolvedVnum != vnum)
-			icon->setImageId(static_cast<int16_t>(vnum));
-		return icon;
-	}
-
 }
 
 bool ArkWidget::Initialize(TLBSWidget* Parent, PacketManager* packetMng)
@@ -662,25 +304,13 @@ bool ArkWidget::Initialize(TLBSWidget* Parent, PacketManager* packetMng)
 	loadUpgradeProfiles();
 
 	initialized = createUpgradeWidget();
-	if (!initialized)
-		Logger::Error("ArkWidget: failed to create custom upgrade widget");
-	else
-		Logger::Log("ArkWidget initialized (widget=%p parent=%p)", upgradeWidget, Parent);
-
 	return initialized;
 }
 
 void ArkWidget::Show(ArkWidgetType type)
 {
 	if (!initialized || upgradeWidget == nullptr || !isValidType(type))
-	{
-		Logger::Error(
-			"ArkWidget show rejected (initialized=%d widget=%p type=%d)",
-			initialized ? 1 : 0,
-			upgradeWidget,
-			static_cast<int>(type));
 		return;
-	}
 
 	currentType = type;
 	loadUpgradeProfiles();
@@ -720,8 +350,6 @@ void ArkWidget::Show(ArkWidgetType type)
 	configureEquipmentDropSlot();
 	observeEquipmentSlotIconChange("show");
 	centerWidgets();
-
-	Logger::Log("ArkWidget shown (type=%d)", static_cast<int>(type));
 }
 
 void ArkWidget::Hide()
@@ -760,16 +388,6 @@ void ArkWidget::SetRequirements(const UpgradeRequirements& req)
 void ArkWidget::Reinforce()
 {
 	observeEquipmentSlotIconChange("reinforce-click");
-
-	Logger::Log(
-		"ArkWidget reinforce click: type=%d gold=%d cella=%d gem=%d success=%d fixed=%d fail=%d",
-		static_cast<int>(currentType),
-		currentReq.gold,
-		currentReq.cella,
-		currentReq.gem,
-		currentReq.successRate,
-		currentReq.fixedRate,
-		currentReq.failRate);
 }
 
 void ArkWidget::clearMainSlotIcons()
@@ -808,38 +426,23 @@ bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setO
 	const int slotIdx = index + 1;
 	if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
 		return false;
-	if (materialData[index].vnum == 0)
+
+	const int16_t vnum = materialData[index].vnum;
+	if (vnum == 0)
 		return false;
 
-	const uint32_t configuredId = static_cast<uint32_t>(materialData[index].vnum);
-	uint32_t resolvedVnum = 0;
-	void* resolvedProto = nullptr;
+	// Look up the display imageId for this vnum from the embedded Item.dat data.
+	// imageId != vnum in most cases (e.g. vnum 2809 -> imageId 2738).
+	const int16_t imageId = ItemData::GetImageId(vnum);
+	const int16_t displayId = (imageId != 0) ? imageId : vnum; // fallback: use vnum if not in table
 
-	IconProperties* icon = buildMaterialIconFromVnum(
-		cachedMainSlots[slotIdx],
-		configuredId,
-		&resolvedVnum,
-		&resolvedProto);
-	logMaterialProtoSnapshot(phase, index, configuredId, resolvedVnum, resolvedProto);
-
-	if (icon == nullptr)
-	{
-		Logger::Error("ArkWidget: material[%d] icon build failed (vnum=%d)", index, materialData[index].vnum);
-		return false;
-	}
+	auto* icon = new IconProperties();
+	std::memset(icon, 0, sizeof(IconProperties));
+	icon->setImageId(displayId);
+	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x0E) = -1;
+	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x20) = -1;
 
 	cachedMaterialIcons[index] = icon;
-	logMaterialIconSnapshot(phase, index, cachedMaterialIcons[index]);
-
-	if (verboseLog)
-	{
-		Logger::Log("ArkWidget: material[%d] apply slot=%p icon=%p vnum=%d qty=%d",
-			index,
-			cachedMainSlots[slotIdx],
-			cachedMaterialIcons[index],
-			materialData[index].vnum,
-			materialData[index].baseQuantity);
-	}
 
 	if (setOnSlot)
 	{
@@ -977,9 +580,6 @@ bool ArkWidget::loadUpgradeProfiles()
 	if (loadExternalArkConfig(rawConfig, &configSource))
 	{
 		hasExternalConfig = parseArkConfigText(rawConfig, iniValues);
-		if (!hasExternalConfig)
-			Logger::Error("ArkWidget: external config found but invalid (%s); falling back to embedded/default",
-				configSource.c_str());
 	}
 	if (!hasExternalConfig)
 	{
@@ -1073,23 +673,6 @@ bool ArkWidget::loadUpgradeProfiles()
 			defaultProfile);
 	}
 
-	if (!hasExternalConfig && !hasEmbeddedConfig)
-		Logger::Error("ArkWidget: no valid external/embedded upgrade config found; using built-in defaults");
-
-	Logger::Log(
-		"ArkWidget: loaded upgrade config type=%d source='%s' ext=%d embed=%d resource=%d bytes=%d typedDefault='%s' legacy=%d default: m1=%d x%d m2=%d x%d m3=%d x%d success=%d fixed=%d fail=%d)",
-		windowTypeValue,
-		configSource.c_str(),
-		hasExternalConfig ? 1 : 0,
-		hasEmbeddedConfig ? 1 : 0,
-		kArkConfigResourceId,
-		static_cast<int>(rawConfig.size()),
-		typedDefaultSection.c_str(),
-		useLegacySections ? 1 : 0,
-		defaultProfile.materials[0].vnum, defaultProfile.materials[0].baseQuantity,
-		defaultProfile.materials[1].vnum, defaultProfile.materials[1].baseQuantity,
-		defaultProfile.materials[2].vnum, defaultProfile.materials[2].baseQuantity,
-		defaultProfile.req.successRate, defaultProfile.req.fixedRate, defaultProfile.req.failRate);
 	return true;
 }
 
@@ -1116,13 +699,6 @@ void ArkWidget::applyUpgradeProfile(int upgrade)
 	if (upgradeWidget != nullptr)
 		updateDisplay();
 
-	Logger::Log(
-		"ArkWidget: applied upgrade profile +%d => m1=%d x%d m2=%d x%d m3=%d x%d success=%d fixed=%d fail=%d",
-		upgrade,
-		materialData[0].vnum, materialData[0].baseQuantity,
-		materialData[1].vnum, materialData[1].baseQuantity,
-		materialData[2].vnum, materialData[2].baseQuantity,
-		currentReq.successRate, currentReq.fixedRate, currentReq.failRate);
 }
 
 int ArkWidget::readUpgradeFromIcon(const IconProperties* icon)
@@ -1175,10 +751,6 @@ void ArkWidget::updateDisplay()
 
 	updateMaterialQuantities();
 
-	Logger::Log("ArkWidget::updateDisplay: gold=%d cella=%d gem=%d success=%d fixed=%d fail=%d level=%d",
-		currentReq.gold, currentReq.cella, currentReq.gem,
-		currentReq.successRate, currentReq.fixedRate, currentReq.failRate,
-		currentEquipmentUpgrade);
 }
 
 bool ArkWidget::createUpgradeWidget()
@@ -1391,7 +963,6 @@ bool ArkWidget::createUpgradeWidget()
 	upgradeWidget->setVisible(false);
 	refreshTitle();
 
-	Logger::Log("ArkWidget: custom form created at %p", upgradeWidget);
 	return true;
 }
 
@@ -1402,10 +973,7 @@ void ArkWidget::showInventory()
 
 	auto results = rootParent->findClasses(std::string("TNTCharacterInventoryInfoWidget"));
 	if (results.empty())
-	{
-		Logger::Error("ArkWidget: inventory widget not found");
 		return;
-	}
 
 	inventoryWidget = results[0];
 	inventoryWasAlreadyVisible = inventoryWidget->isVisible();
@@ -1415,8 +983,6 @@ void ArkWidget::showInventory()
 	rootParent->addWidget(inventoryWidget);
 
 	inventoryWidget->setVisible(true);
-	Logger::Log("ArkWidget: inventory shown (wasAlreadyVisible=%d origIndex=%d)",
-		inventoryWasAlreadyVisible ? 1 : 0, inventoryOriginalIndex);
 }
 
 void ArkWidget::hideInventory()
@@ -1498,24 +1064,15 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	const int8_t upgrade = *reinterpret_cast<const int8_t*>(raw + 0x23);
 	const int8_t rarity = *reinterpret_cast<const int8_t*>(raw + 0x22);
 
-	Logger::Log("ArkWidget: DROP item vnum=%d upgrade=%d rarity=%d sender=%p sourceSlot=%d",
-		static_cast<int>(vnum), static_cast<int>(upgrade), static_cast<int>(rarity),
-		senderWidget, static_cast<int>(getTopDragEqInfoSourceSlot()));
-
 	auto* newIcon = cloneIconProperties(sourceIcon);
 	if (newIcon == nullptr)
-	{
-		Logger::Error("ArkWidget: DROP failed to clone icon properties");
 		return;
-	}
 
 	slot->setIconProperties(newIcon);
-	Logger::Log("ArkWidget: DROP icon copied to equipment slot successfully");
 }
 
 void ArkWidget::onTopDragSlotClickRelease(TNTDragIconWidget* slot, void* sender) noexcept
 {
-	Logger::Log("ArkWidget: CLICK callback fired slot=%p sender=%p", slot, sender);
 }
 
 void ArkWidget::applyNativeSlotVisualStyleFromInventory()
@@ -1550,14 +1107,7 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 		dragTemplateWidget = iconMatches.front();
 
 	if (dragTemplateWidget == nullptr)
-	{
-		Logger::Error(
-			"ArkWidget: slot style copy failed (drag=%u cover=%u icon=%u)",
-			static_cast<unsigned>(dragMatches.size()),
-			static_cast<unsigned>(coverMatches.size()),
-			static_cast<unsigned>(iconMatches.size()));
 		return;
-	}
 
 	TLBSWidget* coverTemplateWidget = !coverMatches.empty() ? coverMatches.front() : dragTemplateWidget;
 	auto* dragTemplate = reinterpret_cast<TNTIconWidget*>(dragTemplateWidget);
@@ -1580,13 +1130,6 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 	}
 
 	slotVisualStyleCopied = true;
-	Logger::Log(
-		"ArkWidget: applied native slot visual style (drag=%u cover=%u icon=%u dragTemplate=%p coverTemplate=%p)",
-		static_cast<unsigned>(dragMatches.size()),
-		static_cast<unsigned>(coverMatches.size()),
-		static_cast<unsigned>(iconMatches.size()),
-		dragTemplateWidget,
-		coverTemplateWidget);
 }
 
 void ArkWidget::centerWidgets()
@@ -1699,21 +1242,18 @@ UpgradeRequirements ArkWidget::getStaticRequirements(ArkWidgetType type)
 	}
 }
 
-void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
+void ArkWidget::observeEquipmentSlotIconChange(const char* /*reason*/)
 {
 	if (cachedMainSlotCount < 1 || cachedMainSlots[0] == nullptr)
 		return;
 
 	auto* slot = cachedMainSlots[0];
 	void* currentIcon = slot->getIconProperties();
-	const char* reasonLabel = (reason != nullptr) ? reason : "unknown";
 
 	if (!hasObservedEquipmentSlotIcon)
 	{
 		hasObservedEquipmentSlotIcon = true;
 		previousEquipmentSlotIcon = currentIcon;
-		Logger::Log("ArkWidget: equipment slot baseline (%s) slot=%p icon=%p",
-			reasonLabel, slot, currentIcon);
 		return;
 	}
 
@@ -1728,14 +1268,11 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
 				applyUpgradeProfile(currentEquipmentUpgrade);
 				applyMaterialIcons();
 				updateMaterialQuantities();
-				Logger::Log("ArkWidget: equipment upgrade changed in-place -> +%d", currentEquipmentUpgrade);
 			}
 		}
 		return;
 	}
 
-	Logger::Log("ArkWidget: equipment slot icon changed (%s) old=%p new=%p",
-		reasonLabel, previousEquipmentSlotIcon, currentIcon);
 	previousEquipmentSlotIcon = currentIcon;
 
 	if (currentIcon != nullptr)
@@ -1744,10 +1281,8 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
 		currentEquipmentUpgrade = detectedUpgrade;
 		invalidateMaterialIconCache();
 		applyUpgradeProfile(currentEquipmentUpgrade);
-		Logger::Log("ArkWidget: equipment upgrade=%d (from dropped icon)", currentEquipmentUpgrade);
 		applyMaterialIcons();
 		updateMaterialQuantities();
-		Logger::Log("ArkWidget: applied custom material icons after item drop");
 	}
 	else
 	{
@@ -1758,7 +1293,5 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
 		clearMaterialSlotIcons();
 		clearMaterialLabels();
 		invalidateMaterialIconCache();
-
-		Logger::Log("ArkWidget: cleared material icons after item removal");
 	}
 }

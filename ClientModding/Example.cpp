@@ -44,12 +44,8 @@ bool Example::beforeRun() noexcept
 
 		ArkWidgetType widgetType{};
 		if (!ArkWidget::TryParseWindowType(windowType, widgetType))
-		{
-			Logger::Log("ark_wdg ignored unknown type=%d packet='%s'", windowType, packet.c_str());
 			return;
-		}
 
-		Logger::Log("ark_wdg trigger: %s", packet.c_str());
 		arkWidget.Show(widgetType);
 	};
 
@@ -59,7 +55,6 @@ bool Example::beforeRun() noexcept
 		if (!arkWidget.IsVisible())
 			return;
 
-		Logger::Log("Received mapout, closing ark widget: %s", packet.c_str());
 		arkWidget.Hide();
 	};
 	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
@@ -91,7 +86,6 @@ void Example::tick() noexcept
 	const bool isEscapeDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 	if (isArkVisible && isEscapeDown && !wasEscapeDown)
 	{
-		Logger::Log("ESC pressed, closing ark widget");
 		arkWidget.Hide();
 		isArkVisible = false;
 	}
