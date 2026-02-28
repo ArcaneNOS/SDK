@@ -9,6 +9,7 @@
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
 #include "Api/Properties/Logical/String.h"
 #include "Utils/GameModalOverlay.h"
+#include "Utils/Logger.h"
 #include <Windows.h>
 #include <string>
 #include <cstdint>
@@ -1059,10 +1060,23 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	if (slot == nullptr || senderWidget == nullptr || sourceIcon == nullptr)
 		return;
 
-	const auto* raw = reinterpret_cast<const uint8_t*>(sourceIcon);
-	const int16_t vnum = *reinterpret_cast<const int16_t*>(raw + 0x0C);
-	const int8_t upgrade = *reinterpret_cast<const int8_t*>(raw + 0x23);
-	const int8_t rarity = *reinterpret_cast<const int8_t*>(raw + 0x22);
+	// Read ItemDataProperties pointer from IconProperties+0x08
+	const auto* iconRaw = reinterpret_cast<const uint8_t*>(sourceIcon);
+	const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
+	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x40))
+		return;
+
+	const auto* ip = reinterpret_cast<const uint8_t*>(itemPropAddr);
+
+	// Filter: only accept equipment (weapon/armor).
+	// ItemDataProperties byte at 0x3E: 0 = equipment, 1 = SP card/fairy/non-equipment.
+	const uint8_t itemCategory = ip[0x3E];
+	const int16_t vnum = *reinterpret_cast<const int16_t*>(iconRaw + 0x0C);
+
+	if (itemCategory != 0)
+	{
+		return;
+	}
 
 	auto* newIcon = cloneIconProperties(sourceIcon);
 	if (newIcon == nullptr)
