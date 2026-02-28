@@ -36,6 +36,8 @@ public:
 	void Show(ArkWidgetType type);
 	void Hide();
 	bool IsVisible() const;
+	[[nodiscard]] static bool TryParseWindowType(int packetValue, ArkWidgetType& outType) noexcept;
+	[[nodiscard]] static int GetWindowTypeValue(ArkWidgetType type) noexcept;
 
 	void SetRequirements(const UpgradeRequirements& req);
 	void Reinforce();
@@ -77,12 +79,17 @@ private:
 	void observeEquipmentSlotIconChange(const char* reason);
 	void applyNativeSlotVisualStyleFromInventory();
 	void configureEquipmentDropSlot();
+	void clearMainSlotIcons();
+	void clearMaterialSlotIcons();
+	void clearMaterialLabels();
+	bool applyMaterialIconAtIndex(int index, const char* phase, bool setOnSlot, bool verboseLog);
 	const char* dragSlotLogTag() const noexcept override;
 	TNTDragIconWidget* getTopDragSlotWidget() const noexcept override;
 	void onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* senderWidget, IconProperties* sourceIcon) override;
 	void onTopDragSlotClickRelease(TNTDragIconWidget* slot, void* sender) noexcept override;
 	bool loadUpgradeProfiles();
 	void applyUpgradeProfile(int upgrade);
+	static UpgradeProfile makeBuiltinProfile(ArkWidgetType type);
 
 	static bool isValidType(ArkWidgetType type);
 	static wchar_t* getTitleForType(ArkWidgetType type);

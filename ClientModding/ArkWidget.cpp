@@ -28,13 +28,6 @@ namespace
 	constexpr int kArkConfigResourceId = 101;
 	constexpr int kMaxConfiguredUpgrade = 15;
 
-	const wchar_t* safeWideText(const wchar_t* text)
-	{
-		if (text == nullptr || IsBadReadPtr(text, sizeof(wchar_t)))
-			return L"(null)";
-		return text;
-	}
-
 	std::string safeAnsiPreview(const char* text, size_t maxLen = 96)
 	{
 		if (text == nullptr || IsBadReadPtr(text, 1))
@@ -79,29 +72,6 @@ namespace
 			if (child != nullptr)
 				child->setVisible(visible);
 		}
-	}
-
-	TLBSWidget* findFirstWidgetByVtableRecursive(TLBSWidget* root, uint32_t vtable) noexcept
-	{
-		if (root == nullptr)
-			return nullptr;
-
-		if (root->getVTable() == vtable)
-			return root;
-
-		TLBSWidgetList children = root->getChildren();
-		for (uint32_t i = 0; i < children.size(); ++i)
-		{
-			TLBSWidget* child = children.getItem(static_cast<int>(i));
-			if (child == nullptr)
-				continue;
-
-			TLBSWidget* found = findFirstWidgetByVtableRecursive(child, vtable);
-			if (found != nullptr)
-				return found;
-		}
-
-		return nullptr;
 	}
 
 	void collectWidgetsByVtableRecursive(TLBSWidget* root, uint32_t vtable, std::vector<TLBSWidget*>& out) noexcept
@@ -310,15 +280,16 @@ namespace
 		return !outValues.empty();
 	}
 
-	int getIniInt(const IniValues& values, const char* section, const char* key, int defaultValue)
+	bool tryGetIniInt(const IniValues& values, const char* section, const char* key, int& outValue)
 	{
 		const auto itSection = values.find(section);
 		if (itSection == values.end())
-			return defaultValue;
+			return false;
 		const auto itKey = itSection->second.find(key);
 		if (itKey == itSection->second.end())
-			return defaultValue;
-		return itKey->second;
+			return false;
+		outValue = itKey->second;
+		return true;
 	}
 
 	std::wstring formatRateLine(const wchar_t* label, int perMille)
@@ -711,8 +682,8 @@ void ArkWidget::Show(ArkWidgetType type)
 		return;
 	}
 
-	loadUpgradeProfiles();
 	currentType = type;
+	loadUpgradeProfiles();
 	currentReq = getStaticRequirements(type);
 	currentEquipmentUpgrade = 0;
 	applyUpgradeProfile(currentEquipmentUpgrade);
@@ -740,19 +711,9 @@ void ArkWidget::Show(ArkWidgetType type)
 		reinforceLabel->setVisible(true); // grandchild — must be shown explicitly
 	refreshTitle();
 
-	// Clear all slot icons so the window opens empty
-	for (int i = 0; i < cachedMainSlotCount; ++i)
-	{
-		if (cachedMainSlots[i] != nullptr)
-			cachedMainSlots[i]->setIconProperties(nullptr);
-	}
-
-	// Clear material labels
-	for (int i = 0; i < 3; i++)
-	{
-		if (materialLabels[i] != nullptr)
-			materialLabels[i]->setText((new WString(L""))->get());
-	}
+	// Open with an empty state.
+	clearMainSlotIcons();
+	clearMaterialLabels();
 
 	showInventory();
 	applyNativeSlotVisualStyleFromInventory();
@@ -776,11 +737,7 @@ void ArkWidget::Hide()
 
 	if (upgradeWidget != nullptr)
 	{
-		for (int i = 0; i < cachedMainSlotCount; ++i)
-		{
-			if (cachedMainSlots[i] != nullptr)
-				cachedMainSlots[i]->setIconProperties(nullptr);
-		}
+		clearMainSlotIcons();
 		setDirectChildrenVisible(upgradeWidget, false);
 		if (reinforceLabel != nullptr)
 			reinforceLabel->setVisible(false); // grandchild — must be hidden explicitly
@@ -813,6 +770,85 @@ void ArkWidget::Reinforce()
 		currentReq.successRate,
 		currentReq.fixedRate,
 		currentReq.failRate);
+}
+
+void ArkWidget::clearMainSlotIcons()
+{
+	for (int i = 0; i < cachedMainSlotCount; ++i)
+	{
+		if (cachedMainSlots[i] != nullptr)
+			cachedMainSlots[i]->setIconProperties(nullptr);
+	}
+}
+
+void ArkWidget::clearMaterialSlotIcons()
+{
+	for (int i = 0; i < 3; ++i)
+	{
+		const int slotIdx = i + 1;
+		if (slotIdx < cachedMainSlotCount && cachedMainSlots[slotIdx] != nullptr)
+			cachedMainSlots[slotIdx]->setIconProperties(nullptr);
+	}
+}
+
+void ArkWidget::clearMaterialLabels()
+{
+	for (int i = 0; i < 3; ++i)
+	{
+		if (materialLabels[i] != nullptr)
+			materialLabels[i]->setText((new WString(L""))->get());
+	}
+}
+
+bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setOnSlot, bool verboseLog)
+{
+	if (index < 0 || index >= 3)
+		return false;
+
+	const int slotIdx = index + 1;
+	if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
+		return false;
+	if (materialData[index].vnum == 0)
+		return false;
+
+	const uint32_t configuredId = static_cast<uint32_t>(materialData[index].vnum);
+	uint32_t resolvedVnum = 0;
+	void* resolvedProto = nullptr;
+
+	IconProperties* icon = buildMaterialIconFromVnum(
+		cachedMainSlots[slotIdx],
+		configuredId,
+		&resolvedVnum,
+		&resolvedProto);
+	logMaterialProtoSnapshot(phase, index, configuredId, resolvedVnum, resolvedProto);
+
+	if (icon == nullptr)
+	{
+		Logger::Error("ArkWidget: material[%d] icon build failed (vnum=%d)", index, materialData[index].vnum);
+		return false;
+	}
+
+	cachedMaterialIcons[index] = icon;
+	logMaterialIconSnapshot(phase, index, cachedMaterialIcons[index]);
+
+	if (verboseLog)
+	{
+		Logger::Log("ArkWidget: material[%d] apply slot=%p icon=%p vnum=%d qty=%d",
+			index,
+			cachedMainSlots[slotIdx],
+			cachedMaterialIcons[index],
+			materialData[index].vnum,
+			materialData[index].baseQuantity);
+	}
+
+	if (setOnSlot)
+	{
+		cachedMainSlots[slotIdx]->setIconProperties(cachedMaterialIcons[index]);
+		auto* coverIcon = reinterpret_cast<TNTCoverIcon*>(cachedMainSlots[slotIdx]);
+		coverIcon->setUseFilter(false);
+		cachedMainSlots[slotIdx]->setHandlingClick(true);
+	}
+	return true;
 }
 
 void ArkWidget::Tick()
@@ -883,27 +919,7 @@ void ArkWidget::SetMaterialSlot(int index, int16_t vnum, int baseQuantity)
 	if (cachedMainSlotCount > 0 && cachedMainSlots[0] != nullptr
 		&& cachedMainSlots[0]->getIconProperties() != nullptr)
 	{
-		int slotIdx = index + 1;
-		if (slotIdx < cachedMainSlotCount && cachedMainSlots[slotIdx] != nullptr)
-		{
-			uint32_t resolvedVnum = 0;
-			void* resolvedProto = nullptr;
-			IconProperties* icon = buildMaterialIconFromVnum(
-				cachedMainSlots[slotIdx],
-				static_cast<uint32_t>(vnum),
-				&resolvedVnum,
-				&resolvedProto);
-			logMaterialProtoSnapshot("set-slot", index, static_cast<uint32_t>(vnum), resolvedVnum, resolvedProto);
-			if (icon != nullptr)
-			{
-				cachedMainSlots[slotIdx]->setIconProperties(icon);
-				cachedMaterialIcons[index] = icon;
-				logMaterialIconSnapshot("set-slot", index, icon);
-			}
-
-			auto* coverIcon = reinterpret_cast<TNTCoverIcon*>(cachedMainSlots[slotIdx]);
-			coverIcon->setUseFilter(false);
-		}
+		applyMaterialIconAtIndex(index, "set-slot", true, false);
 		updateMaterialQuantities();
 	}
 }
@@ -922,43 +938,7 @@ void ArkWidget::applyMaterialIcons()
 {
 	for (int i = 0; i < 3; i++)
 	{
-		int slotIdx = i + 1;
-		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
-			continue;
-		if (materialData[i].vnum == 0)
-			continue;
-
-		const uint32_t configuredId = static_cast<uint32_t>(materialData[i].vnum);
-		uint32_t resolvedVnum = 0;
-		void* resolvedProto = nullptr;
-
-		IconProperties* icon = buildMaterialIconFromVnum(
-			cachedMainSlots[slotIdx],
-			configuredId,
-			&resolvedVnum,
-			&resolvedProto);
-		logMaterialProtoSnapshot("apply", i, configuredId, resolvedVnum, resolvedProto);
-
-		if (icon == nullptr)
-		{
-			Logger::Error("ArkWidget: material[%d] icon build failed (vnum=%d)", i, materialData[i].vnum);
-			continue;
-		}
-
-		cachedMaterialIcons[i] = icon;
-		logMaterialIconSnapshot("apply", i, cachedMaterialIcons[i]);
-
-		Logger::Log("ArkWidget: material[%d] apply slot=%p icon=%p vnum=%d qty=%d",
-			i,
-			cachedMainSlots[slotIdx],
-			cachedMaterialIcons[i],
-			materialData[i].vnum,
-			materialData[i].baseQuantity);
-		cachedMainSlots[slotIdx]->setIconProperties(cachedMaterialIcons[i]);
-
-		auto* coverIcon = reinterpret_cast<TNTCoverIcon*>(cachedMainSlots[slotIdx]);
-		coverIcon->setUseFilter(false);
-		cachedMainSlots[slotIdx]->setHandlingClick(true);
+		applyMaterialIconAtIndex(i, "apply", true, true);
 	}
 	materialsApplied = true;
 }
@@ -986,6 +966,13 @@ bool ArkWidget::loadUpgradeProfiles()
 	std::string configSource{};
 	bool hasExternalConfig = false;
 	bool hasEmbeddedConfig = false;
+	const int windowTypeValue = GetWindowTypeValue(currentType);
+	const bool useLegacySections = (currentType == ArkWidgetType::UpgradeEq);
+	const std::string typedDefaultSection = "type" + std::to_string(windowTypeValue) + "_default";
+	const std::string typedUpgradePrefix = "type" + std::to_string(windowTypeValue) + "_upgrade_";
+	constexpr int kMaxEconomyValue = 2000000000;
+	constexpr int kMinRatePerMille = 0;
+	constexpr int kMaxRatePerMille = 1000;
 
 	if (loadExternalArkConfig(rawConfig, &configSource))
 	{
@@ -1002,63 +989,103 @@ bool ArkWidget::loadUpgradeProfiles()
 			configSource = "<embedded-resource>";
 	}
 
-	UpgradeProfile fallback{};
-	fallback.valid = true;
-	fallback.req = getStaticRequirements(ArkWidgetType::UpgradeEq);
-	fallback.materials[0] = { 2810, 3 };
-	fallback.materials[1] = { 2809, 10 };
-	fallback.materials[2] = { 2004, 100 };
+	UpgradeProfile fallback = makeBuiltinProfile(currentType);
 
-	defaultProfile = fallback;
-	defaultProfile.req.gold = clampInt(getIniInt(iniValues, "default", "gold", fallback.req.gold), 0, 2000000000);
-	defaultProfile.req.cella = clampInt(getIniInt(iniValues, "default", "cella", fallback.req.cella), 0, 2000000000);
-	defaultProfile.req.gem = clampInt(getIniInt(iniValues, "default", "gem", fallback.req.gem), 0, 2000000000);
-	defaultProfile.req.successRate = clampInt(getIniInt(iniValues, "default", "success", fallback.req.successRate), 0, 1000);
-	defaultProfile.req.fixedRate = clampInt(getIniInt(iniValues, "default", "fixed", fallback.req.fixedRate), 0, 1000);
-	defaultProfile.req.failRate = clampInt(getIniInt(iniValues, "default", "fail", fallback.req.failRate), 0, 1000);
+	struct MaterialKeys
+	{
+		const char* vnumKey;
+		const char* amountKey;
+	};
 
-	defaultProfile.materials[0].vnum = clampVnum(getIniInt(iniValues, "default", "material1_vnum", fallback.materials[0].vnum));
-	defaultProfile.materials[0].baseQuantity = clampInt(getIniInt(iniValues, "default", "material1_amount", fallback.materials[0].baseQuantity), 0, 2000000000);
-	defaultProfile.materials[1].vnum = clampVnum(getIniInt(iniValues, "default", "material2_vnum", fallback.materials[1].vnum));
-	defaultProfile.materials[1].baseQuantity = clampInt(getIniInt(iniValues, "default", "material2_amount", fallback.materials[1].baseQuantity), 0, 2000000000);
-	defaultProfile.materials[2].vnum = clampVnum(getIniInt(iniValues, "default", "material3_vnum", fallback.materials[2].vnum));
-	defaultProfile.materials[2].baseQuantity = clampInt(getIniInt(iniValues, "default", "material3_amount", fallback.materials[2].baseQuantity), 0, 2000000000);
+	static constexpr MaterialKeys kMaterialKeys[3] = {
+		{ "material1_vnum", "material1_amount" },
+		{ "material2_vnum", "material2_amount" },
+		{ "material3_vnum", "material3_amount" },
+	};
+
+	auto getIniValueWithFallback = [&](const char* section, const char* key, const char* legacySection, int defaultValue) -> int
+		{
+			int value = 0;
+			if (tryGetIniInt(iniValues, section, key, value))
+				return value;
+			if (useLegacySections && legacySection != nullptr &&
+				tryGetIniInt(iniValues, legacySection, key, value))
+				return value;
+			return defaultValue;
+		};
+
+	auto readProfileSection = [&](const char* section, const char* legacySection, const UpgradeProfile& defaults) -> UpgradeProfile
+		{
+			UpgradeProfile profile = defaults;
+			profile.valid = true;
+
+			profile.req.gold = clampInt(
+				getIniValueWithFallback(section, "gold", legacySection, defaults.req.gold),
+				0,
+				kMaxEconomyValue);
+			profile.req.cella = clampInt(
+				getIniValueWithFallback(section, "cella", legacySection, defaults.req.cella),
+				0,
+				kMaxEconomyValue);
+			profile.req.gem = clampInt(
+				getIniValueWithFallback(section, "gem", legacySection, defaults.req.gem),
+				0,
+				kMaxEconomyValue);
+			profile.req.successRate = clampInt(
+				getIniValueWithFallback(section, "success", legacySection, defaults.req.successRate),
+				kMinRatePerMille,
+				kMaxRatePerMille);
+			profile.req.fixedRate = clampInt(
+				getIniValueWithFallback(section, "fixed", legacySection, defaults.req.fixedRate),
+				kMinRatePerMille,
+				kMaxRatePerMille);
+			profile.req.failRate = clampInt(
+				getIniValueWithFallback(section, "fail", legacySection, defaults.req.failRate),
+				kMinRatePerMille,
+				kMaxRatePerMille);
+
+			for (int i = 0; i < 3; ++i)
+			{
+				profile.materials[i].vnum = clampVnum(
+					getIniValueWithFallback(section, kMaterialKeys[i].vnumKey, legacySection, defaults.materials[i].vnum));
+				profile.materials[i].baseQuantity = clampInt(
+					getIniValueWithFallback(section, kMaterialKeys[i].amountKey, legacySection, defaults.materials[i].baseQuantity),
+					0,
+					kMaxEconomyValue);
+			}
+			return profile;
+		};
+
+	defaultProfile = readProfileSection(
+		typedDefaultSection.c_str(),
+		useLegacySections ? "default" : nullptr,
+		fallback);
 	hasDefaultProfile = true;
 
 	upgradeProfiles.clear();
 	for (int up = 0; up <= kMaxConfiguredUpgrade; ++up)
 	{
-		const std::string section = "upgrade_" + std::to_string(up);
-		UpgradeProfile profile = defaultProfile;
-		profile.valid = true;
-
-		profile.req.gold = clampInt(getIniInt(iniValues, section.c_str(), "gold", defaultProfile.req.gold), 0, 2000000000);
-		profile.req.cella = clampInt(getIniInt(iniValues, section.c_str(), "cella", defaultProfile.req.cella), 0, 2000000000);
-		profile.req.gem = clampInt(getIniInt(iniValues, section.c_str(), "gem", defaultProfile.req.gem), 0, 2000000000);
-		profile.req.successRate = clampInt(getIniInt(iniValues, section.c_str(), "success", defaultProfile.req.successRate), 0, 1000);
-		profile.req.fixedRate = clampInt(getIniInt(iniValues, section.c_str(), "fixed", defaultProfile.req.fixedRate), 0, 1000);
-		profile.req.failRate = clampInt(getIniInt(iniValues, section.c_str(), "fail", defaultProfile.req.failRate), 0, 1000);
-
-		profile.materials[0].vnum = clampVnum(getIniInt(iniValues, section.c_str(), "material1_vnum", defaultProfile.materials[0].vnum));
-		profile.materials[0].baseQuantity = clampInt(getIniInt(iniValues, section.c_str(), "material1_amount", defaultProfile.materials[0].baseQuantity), 0, 2000000000);
-		profile.materials[1].vnum = clampVnum(getIniInt(iniValues, section.c_str(), "material2_vnum", defaultProfile.materials[1].vnum));
-		profile.materials[1].baseQuantity = clampInt(getIniInt(iniValues, section.c_str(), "material2_amount", defaultProfile.materials[1].baseQuantity), 0, 2000000000);
-		profile.materials[2].vnum = clampVnum(getIniInt(iniValues, section.c_str(), "material3_vnum", defaultProfile.materials[2].vnum));
-		profile.materials[2].baseQuantity = clampInt(getIniInt(iniValues, section.c_str(), "material3_amount", defaultProfile.materials[2].baseQuantity), 0, 2000000000);
-
-		upgradeProfiles[up] = profile;
+		const std::string section = typedUpgradePrefix + std::to_string(up);
+		const std::string legacySection = "upgrade_" + std::to_string(up);
+		upgradeProfiles[up] = readProfileSection(
+			section.c_str(),
+			useLegacySections ? legacySection.c_str() : nullptr,
+			defaultProfile);
 	}
 
 	if (!hasExternalConfig && !hasEmbeddedConfig)
 		Logger::Error("ArkWidget: no valid external/embedded upgrade config found; using built-in defaults");
 
 	Logger::Log(
-		"ArkWidget: loaded upgrade config source='%s' ext=%d embed=%d resource=%d bytes=%d default: m1=%d x%d m2=%d x%d m3=%d x%d success=%d fixed=%d fail=%d)",
+		"ArkWidget: loaded upgrade config type=%d source='%s' ext=%d embed=%d resource=%d bytes=%d typedDefault='%s' legacy=%d default: m1=%d x%d m2=%d x%d m3=%d x%d success=%d fixed=%d fail=%d)",
+		windowTypeValue,
 		configSource.c_str(),
 		hasExternalConfig ? 1 : 0,
 		hasEmbeddedConfig ? 1 : 0,
 		kArkConfigResourceId,
 		static_cast<int>(rawConfig.size()),
+		typedDefaultSection.c_str(),
+		useLegacySections ? 1 : 0,
 		defaultProfile.materials[0].vnum, defaultProfile.materials[0].baseQuantity,
 		defaultProfile.materials[1].vnum, defaultProfile.materials[1].baseQuantity,
 		defaultProfile.materials[2].vnum, defaultProfile.materials[2].baseQuantity,
@@ -1068,17 +1095,7 @@ bool ArkWidget::loadUpgradeProfiles()
 
 void ArkWidget::applyUpgradeProfile(int upgrade)
 {
-	UpgradeProfile profile{};
-	if (hasDefaultProfile)
-		profile = defaultProfile;
-	else
-	{
-		profile.valid = true;
-		profile.req = getStaticRequirements(currentType);
-		profile.materials[0] = { 2810, 3 };
-		profile.materials[1] = { 2809, 10 };
-		profile.materials[2] = { 2004, 100 };
-	}
+	UpgradeProfile profile = hasDefaultProfile ? defaultProfile : makeBuiltinProfile(currentType);
 
 	const auto it = upgradeProfiles.find(upgrade);
 	if (it != upgradeProfiles.end() && it->second.valid)
@@ -1442,6 +1459,17 @@ void ArkWidget::configureEquipmentDropSlot()
 	configureTopDragSlot(cachedMainSlots[0], slotSetup);
 }
 
+ArkWidget::UpgradeProfile ArkWidget::makeBuiltinProfile(ArkWidgetType type)
+{
+	UpgradeProfile profile{};
+	profile.valid = true;
+	profile.req = getStaticRequirements(type);
+	profile.materials[0] = { 2810, 3 };
+	profile.materials[1] = { 2809, 10 };
+	profile.materials[2] = { 2004, 100 };
+	return profile;
+}
+
 const char* ArkWidget::dragSlotLogTag() const noexcept
 {
 	return "ArkWidget";
@@ -1452,7 +1480,8 @@ TNTDragIconWidget* ArkWidget::getTopDragSlotWidget() const noexcept
 	if (cachedMainSlotCount < 1 || cachedMainSlots[0] == nullptr)
 		return nullptr;
 
-	const uint32_t dragVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+	static const uint32_t dragVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
 	if (cachedMainSlots[0]->getVTable() != dragVtable)
 		return nullptr;
 
@@ -1498,9 +1527,12 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 	if (cachedMainSlots[0] == nullptr)
 		return;
 
-	const uint32_t dragVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
-	const uint32_t coverVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTCoverIcon").GetVTable());
-	const uint32_t iconVtable = static_cast<uint32_t>(ClassSearcher::GetClassInfoFromName("TNTIconWidget").GetVTable());
+	static const uint32_t dragVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+	static const uint32_t coverVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTCoverIcon").GetVTable());
+	static const uint32_t iconVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTIconWidget").GetVTable());
 
 	std::vector<TLBSWidget*> dragMatches;
 	std::vector<TLBSWidget*> coverMatches;
@@ -1612,7 +1644,30 @@ void ArkWidget::hideGameModalOverlay()
 
 bool ArkWidget::isValidType(ArkWidgetType type)
 {
-	return type == ArkWidgetType::UpgradeEq;
+	return GetWindowTypeValue(type) >= 0;
+}
+
+bool ArkWidget::TryParseWindowType(int packetValue, ArkWidgetType& outType) noexcept
+{
+	switch (packetValue)
+	{
+	case 0:
+		outType = ArkWidgetType::UpgradeEq;
+		return true;
+	default:
+		return false;
+	}
+}
+
+int ArkWidget::GetWindowTypeValue(ArkWidgetType type) noexcept
+{
+	switch (type)
+	{
+	case ArkWidgetType::UpgradeEq:
+		return 0;
+	default:
+		return -1;
+	}
 }
 
 wchar_t* ArkWidget::getTitleForType(ArkWidgetType type)
@@ -1635,8 +1690,13 @@ wchar_t* ArkWidget::getTitleForType(ArkWidgetType type)
 
 UpgradeRequirements ArkWidget::getStaticRequirements(ArkWidgetType type)
 {
-	(void)type;
-	return UpgradeRequirements{ 500, 20, 1, 1000, 0, 0 };
+	switch (type)
+	{
+	case ArkWidgetType::UpgradeEq:
+		return UpgradeRequirements{ 500, 20, 1, 1000, 0, 0 };
+	default:
+		return UpgradeRequirements{ 500, 20, 1, 1000, 0, 0 };
+	}
 }
 
 void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
@@ -1694,15 +1754,9 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* reason)
 		currentEquipmentUpgrade = 0;
 		applyUpgradeProfile(currentEquipmentUpgrade);
 
-		// Item removed - clear material slots and labels
-		for (int i = 0; i < 3; i++)
-		{
-			int slotIdx = i + 1;
-			if (slotIdx < cachedMainSlotCount && cachedMainSlots[slotIdx] != nullptr)
-				cachedMainSlots[slotIdx]->setIconProperties(nullptr);
-			if (materialLabels[i] != nullptr)
-				materialLabels[i]->setText((new WString(L""))->get());
-		}
+		// Item removed - clear material slots and labels.
+		clearMaterialSlotIcons();
+		clearMaterialLabels();
 		invalidateMaterialIconCache();
 
 		Logger::Log("ArkWidget: cleared material icons after item removal");

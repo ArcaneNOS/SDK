@@ -41,11 +41,16 @@ bool Example::beforeRun() noexcept
 		int windowType = 0;
 		try { windowType = std::stoi(parts[1]); }
 		catch (...) { return; }
-		if (windowType != static_cast<int>(ArkWidgetType::UpgradeEq))
+
+		ArkWidgetType widgetType{};
+		if (!ArkWidget::TryParseWindowType(windowType, widgetType))
+		{
+			Logger::Log("ark_wdg ignored unknown type=%d packet='%s'", windowType, packet.c_str());
 			return;
+		}
 
 		Logger::Log("ark_wdg trigger: %s", packet.c_str());
-		arkWidget.Show(ArkWidgetType::UpgradeEq);
+		arkWidget.Show(widgetType);
 	};
 
 	packetMng.Subscribe(PacketType::RCVD, "ark_wdg", onArkWdgPacket);
