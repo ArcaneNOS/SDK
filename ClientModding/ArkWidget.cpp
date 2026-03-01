@@ -1086,15 +1086,15 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	// This is the same pointer the native client dereferences as *(int*)(icon+8).
 	const auto* iconRaw = reinterpret_cast<const uint8_t*>(sourceIcon);
 	const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
-	// We read up to proto+0x61 (short at +0x60), so validate 0x62 bytes.
-	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x62))
+	// We read up to proto+0x5F (short at +0x5E), so validate 0x60 bytes.
+	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x60))
 		return;
 
 	const auto* ip = reinterpret_cast<const uint8_t*>(itemPropAddr);
 
 	// Filter: only accept main weapon (0), armor (1), secondary weapon (5).
-	// Binary-verified offset: *(short*)(proto+0x60) = equip_type.
-	const int16_t equipType = *reinterpret_cast<const int16_t*>(ip + 0x60);
+	// Binary-verified offset: *(short*)(proto+0x5E) = equip_type (shifted -2 in v3248).
+	const int16_t equipType = *reinterpret_cast<const int16_t*>(ip + 0x5E);
 	if (equipType != 0 && equipType != 1 && equipType != 5)
 		return;
 
