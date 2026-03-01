@@ -78,7 +78,8 @@ namespace
 		// Mirror visual flags used by native icon widgets (without touching callbacks/item payload).
 		auto* d = reinterpret_cast<uint8_t*>(dst);
 		auto* s = reinterpret_cast<uint8_t*>(src);
-		*reinterpret_cast<Bgra*>(d + 0x41) = *reinterpret_cast<Bgra*>(s + 0x41); // widgetBgra
+		// widgetBgra (0x41) intentionally not copied — inventory slots carry a dark tint
+		// that would bleed onto our upgrade widget slots.
 		d[0x78] = s[0x78]; // showEdgesInblue
 		d[0x8C] = s[0x8C]; // keepTransparency
 		d[0x8D] = s[0x8D]; // resized
@@ -360,6 +361,7 @@ void ArkWidget::Hide()
 	previousEquipmentSlotIcon = nullptr;
 	hasObservedEquipmentSlotIcon = false;
 	materialsApplied = false;
+	draggedInventoryType = -1;
 
 	if (modalInputBlocker != nullptr)
 		modalInputBlocker->setVisible(false);
@@ -389,6 +391,26 @@ void ArkWidget::SetRequirements(const UpgradeRequirements& req)
 void ArkWidget::Reinforce()
 {
 	observeEquipmentSlotIconChange("reinforce-click");
+
+	if (packetMng == nullptr)
+		return;
+	if (cachedMainSlotCount < 1 || cachedMainSlots[0] == nullptr)
+		return;
+	if (cachedMainSlots[0]->getIconProperties() == nullptr)
+		return;
+
+	const int slotIndex = static_cast<int>(getTopDragEqInfoSourceSlot());
+	const int inventoryType = static_cast<int>(draggedInventoryType);
+	if (slotIndex < 0 || inventoryType < 0)
+		return;
+
+	std::string packet = "ark_up ";
+	packet += std::to_string(GetWindowTypeValue(currentType));
+	packet += " ";
+	packet += std::to_string(slotIndex);
+	packet += " ";
+	packet += std::to_string(inventoryType);
+	packetMng->Send(packet);
 }
 
 void ArkWidget::clearMainSlotIcons()
@@ -1060,27 +1082,35 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	if (slot == nullptr || senderWidget == nullptr || sourceIcon == nullptr)
 		return;
 
-	// Read ItemDataProperties pointer from IconProperties+0x08
+	// Read item prototype pointer from IconProperties+0x08.
+	// This is the same pointer the native client dereferences as *(int*)(icon+8).
 	const auto* iconRaw = reinterpret_cast<const uint8_t*>(sourceIcon);
 	const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
-	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x40))
+	// We read up to proto+0x61 (short at +0x60), so validate 0x62 bytes.
+	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x62))
 		return;
 
 	const auto* ip = reinterpret_cast<const uint8_t*>(itemPropAddr);
 
-	// Filter: only accept equipment (weapon/armor).
-	// ItemDataProperties byte at 0x3E: 0 = equipment, 1 = SP card/fairy/non-equipment.
-	const uint8_t itemCategory = ip[0x3E];
-	const int16_t vnum = *reinterpret_cast<const int16_t*>(iconRaw + 0x0C);
-
-	if (itemCategory != 0)
-	{
+	// Filter: only accept main weapon (0), armor (1), secondary weapon (5).
+	// Binary-verified offset: *(short*)(proto+0x60) = equip_type.
+	const int16_t equipType = *reinterpret_cast<const int16_t*>(ip + 0x60);
+	if (equipType != 0 && equipType != 1 && equipType != 5)
 		return;
-	}
 
 	auto* newIcon = cloneIconProperties(sourceIcon);
 	if (newIcon == nullptr)
 		return;
+
+	// Read inventory type from source drag widget (+0xB6).
+	const auto* senderRaw = reinterpret_cast<const uint8_t*>(senderWidget);
+	const int16_t inventoryType = *reinterpret_cast<const int16_t*>(senderRaw + 0xB6);
+
+	// For UpgradeEq (type 0): only accept items from the Equipment inventory (type 0).
+	if (currentType == ArkWidgetType::UpgradeEq && inventoryType != 0)
+		return;
+
+	draggedInventoryType = inventoryType;
 
 	slot->setIconProperties(newIcon);
 }
@@ -1301,6 +1331,7 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* /*reason*/)
 	else
 	{
 		currentEquipmentUpgrade = 0;
+		draggedInventoryType = -1;
 		applyUpgradeProfile(currentEquipmentUpgrade);
 
 		// Item removed - clear material slots and labels.

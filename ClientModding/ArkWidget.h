@@ -132,6 +132,7 @@ private:
 	UpgradeProfile defaultProfile{};
 	bool hasDefaultProfile{ false };
 	int currentEquipmentUpgrade{ 0 };
+	int16_t draggedInventoryType{ -1 };
 	bool materialsApplied{ false };
 	bool slotVisualStyleCopied{ false };
 };
