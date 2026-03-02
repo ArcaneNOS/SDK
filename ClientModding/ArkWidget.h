@@ -83,7 +83,6 @@ private:
 	void clearMaterialLabels();
 	bool applyMaterialIconAtIndex(int index, const char* phase, bool setOnSlot, bool verboseLog);
 	void tickMaterialSlotRightClick() noexcept;
-	void tickMaterialSlotHover() noexcept;
 	const char* dragSlotLogTag() const noexcept override;
 	TNTDragIconWidget* getTopDragSlotWidget() const noexcept override;
 	void onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* senderWidget, IconProperties* sourceIcon) override;
@@ -127,9 +126,6 @@ private:
 
 	// Material requirement display (icon labels below the material slots)
 	TEWLabel* materialLabels[3]{};
-	TEWCustomPanelWidget* materialHoverPanel{ nullptr };
-	TEWLabel* materialHoverLabel{ nullptr };
-	TEWLabel* materialHoverSubLabel{ nullptr };
 	MaterialSlotData materialData[3]{};
 	IconProperties* cachedMaterialIcons[3]{};
 	std::unordered_map<int, UpgradeProfile> upgradeProfiles{};
@@ -140,5 +136,4 @@ private:
 	bool materialsApplied{ false };
 	bool slotVisualStyleCopied{ false };
 	bool materialRightClickWasDown{ false };
-	int materialHoveredSlotIndex{ -1 };
 };

@@ -38,64 +38,49 @@ namespace
 		return value.substr(begin, end - begin + 1);
 	}
 
-	std::wstring ansiToWide(const char* text) noexcept
+	static uintptr_t resolveDragIconMouseEventMethod() noexcept
 	{
-		if (text == nullptr || *text == '\0')
-			return L"";
-		const int len = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
-		if (len <= 1)
-			return L"";
-		std::wstring out;
-		out.resize(static_cast<size_t>(len - 1));
-		MultiByteToWideChar(CP_ACP, 0, text, -1, &out[0], len);
-		return out;
+		static uintptr_t cachedMethod = 0;
+		if (cachedMethod != 0)
+			return cachedMethod;
+
+		const uintptr_t dragVtable = static_cast<uintptr_t>(
+			ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+		if (dragVtable == 0)
+			return 0;
+
+		// TNTDragIconWidget VMT[1] is the native mouse-event handler.
+		const uintptr_t methodSlot = dragVtable + sizeof(uintptr_t);
+		if (IsBadReadPtr(reinterpret_cast<void*>(methodSlot), sizeof(uintptr_t)))
+			return 0;
+
+		cachedMethod = *reinterpret_cast<const uintptr_t*>(methodSlot);
+		return cachedMethod;
 	}
 
-	std::string wideToAnsi(const std::wstring& text) noexcept
+	static __declspec(noinline) bool __cdecl callNativeDragIconMouseEvent(
+		TNTDragIconWidget* slot,
+		uint8_t mouseFlags,
+		int16_t mouseX,
+		int16_t mouseY) noexcept
 	{
-		if (text.empty())
-			return "";
-		const int len = WideCharToMultiByte(CP_ACP, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-		if (len <= 1)
-			return "";
-		std::string out;
-		out.resize(static_cast<size_t>(len - 1));
-		WideCharToMultiByte(CP_ACP, 0, text.c_str(), -1, &out[0], len, nullptr, nullptr);
-		return out;
-	}
-
-	std::wstring readItemNameFromIcon(const IconProperties* icon) noexcept
-	{
-		if (icon == nullptr)
-			return L"";
-		const auto* iconRaw = reinterpret_cast<const uint8_t*>(icon);
-		const uintptr_t itemProp = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
-		if (itemProp == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemProp), 0x3C))
-			return L"";
-		const char* name = *reinterpret_cast<const char* const*>(itemProp + 0x38);
-		if (name == nullptr || IsBadStringPtrA(name, 256))
-			return L"";
-		return ansiToWide(name);
-	}
-
-	static constexpr uintptr_t kFnBuildItemSourceLineFromMask = 0x00738568;
-	static constexpr uintptr_t kFnDelphiLStrClr = 0x00405218;
-
-	static __declspec(noinline) bool __cdecl callBuildItemSourceLineFromMask(int16_t sourceMask, int* outAnsiString) noexcept
-	{
-		if (outAnsiString == nullptr)
+		if (slot == nullptr)
 			return false;
-		void* fnAddr = reinterpret_cast<void*>(kFnBuildItemSourceLineFromMask);
-		if (fnAddr == nullptr)
+
+		const uintptr_t fnAddr = resolveDragIconMouseEventMethod();
+		if (fnAddr == 0)
 			return false;
+
+		const int32_t mouseYArg = static_cast<int32_t>(mouseY);
 		__try
 		{
 			__asm
 			{
-				mov ecx, fnAddr
-				movsx eax, sourceMask
-				mov edx, outAnsiString
-				call ecx
+				mov eax, slot
+				movzx edx, mouseFlags
+				movsx ecx, mouseX
+				push mouseYArg
+				call dword ptr [fnAddr]
 			}
 			return true;
 		}
@@ -103,60 +88,6 @@ namespace
 		{
 			return false;
 		}
-	}
-
-	static __declspec(noinline) void __cdecl callDelphiLStrClr(int* ansiStringVar) noexcept
-	{
-		if (ansiStringVar == nullptr)
-			return;
-		void* fnAddr = reinterpret_cast<void*>(kFnDelphiLStrClr);
-		if (fnAddr == nullptr)
-			return;
-		__try
-		{
-			__asm
-			{
-				mov ecx, fnAddr
-				mov eax, ansiStringVar
-				call ecx
-			}
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-		}
-	}
-
-	std::wstring readItemSubtitleFromIcon(const IconProperties* icon, int* outSource = nullptr) noexcept
-	{
-		if (outSource != nullptr)
-			*outSource = 0;
-		if (icon == nullptr)
-			return L"";
-
-		const auto* iconRaw = reinterpret_cast<const uint8_t*>(icon);
-		const uintptr_t itemProp = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
-		if (itemProp == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemProp), 0x68))
-			return L"";
-
-		const char* name = *reinterpret_cast<const char* const*>(itemProp + 0x38);
-		// Native item-info "line under name" is built from proto+0x66 via FUN_00738568.
-		// The function writes a Delphi AnsiString to an out var (EDX), so we must clear it.
-		const int16_t sourceMask = *reinterpret_cast<const int16_t*>(itemProp + 0x66);
-		char* subtitleAnsiPtr = nullptr;
-		const bool built = callBuildItemSourceLineFromMask(sourceMask, reinterpret_cast<int*>(&subtitleAnsiPtr));
-
-		std::string subtitleAnsi;
-		if (built && subtitleAnsiPtr != nullptr && !IsBadStringPtrA(subtitleAnsiPtr, 256))
-			subtitleAnsi = subtitleAnsiPtr;
-		callDelphiLStrClr(reinterpret_cast<int*>(&subtitleAnsiPtr));
-
-		if (!subtitleAnsi.empty() && !(name != nullptr && lstrcmpiA(subtitleAnsi.c_str(), name) == 0))
-		{
-			if (outSource != nullptr)
-				*outSource = 0x66;
-			return ansiToWide(subtitleAnsi.c_str());
-		}
-		return L"";
 	}
 
 	void setDirectChildrenVisible(TLBSWidget* parent, bool visible) noexcept
@@ -665,9 +596,6 @@ void ArkWidget::Hide()
 	hasObservedEquipmentSlotIcon = false;
 	materialsApplied = false;
 	draggedInventoryType = -1;
-	materialHoveredSlotIndex = -1;
-	if (materialHoverPanel != nullptr)
-		materialHoverPanel->setVisible(false);
 
 	if (modalInputBlocker != nullptr)
 		modalInputBlocker->setVisible(false);
@@ -768,6 +696,7 @@ bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setO
 	auto* icon = new IconProperties();
 	std::memset(icon, 0, sizeof(IconProperties));
 	icon->setImageId(displayId);
+	icon->setType(3); // Match native item icon type expected by item-info flow.
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x0E) = -1;
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x20) = -1;
 
@@ -836,130 +765,17 @@ void ArkWidget::tickMaterialSlotRightClick() noexcept
 			cursorPos.y < absTop  || cursorPos.y > absBottom)
 			continue;
 
-		// Trigger the game's local e_info tooltip: "e_info 1 <vnum>" routes through
-		// FUN_0071346c -> FUN_0074a008 which looks up the item in the local DB and
-		// shows the floating item-info panel — no server round-trip needed.
-		if (packetMng == nullptr)
-			break;
-		const int16_t vnum = materialData[i].vnum;
-		if (vnum <= 0)
-			break;
-		std::string einfo = "e_info 1 ";
-		einfo += std::to_string(static_cast<int>(vnum));
-		packetMng->Receive(einfo);
+		const int16_t localX = static_cast<int16_t>(cursorPos.x - absLeft);
+		const int16_t localY = static_cast<int16_t>(cursorPos.y - absTop);
+
+		// Route through the native drag-slot handler (VMT[1]) so item info
+		// is opened by the game exactly like TNTItemUpgradeWidget.
+		auto* dragSlot = reinterpret_cast<TNTDragIconWidget*>(slot);
+		(void)callNativeDragIconMouseEvent(dragSlot, 0x10, localX, localY);
 		break;
 	}
 }
 
-void ArkWidget::tickMaterialSlotHover() noexcept
-{
-	if (upgradeWidget == nullptr || !upgradeWidget->isVisible())
-	{
-		materialHoveredSlotIndex = -1;
-		if (materialHoverPanel != nullptr)
-			materialHoverPanel->setVisible(false);
-		return;
-	}
-	if (materialHoverPanel == nullptr || materialHoverLabel == nullptr || materialHoverSubLabel == nullptr)
-		return;
-
-	POINT cursorPos;
-	if (!GetCursorPos(&cursorPos))
-		return;
-	HWND gameWnd = getHwnd();
-	if (gameWnd == nullptr || !ScreenToClient(gameWnd, &cursorPos))
-		return;
-
-	const Border widgetBorder = upgradeWidget->getBorder();
-
-	int hoveredNow = -1;
-	for (int i = 0; i < 3; ++i)
-	{
-		const int slotIdx = i + 1;
-		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
-			continue;
-		auto* slot = cachedMainSlots[slotIdx];
-		if (slot->getIconProperties() == nullptr)
-			continue;
-
-		const Border slotBorder = slot->getBorder();
-		const int absLeft = widgetBorder.topLeftX + slotBorder.topLeftX;
-		const int absTop = widgetBorder.topLeftY + slotBorder.topLeftY;
-		const int absRight = widgetBorder.topLeftX + slotBorder.botRightX;
-		const int absBottom = widgetBorder.topLeftY + slotBorder.botRightY;
-
-		if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
-			cursorPos.y >= absTop && cursorPos.y <= absBottom)
-		{
-			hoveredNow = i;
-			break;
-		}
-	}
-
-	if (hoveredNow < 0)
-	{
-		materialHoveredSlotIndex = -1;
-		if (materialHoverPanel->isVisible())
-			materialHoverPanel->setVisible(false);
-		return;
-	}
-
-	const int previousHovered = materialHoveredSlotIndex;
-	const bool hoverChanged = (hoveredNow != previousHovered);
-	if (hoverChanged)
-		materialHoveredSlotIndex = hoveredNow;
-
-	auto* slot = cachedMainSlots[hoveredNow + 1];
-	if (slot == nullptr)
-	{
-		if (materialHoverPanel->isVisible())
-			materialHoverPanel->setVisible(false);
-		return;
-	}
-
-	IconProperties* icon = slot->getIconProperties();
-	if (icon == nullptr)
-	{
-		if (materialHoverPanel->isVisible())
-			materialHoverPanel->setVisible(false);
-		return;
-	}
-	std::wstring itemName = readItemNameFromIcon(icon);
-	if (itemName.empty())
-	{
-		if (materialHoverPanel->isVisible())
-			materialHoverPanel->setVisible(false);
-		return;
-	}
-	const Border slotBorder = slot->getBorder();
-	const int slotWidth = slotBorder.botRightX - slotBorder.topLeftX;
-	const int panelWidth = clampInt(16 + (static_cast<int>(itemName.size()) * 6), 72, 180);
-	const int panelHeight = 20;
-	int panelX = slotBorder.topLeftX + ((slotWidth - panelWidth) / 2);
-	int panelY = slotBorder.topLeftY - panelHeight - 6;
-	int maxPanelX = upgradeWidget->getWidth() - panelWidth;
-	int maxPanelY = upgradeWidget->getHeight() - panelHeight;
-	if (maxPanelX < 0)
-		maxPanelX = 0;
-	if (maxPanelY < 0)
-		maxPanelY = 0;
-	panelX = clampInt(panelX, 0, maxPanelX);
-	panelY = clampInt(panelY, 0, maxPanelY);
-
-	materialHoverPanel->setWidgetPosition(static_cast<int16_t>(panelX), static_cast<int16_t>(panelY));
-	materialHoverPanel->setWidgetSize(static_cast<int16_t>(panelWidth), static_cast<int16_t>(panelHeight));
-	materialHoverLabel->setWidgetPosition(3, 2);
-	materialHoverLabel->setWidgetSize(static_cast<int16_t>(panelWidth - 6), 14);
-	materialHoverLabel->setPxPerLine(static_cast<int16_t>(panelWidth - 6));
-	const bool shouldRefreshText = hoverChanged || !materialHoverPanel->isVisible();
-	if (shouldRefreshText)
-	{
-		materialHoverLabel->setText((new WString(itemName.c_str()))->get());
-	}
-	materialHoverLabel->setVisible(true);
-	materialHoverSubLabel->setVisible(false);
-	materialHoverPanel->setVisible(true);
-}
 void ArkWidget::Tick()
 {
 	if (!initialized || upgradeWidget == nullptr || !upgradeWidget->isVisible())
@@ -968,7 +784,6 @@ void ArkWidget::Tick()
 	observeEquipmentSlotIconChange("tick");
 	tickTopDragSlotEqInfoRightClick();
 	tickMaterialSlotRightClick();
-	tickMaterialSlotHover();
 }
 
 void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int8_t rarity)
@@ -1410,55 +1225,6 @@ bool ArkWidget::createUpgradeWidget()
 		);
 		upgradeWidget->addWidget(materialLabels[i]);
 		materialLabels[i]->setVisible(true);
-	}
-
-	materialHoverPanel = new TEWCustomPanelWidget(
-		upgradeWidget,
-		Border(0, 0, 96, 20),
-		ImageData(),
-		ImagePadding());
-	if (materialHoverPanel != nullptr)
-	{
-		// Flat opaque box behind item name.
-		materialHoverPanel->setUnknown15(0);
-		materialHoverPanel->setWidgetBgra(Bgra(0, 0, 0, 255));
-		materialHoverPanel->setPanelFillColor(Bgra(8, 8, 8, 255));
-		materialHoverPanel->setPanelBorderColor(Bgra(24, 24, 24, 255));
-		materialHoverPanel->setHandlingClick(false);
-		materialHoverPanel->setVisible(false);
-		upgradeWidget->addWidget(materialHoverPanel);
-
-		materialHoverLabel = new TEWLabel(
-			materialHoverPanel,
-			Border(3, 2, 90, 14),
-			TextStyle(
-				1,
-				TextShadowOrientation::ShadowNone,
-				Bgra(255, 255, 255, 255),
-				Bgra(0, 0, 0, 255),
-				TextAlignment::CenteredCentered),
-			TextPosition(0, 0, 88, 13, new WString(L""), true));
-		if (materialHoverLabel != nullptr)
-		{
-			materialHoverPanel->addWidget(materialHoverLabel);
-			materialHoverLabel->setVisible(true);
-		}
-
-		materialHoverSubLabel = new TEWLabel(
-			materialHoverPanel,
-			Border(4, 15, 112, 14),
-			TextStyle(
-				0,
-				TextShadowOrientation::ShadowNone,
-				Bgra(230, 230, 230, 255),
-				Bgra(0, 0, 0, 255),
-				TextAlignment::CenteredCentered),
-			TextPosition(0, 0, 110, 13, new WString(L""), true));
-		if (materialHoverSubLabel != nullptr)
-		{
-			materialHoverPanel->addWidget(materialHoverSubLabel);
-			materialHoverSubLabel->setVisible(false);
-		}
 	}
 
 	auto* reinforceBtn = new TEWGraphicButtonWidget(
