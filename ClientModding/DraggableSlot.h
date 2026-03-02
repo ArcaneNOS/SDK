@@ -34,6 +34,24 @@ protected:
 	[[nodiscard]] bool configureTopDragSlot(TNTIconWidget* slot, const SlotSetup& setup) noexcept;
 	[[nodiscard]] static IconProperties* cloneIconProperties(const IconProperties* source) noexcept;
 	[[nodiscard]] bool hasNativeClickReleaseCallback() const noexcept;
+	[[nodiscard]] bool beginRightClickPress(
+		bool& wasDownState,
+		uint32_t& lastHandledTick,
+		uint32_t debounceMs,
+		uint32_t* globalLastHandledTick = nullptr,
+		uint32_t globalDebounceMs = 0,
+		uint32_t* outNowMs = nullptr) const noexcept;
+	[[nodiscard]] bool tryGetSlotLocalCursorPos(
+		TLBSWidget* anchorWidget,
+		TLBSWidget* slotWidget,
+		int16_t& outLocalX,
+		int16_t& outLocalY) const noexcept;
+	[[nodiscard]] bool dispatchNativeDragSlotMouseEvent(
+		TNTDragIconWidget* slot,
+		uint8_t mouseFlags,
+		int16_t mouseX,
+		int16_t mouseY,
+		bool toggleD2Gate) const noexcept;
 	void tickTopDragSlotEqInfoRightClick() noexcept;
 	void setTopDragEqInfoSourceSlot(int16_t sourceSlot) noexcept;
 	[[nodiscard]] int16_t getTopDragEqInfoSourceSlot() const noexcept;
@@ -55,6 +73,9 @@ private:
 
 	static uintptr_t findNativeDragIconCtor() noexcept;
 	static uintptr_t resolveNativeDragIconVmt() noexcept;
+	static uintptr_t resolveExecutableEntry(uintptr_t fnAddr) noexcept;
+	static bool hasDragMouseRightClickSignature(uintptr_t fnAddr) noexcept;
+	static uintptr_t resolveDragIconMouseEventMethod() noexcept;
 	static void ensureCtorResolved() noexcept;
 	static TNTDragIconWidget* delphiCreateNativeDragIconWidget() noexcept;
 

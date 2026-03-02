@@ -82,6 +82,8 @@ private:
 	void clearMaterialSlotIcons();
 	void clearMaterialLabels();
 	bool applyMaterialIconAtIndex(int index, const char* phase, bool setOnSlot, bool verboseLog);
+	bool bootstrapMaterialSlotNativeInfoRouting() noexcept;
+	bool syncMaterialSlotRoutingFromInventoryMatch(TNTDragIconWidget* slot, IconProperties* icon) noexcept;
 	void tickMaterialSlotRightClick() noexcept;
 	const char* dragSlotLogTag() const noexcept override;
 	TNTDragIconWidget* getTopDragSlotWidget() const noexcept override;
@@ -136,4 +138,9 @@ private:
 	bool materialsApplied{ false };
 	bool slotVisualStyleCopied{ false };
 	bool materialRightClickWasDown{ false };
+	uint32_t materialRightClickLastHandledTick{ 0 };
+	bool materialNativeInfoRoutingBootstrapped{ false };
+	int16_t materialNativeInfoSlotType{ 0 };
+	int16_t materialNativeInfoSlotSubType{ 0 };
+	uint8_t materialNativeInfoGridBehavior{ 0 };
 };

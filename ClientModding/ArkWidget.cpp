@@ -10,8 +10,6 @@
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
 #include "Api/Properties/Logical/String.h"
 #include "Utils/GameModalOverlay.h"
-#include "Utils/Logger.h"
-#include "MemoryHelper/HwndGetter.h"
 #include <Windows.h>
 #include <string>
 #include <cstdint>
@@ -25,6 +23,7 @@
 namespace
 {
 	ArkWidget* gArkWidgetInstance = nullptr;
+	uint32_t gArkMaterialRightClickLastHandledTick = 0;
 	constexpr int kArkConfigResourceId = 101;
 	constexpr int kMaxConfiguredUpgrade = 15;
 
@@ -38,56 +37,23 @@ namespace
 		return value.substr(begin, end - begin + 1);
 	}
 
-	static uintptr_t resolveDragIconMouseEventMethod() noexcept
+	static bool isNativeItemInfoRejectedSlotType(int16_t slotType) noexcept
 	{
-		static uintptr_t cachedMethod = 0;
-		if (cachedMethod != 0)
-			return cachedMethod;
-
-		const uintptr_t dragVtable = static_cast<uintptr_t>(
-			ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
-		if (dragVtable == 0)
-			return 0;
-
-		// TNTDragIconWidget VMT[1] is the native mouse-event handler.
-		const uintptr_t methodSlot = dragVtable + sizeof(uintptr_t);
-		if (IsBadReadPtr(reinterpret_cast<void*>(methodSlot), sizeof(uintptr_t)))
-			return 0;
-
-		cachedMethod = *reinterpret_cast<const uintptr_t*>(methodSlot);
-		return cachedMethod;
+		// Reversed in FUN_00757214 (native item-info handler).
+		// Type 0 exits immediately, and 10/18/30 are filtered too.
+		return slotType == 0 || slotType == 10 || slotType == 18 || slotType == 30;
 	}
 
-	static __declspec(noinline) bool __cdecl callNativeDragIconMouseEvent(
-		TNTDragIconWidget* slot,
-		uint8_t mouseFlags,
-		int16_t mouseX,
-		int16_t mouseY) noexcept
+	static bool usesSubtypeDrivenMaterialInfoRoute(int16_t slotType) noexcept
 	{
-		if (slot == nullptr)
-			return false;
+		// In FUN_00757214 the route switch uses only the low byte (slot+0xB4),
+		// and 0x13 consumes slotSubType (slot+0xB6) as a 1-based selector.
+		return static_cast<uint8_t>(slotType & 0x00FF) == 0x13;
+	}
 
-		const uintptr_t fnAddr = resolveDragIconMouseEventMethod();
-		if (fnAddr == 0)
-			return false;
-
-		const int32_t mouseYArg = static_cast<int32_t>(mouseY);
-		__try
-		{
-			__asm
-			{
-				mov eax, slot
-				movzx edx, mouseFlags
-				movsx ecx, mouseX
-				push mouseYArg
-				call dword ptr [fnAddr]
-			}
-			return true;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			return false;
-		}
+	static int16_t getMaterialRouteSubTypeForSlot(int materialSlotIndexZeroBased) noexcept
+	{
+		return static_cast<int16_t>(materialSlotIndexZeroBased + 1);
 	}
 
 	void setDirectChildrenVisible(TLBSWidget* parent, bool visible) noexcept
@@ -580,6 +546,12 @@ void ArkWidget::Show(ArkWidgetType type)
 	// Open with an empty state.
 	clearMainSlotIcons();
 	clearMaterialLabels();
+	materialRightClickWasDown = false;
+	materialRightClickLastHandledTick = 0;
+	materialNativeInfoRoutingBootstrapped = false;
+	materialNativeInfoSlotType = 0;
+	materialNativeInfoSlotSubType = 0;
+	materialNativeInfoGridBehavior = 0;
 
 	showInventory();
 	applyNativeSlotVisualStyleFromInventory();
@@ -596,6 +568,12 @@ void ArkWidget::Hide()
 	hasObservedEquipmentSlotIcon = false;
 	materialsApplied = false;
 	draggedInventoryType = -1;
+	materialRightClickWasDown = false;
+	materialRightClickLastHandledTick = 0;
+	materialNativeInfoRoutingBootstrapped = false;
+	materialNativeInfoSlotType = 0;
+	materialNativeInfoSlotSubType = 0;
+	materialNativeInfoGridBehavior = 0;
 
 	if (modalInputBlocker != nullptr)
 		modalInputBlocker->setVisible(false);
@@ -696,7 +674,10 @@ bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setO
 	auto* icon = new IconProperties();
 	std::memset(icon, 0, sizeof(IconProperties));
 	icon->setImageId(displayId);
-	icon->setType(3); // Match native item icon type expected by item-info flow.
+	// Reversed in FUN_00757214:
+	// icon type 3 routes through eqinfo switch (FUN_007285E0), where slotType 0x13 is a no-op.
+	// Bottom material slots use slotType 0x13 route, so keep icon type non-3.
+	icon->setType(1);
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x0E) = -1;
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x20) = -1;
 
@@ -722,28 +703,232 @@ bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setO
 	return true;
 }
 
+bool ArkWidget::bootstrapMaterialSlotNativeInfoRouting() noexcept
+{
+	if (materialNativeInfoRoutingBootstrapped)
+		return !isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType);
+
+	materialNativeInfoRoutingBootstrapped = true;
+	materialNativeInfoSlotType = 0;
+	materialNativeInfoSlotSubType = 0;
+	materialNativeInfoGridBehavior = 0;
+
+	if (rootParent == nullptr)
+		return false;
+
+	static const uint32_t dragVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+	if (dragVtable == 0)
+		return false;
+
+	auto adoptFromDragSlots = [&](const std::vector<TLBSWidget*>& dragSlots, bool preferBottom) -> bool
+	{
+		TNTDragIconWidget* best = nullptr;
+		int bestY = preferBottom ? -0x7FFFFFFF : 0x7FFFFFFF;
+
+		for (TLBSWidget* w : dragSlots)
+		{
+			if (w == nullptr || w->getVTable() != dragVtable)
+				continue;
+
+			auto* slot = reinterpret_cast<TNTDragIconWidget*>(w);
+			const int16_t slotType = slot->getSlotType();
+			if (isNativeItemInfoRejectedSlotType(slotType))
+				continue;
+
+			const Border b = slot->getBorder();
+			const int y = b.topLeftY;
+			if (best == nullptr ||
+				(preferBottom ? (y > bestY) : (y < bestY)))
+			{
+				best = slot;
+				bestY = y;
+			}
+		}
+
+		if (best == nullptr)
+			return false;
+
+		materialNativeInfoSlotType = best->getSlotType();
+		materialNativeInfoSlotSubType = best->getSlotSubType();
+		materialNativeInfoGridBehavior = best->getGridBehavior();
+		return true;
+	};
+
+	// 1) Prefer copying from native TNTItemUpgradeWidget material slots (same UI flow).
+	auto nativeUpgradeWidgets = rootParent->findClasses(std::string("TNTItemUpgradeWidget"));
+	for (TLBSWidget* nativeUpgrade : nativeUpgradeWidgets)
+	{
+		if (nativeUpgrade == nullptr)
+			continue;
+
+		std::vector<TLBSWidget*> dragSlots;
+		collectWidgetsByVtableRecursive(nativeUpgrade, dragVtable, dragSlots);
+		if (adoptFromDragSlots(dragSlots, true))
+			break;
+	}
+
+	// 2) Fallback: inventory drag slots (still native-routed values, no hardcoded type).
+	if (isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType))
+	{
+		TLBSWidget* inventoryRoot = inventoryWidget;
+		if (inventoryRoot == nullptr)
+		{
+			auto invWidgets = rootParent->findClasses(std::string("TNTCharacterInventoryInfoWidget"));
+			if (!invWidgets.empty())
+				inventoryRoot = invWidgets.front();
+		}
+
+		if (inventoryRoot != nullptr)
+		{
+			std::vector<TLBSWidget*> dragSlots;
+			collectWidgetsByVtableRecursive(inventoryRoot, dragVtable, dragSlots);
+			(void)adoptFromDragSlots(dragSlots, false);
+		}
+	}
+
+	// 3) Last fallback: clone routing from our own top equipment drag slot.
+	// It is already configured to a native-accepted route in configureEquipmentDropSlot().
+	if (isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType))
+	{
+		if (cachedMainSlotCount > 0 && cachedMainSlots[0] != nullptr &&
+			cachedMainSlots[0]->getVTable() == dragVtable)
+		{
+			auto* topSlot = reinterpret_cast<TNTDragIconWidget*>(cachedMainSlots[0]);
+			const int16_t topType = topSlot->getSlotType();
+			if (!isNativeItemInfoRejectedSlotType(topType))
+			{
+				materialNativeInfoSlotType = topType;
+				materialNativeInfoSlotSubType = topSlot->getSlotSubType();
+				materialNativeInfoGridBehavior = topSlot->getGridBehavior();
+			}
+		}
+	}
+
+	if (isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType))
+		return false;
+
+	for (int i = 0; i < 3; ++i)
+	{
+		const int slotIdx = i + 1;
+		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
+			continue;
+		if (cachedMainSlots[slotIdx]->getVTable() != dragVtable)
+			continue;
+
+		auto* slot = reinterpret_cast<TNTDragIconWidget*>(cachedMainSlots[slotIdx]);
+		slot->setSlotType(materialNativeInfoSlotType);
+		int16_t slotSubType = materialNativeInfoSlotSubType;
+		if (usesSubtypeDrivenMaterialInfoRoute(materialNativeInfoSlotType) && slotSubType <= 0)
+			slotSubType = getMaterialRouteSubTypeForSlot(i);
+		slot->setSlotSubType(slotSubType);
+		slot->setGridBehavior(materialNativeInfoGridBehavior);
+		slot->setHandlingClick(true);
+		slot->setAcceptDrop(false);
+		slot->setDragEnabled(false);
+		// Keep D2 off by default to suppress autonomous native dispatch.
+		// We enable it only for the exact manual call in tickMaterialSlotRightClick().
+		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(slot) + 0xD2) = 0;
+		// Do NOT set byte 0xD3=1 here: that is the "native active flag" that makes the
+		// game's own event dispatcher call VMT[1] on right-click. The tick already calls
+		// VMT[1] manually through DraggableSlot::dispatchNativeDragSlotMouseEvent(), so
+		// setting 0xD3 would cause a second, duplicate tooltip display.
+		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(slot) + 0xD3) = 0;
+	}
+
+	return true;
+}
+
+bool ArkWidget::syncMaterialSlotRoutingFromInventoryMatch(TNTDragIconWidget* slot, IconProperties* icon) noexcept
+{
+	if (slot == nullptr || icon == nullptr || rootParent == nullptr)
+		return false;
+
+	const uintptr_t targetProto = *reinterpret_cast<const uintptr_t*>(
+		reinterpret_cast<const uint8_t*>(icon) + 0x08);
+	const int16_t targetImageId = *reinterpret_cast<const int16_t*>(
+		reinterpret_cast<const uint8_t*>(icon) + 0x0C);
+
+	TLBSWidget* inventoryRoot = inventoryWidget;
+	if (inventoryRoot == nullptr)
+	{
+		auto invWidgets = rootParent->findClasses(std::string("TNTCharacterInventoryInfoWidget"));
+		if (!invWidgets.empty())
+			inventoryRoot = invWidgets.front();
+	}
+	if (inventoryRoot == nullptr)
+		return false;
+
+	static const uint32_t dragVtable = static_cast<uint32_t>(
+		ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+	if (dragVtable == 0)
+		return false;
+
+	std::vector<TLBSWidget*> dragSlots;
+	collectWidgetsByVtableRecursive(inventoryRoot, dragVtable, dragSlots);
+
+	TNTDragIconWidget* protoMatch = nullptr;
+	TNTDragIconWidget* imageMatch = nullptr;
+
+	for (TLBSWidget* w : dragSlots)
+	{
+		if (w == nullptr || w->getVTable() != dragVtable)
+			continue;
+
+		auto* invSlot = reinterpret_cast<TNTDragIconWidget*>(w);
+		IconProperties* invIcon = invSlot->getIconProperties();
+		if (invIcon == nullptr)
+			continue;
+
+		const uintptr_t invProto = *reinterpret_cast<const uintptr_t*>(
+			reinterpret_cast<const uint8_t*>(invIcon) + 0x08);
+		if (targetProto != 0 && invProto == targetProto)
+		{
+			protoMatch = invSlot;
+			break;
+		}
+
+		const int16_t invImageId = *reinterpret_cast<const int16_t*>(
+			reinterpret_cast<const uint8_t*>(invIcon) + 0x0C);
+		if (imageMatch == nullptr && targetImageId != 0 && invImageId == targetImageId)
+			imageMatch = invSlot;
+	}
+
+	TNTDragIconWidget* src = (protoMatch != nullptr) ? protoMatch : imageMatch;
+	if (src == nullptr)
+		return false;
+
+	slot->setSlotType(src->getSlotType());
+	slot->setSlotSubType(src->getSlotSubType());
+	slot->setSlotIndex(src->getSlotIndex());
+	slot->setGridBehavior(src->getGridBehavior());
+	slot->setHandlingClick(true);
+	slot->setAcceptDrop(false);
+	slot->setDragEnabled(false);
+	*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(slot) + 0xD2) = 0;
+	// Do NOT set byte 0xD3=1: see bootstrapMaterialSlotNativeInfoRouting for reasoning.
+	*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(slot) + 0xD3) = 0;
+	return true;
+}
+
 void ArkWidget::tickMaterialSlotRightClick() noexcept
 {
-	const bool isRightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-	const bool wasDown = materialRightClickWasDown;
-	materialRightClickWasDown = isRightDown;
-
-	// Only act on the leading edge of a right-click press.
-	if (!isRightDown || wasDown)
+	uint32_t nowMs = 0;
+	if (!beginRightClickPress(
+		materialRightClickWasDown,
+		materialRightClickLastHandledTick,
+		180u,
+		&gArkMaterialRightClickLastHandledTick,
+		220u,
+		&nowMs))
+	{
 		return;
+	}
 
 	if (upgradeWidget == nullptr || !upgradeWidget->isVisible())
 		return;
 
-	POINT cursorPos;
-	if (!GetCursorPos(&cursorPos))
-		return;
-
-	HWND gameWnd = getHwnd();
-	if (gameWnd == nullptr || !ScreenToClient(gameWnd, &cursorPos))
-		return;
-
-	const Border widgetBorder = upgradeWidget->getBorder();
+	(void)bootstrapMaterialSlotNativeInfoRouting();
 
 	for (int i = 0; i < 3; ++i)
 	{
@@ -755,23 +940,58 @@ void ArkWidget::tickMaterialSlotRightClick() noexcept
 		if (slot->getIconProperties() == nullptr)
 			continue;
 
-		const Border slotBorder = slot->getBorder();
-		const int absLeft   = widgetBorder.topLeftX + slotBorder.topLeftX;
-		const int absTop    = widgetBorder.topLeftY + slotBorder.topLeftY;
-		const int absRight  = widgetBorder.topLeftX + slotBorder.botRightX;
-		const int absBottom = widgetBorder.topLeftY + slotBorder.botRightY;
-
-		if (cursorPos.x < absLeft || cursorPos.x > absRight ||
-			cursorPos.y < absTop  || cursorPos.y > absBottom)
+		if (slot->getVTable() != static_cast<uint32_t>(
+			ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable()))
 			continue;
 
-		const int16_t localX = static_cast<int16_t>(cursorPos.x - absLeft);
-		const int16_t localY = static_cast<int16_t>(cursorPos.y - absTop);
+		int16_t localX = 0;
+		int16_t localY = 0;
+		if (!tryGetSlotLocalCursorPos(upgradeWidget, slot, localX, localY))
+			continue;
 
 		// Route through the native drag-slot handler (VMT[1]) so item info
 		// is opened by the game exactly like TNTItemUpgradeWidget.
 		auto* dragSlot = reinterpret_cast<TNTDragIconWidget*>(slot);
-		(void)callNativeDragIconMouseEvent(dragSlot, 0x10, localX, localY);
+		IconProperties* icon = dragSlot->getIconProperties();
+		(void)syncMaterialSlotRoutingFromInventoryMatch(dragSlot, icon);
+
+		const int16_t beforeType = dragSlot->getSlotType();
+		if (isNativeItemInfoRejectedSlotType(beforeType) &&
+			!isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType))
+		{
+			dragSlot->setSlotType(materialNativeInfoSlotType);
+			dragSlot->setSlotSubType(materialNativeInfoSlotSubType);
+			dragSlot->setGridBehavior(materialNativeInfoGridBehavior);
+		}
+
+		if (usesSubtypeDrivenMaterialInfoRoute(dragSlot->getSlotType()))
+		{
+			const int16_t wantedSubType = getMaterialRouteSubTypeForSlot(i);
+			if (dragSlot->getSlotSubType() <= 0)
+				dragSlot->setSlotSubType(wantedSubType);
+			*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(dragSlot) + 0xD3) = 0;
+
+			// Reversed: icon type 3 enters eqinfo branch where slotType 0x13 does nothing.
+			// Keep material slot icons in the native non-3 path.
+			if (icon != nullptr)
+			{
+				auto* iconRaw = reinterpret_cast<uint8_t*>(icon);
+				if (iconRaw[0x10] == 3)
+					iconRaw[0x10] = 1;
+			}
+		}
+
+		const bool called = dispatchNativeDragSlotMouseEvent(
+			dragSlot,
+			0x10,
+			localX,
+			localY,
+			true);
+		if (called)
+		{
+			materialRightClickLastHandledTick = nowMs;
+			gArkMaterialRightClickLastHandledTick = nowMs;
+		}
 		break;
 	}
 }
@@ -1204,10 +1424,12 @@ bool ArkWidget::createUpgradeWidget()
 		matSlot->setAcceptDrop(false);
 		matSlot->setDragEnabled(false);
 		matSlot->setHandlingClick(true);
-		// Force the e_info enable flag (byte 0xD2) that the native ctor should set.
-		// With a null-parent native ctor call in v3248 this byte can stay 0,
-		// and VMT[1] (FUN_0073AEF8) will not show item info without it.
-		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(matSlot) + 0xD2) = 1;
+		// Keep D2 disabled by default. We toggle it on only for the explicit manual
+		// call to VMT[1] in tickMaterialSlotRightClick(), which avoids duplicate opens
+		// from autonomous native dispatch paths.
+		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(matSlot) + 0xD2) = 0;
+		// Keep D3 off for bottom material slots: we route right-click manually in Tick().
+		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(matSlot) + 0xD3) = 0;
 		cachedMainSlots[i + 1] = matSlot;
 	}
 	cachedMainSlotCount = 4;
@@ -1465,6 +1687,33 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 		copyIconVisualStyle(cachedMainSlots[i], dragTemplate);
 	}
 
+	// Also mirror native routing fields used by the item-info handler.
+	if (dragTemplateWidget->getVTable() == dragVtable)
+	{
+		auto* dragTemplateSlot = reinterpret_cast<TNTDragIconWidget*>(dragTemplateWidget);
+		const int16_t slotType = dragTemplateSlot->getSlotType();
+		if (!isNativeItemInfoRejectedSlotType(slotType))
+		{
+			materialNativeInfoSlotType = slotType;
+			materialNativeInfoSlotSubType = dragTemplateSlot->getSlotSubType();
+			materialNativeInfoGridBehavior = dragTemplateSlot->getGridBehavior();
+			materialNativeInfoRoutingBootstrapped = true;
+
+			for (int i = 1; i <= 3; ++i)
+			{
+				if (cachedMainSlots[i] == nullptr || cachedMainSlots[i]->getVTable() != dragVtable)
+					continue;
+				auto* slot = reinterpret_cast<TNTDragIconWidget*>(cachedMainSlots[i]);
+				slot->setSlotType(materialNativeInfoSlotType);
+				int16_t slotSubType = materialNativeInfoSlotSubType;
+				if (usesSubtypeDrivenMaterialInfoRoute(materialNativeInfoSlotType) && slotSubType <= 0)
+					slotSubType = getMaterialRouteSubTypeForSlot(i - 1);
+				slot->setSlotSubType(slotSubType);
+				slot->setGridBehavior(materialNativeInfoGridBehavior);
+			}
+		}
+	}
+
 	slotVisualStyleCopied = true;
 }
 
@@ -1632,4 +1881,3 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* /*reason*/)
 		invalidateMaterialIconCache();
 	}
 }
-

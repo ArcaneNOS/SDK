@@ -27,6 +27,7 @@ namespace
 	// Populated by findNativeDragIconCtor(). Non-const so it has an address
 	// for indirect CALL in the naked asm thunk.
 	uintptr_t sFnTNTDragIconWidgetCtor = 0;
+	uintptr_t sFnTNTDragIconMouseEvent = 0;
 
 	__declspec(naked) void onDropThunk() noexcept
 	{
@@ -112,6 +113,120 @@ bool DraggableSlot::hasNativeClickReleaseCallback() const noexcept
 	return nativeClickReleaseFunc_ != 0;
 }
 
+bool DraggableSlot::beginRightClickPress(
+	bool& wasDownState,
+	uint32_t& lastHandledTick,
+	uint32_t debounceMs,
+	uint32_t* globalLastHandledTick,
+	uint32_t globalDebounceMs,
+	uint32_t* outNowMs) const noexcept
+{
+	const bool isRightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+	const bool wasDown = wasDownState;
+	wasDownState = isRightDown;
+
+	if (!isRightDown || wasDown)
+		return false;
+
+	const uint32_t nowMs = GetTickCount();
+	if (outNowMs != nullptr)
+		*outNowMs = nowMs;
+
+	if (lastHandledTick != 0 && (nowMs - lastHandledTick) < debounceMs)
+		return false;
+
+	if (globalLastHandledTick != nullptr &&
+		*globalLastHandledTick != 0 &&
+		(nowMs - *globalLastHandledTick) < globalDebounceMs)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+bool DraggableSlot::tryGetSlotLocalCursorPos(
+	TLBSWidget* anchorWidget,
+	TLBSWidget* slotWidget,
+	int16_t& outLocalX,
+	int16_t& outLocalY) const noexcept
+{
+	if (anchorWidget == nullptr || slotWidget == nullptr)
+		return false;
+
+	POINT cursorPos{};
+	if (!GetCursorPos(&cursorPos))
+		return false;
+
+	HWND gameWnd = getHwnd();
+	if (gameWnd == nullptr || !ScreenToClient(gameWnd, &cursorPos))
+		return false;
+
+	const Border anchorBorder = anchorWidget->getBorder();
+	const Border slotBorder = slotWidget->getBorder();
+	const int absLeft = anchorBorder.topLeftX + slotBorder.topLeftX;
+	const int absTop = anchorBorder.topLeftY + slotBorder.topLeftY;
+	const int absRight = anchorBorder.topLeftX + slotBorder.botRightX;
+	const int absBottom = anchorBorder.topLeftY + slotBorder.botRightY;
+
+	if (cursorPos.x < absLeft || cursorPos.x > absRight ||
+		cursorPos.y < absTop || cursorPos.y > absBottom)
+	{
+		return false;
+	}
+
+	outLocalX = static_cast<int16_t>(cursorPos.x - absLeft);
+	outLocalY = static_cast<int16_t>(cursorPos.y - absTop);
+	return true;
+}
+
+bool DraggableSlot::dispatchNativeDragSlotMouseEvent(
+	TNTDragIconWidget* slot,
+	uint8_t mouseFlags,
+	int16_t mouseX,
+	int16_t mouseY,
+	bool toggleD2Gate) const noexcept
+{
+	if (slot == nullptr)
+		return false;
+
+	const uintptr_t fnAddr = resolveDragIconMouseEventMethod();
+	if (fnAddr == 0)
+		return false;
+
+	uint8_t prevD2 = 0;
+	auto* slotRaw = reinterpret_cast<uint8_t*>(slot);
+	if (toggleD2Gate)
+	{
+		prevD2 = slotRaw[0xD2];
+		slotRaw[0xD2] = 1;
+	}
+
+	const int32_t mouseYArg = static_cast<int32_t>(mouseY);
+	bool called = false;
+	__try
+	{
+		__asm
+		{
+			mov eax, slot
+			movzx edx, mouseFlags
+			movsx ecx, mouseX
+			push mouseYArg
+			call dword ptr [fnAddr]
+		}
+		called = true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		called = false;
+	}
+
+	if (toggleD2Gate)
+		slotRaw[0xD2] = prevD2;
+
+	return called;
+}
+
 void DraggableSlot::tickTopDragSlotEqInfoRightClick() noexcept
 {
 	if (!eqInfoEnabled_)
@@ -123,38 +238,23 @@ void DraggableSlot::tickTopDragSlotEqInfoRightClick() noexcept
 		auto* slot = getTopDragSlotWidget();
 		if (slot != nullptr && eqInfoSourceSlot_ >= 0 && slot->getIconProperties() != nullptr)
 		{
-			POINT cursorPos;
-			if (GetCursorPos(&cursorPos))
+			TLBSWidget* anchor = eqInfoAnchorWidget_;
+			if (anchor == nullptr)
+				anchor = slot->getParent();
+
+			int16_t localX = 0;
+			int16_t localY = 0;
+			if (anchor != nullptr && tryGetSlotLocalCursorPos(anchor, slot, localX, localY))
 			{
-				HWND gameWnd = getHwnd();
-				if (gameWnd != nullptr && ScreenToClient(gameWnd, &cursorPos))
+				(void)localX;
+				(void)localY;
+				if (eqInfoPacketManager_ != nullptr)
 				{
-					TLBSWidget* anchor = eqInfoAnchorWidget_;
-					if (anchor == nullptr)
-						anchor = slot->getParent();
-
-					if (anchor != nullptr)
-					{
-						const Border anchorBorder = anchor->getBorder();
-						const Border slotBorder = slot->getBorder();
-						const int absLeft = anchorBorder.topLeftX + slotBorder.topLeftX;
-						const int absTop = anchorBorder.topLeftY + slotBorder.topLeftY;
-						const int absRight = anchorBorder.topLeftX + slotBorder.botRightX;
-						const int absBottom = anchorBorder.topLeftY + slotBorder.botRightY;
-
-						if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
-							cursorPos.y >= absTop && cursorPos.y <= absBottom)
-						{
-							if (eqInfoPacketManager_ != nullptr)
-						{
-							std::string packet = "eqinfo ";
-							packet += std::to_string(static_cast<int>(eqInfoType_));
-							packet += " ";
-							packet += std::to_string(static_cast<int>(eqInfoSourceSlot_));
-							eqInfoPacketManager_->Send(packet);
-						}
-						}
-					}
+					std::string packet = "eqinfo ";
+					packet += std::to_string(static_cast<int>(eqInfoType_));
+					packet += " ";
+					packet += std::to_string(static_cast<int>(eqInfoSourceSlot_));
+					eqInfoPacketManager_->Send(packet);
 				}
 			}
 		}
@@ -397,6 +497,101 @@ uintptr_t DraggableSlot::resolveNativeDragIconVmt() noexcept
 {
 	const auto& ci = ClassSearcher::GetClassInfoFromName("TNTDragIconWidget");
 	return ci.GetVTable();
+}
+
+uintptr_t DraggableSlot::resolveExecutableEntry(uintptr_t fnAddr) noexcept
+{
+	// VMT methods can be tiny jump thunks depending on client build.
+	uintptr_t current = fnAddr;
+	for (int hop = 0; hop < 4; ++hop)
+	{
+		if (current == 0 || IsBadReadPtr(reinterpret_cast<void*>(current), 6))
+			return current;
+
+		const auto* c = reinterpret_cast<const uint8_t*>(current);
+		// JMP rel32
+		if (c[0] == 0xE9)
+		{
+			const int32_t rel = *reinterpret_cast<const int32_t*>(c + 1);
+			current = current + 5 + static_cast<intptr_t>(rel);
+			continue;
+		}
+		// JMP dword ptr [imm32]
+		if (c[0] == 0xFF && c[1] == 0x25)
+		{
+			const uintptr_t ptrAddr = static_cast<uintptr_t>(*reinterpret_cast<const uint32_t*>(c + 2));
+			if (ptrAddr == 0 || IsBadReadPtr(reinterpret_cast<void*>(ptrAddr), sizeof(uintptr_t)))
+				return current;
+			const uintptr_t target = *reinterpret_cast<const uintptr_t*>(ptrAddr);
+			if (target == 0)
+				return current;
+			current = target;
+			continue;
+		}
+		break;
+	}
+	return current;
+}
+
+bool DraggableSlot::hasDragMouseRightClickSignature(uintptr_t fnAddr) noexcept
+{
+	const uintptr_t body = resolveExecutableEntry(fnAddr);
+	static constexpr size_t kScanLen = 0x240;
+	if (body == 0 || IsBadReadPtr(reinterpret_cast<void*>(body), 0x40))
+		return false;
+
+	__try
+	{
+		const auto* code = reinterpret_cast<const uint8_t*>(body);
+		for (size_t i = 0; i + 4 <= kScanLen; ++i)
+		{
+			// push 0; mov cl,1 (native right-click route in drag mouse handler)
+			if (code[i] == 0x6A && code[i + 1] == 0x00 &&
+				code[i + 2] == 0xB1 && code[i + 3] == 0x01)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		return false;
+	}
+}
+
+uintptr_t DraggableSlot::resolveDragIconMouseEventMethod() noexcept
+{
+	if (sFnTNTDragIconMouseEvent != 0)
+		return sFnTNTDragIconMouseEvent;
+
+	const uintptr_t dragVtable = static_cast<uintptr_t>(
+		ClassSearcher::GetClassInfoFromName("TNTDragIconWidget").GetVTable());
+	if (dragVtable == 0)
+		return 0;
+
+	// Auto-detect instead of assuming a fixed VMT slot.
+	static constexpr size_t kMaxSlots = 32;
+	for (size_t slotIndex = 0; slotIndex < kMaxSlots; ++slotIndex)
+	{
+		const uintptr_t methodSlot = dragVtable + slotIndex * sizeof(uintptr_t);
+		if (IsBadReadPtr(reinterpret_cast<void*>(methodSlot), sizeof(uintptr_t)))
+			break;
+
+		const uintptr_t candidate = *reinterpret_cast<const uintptr_t*>(methodSlot);
+		if (candidate == 0 || !hasDragMouseRightClickSignature(candidate))
+			continue;
+
+		sFnTNTDragIconMouseEvent = candidate;
+		return sFnTNTDragIconMouseEvent;
+	}
+
+	// Fallback: old assumption.
+	const uintptr_t methodSlot = dragVtable + sizeof(uintptr_t);
+	if (IsBadReadPtr(reinterpret_cast<void*>(methodSlot), sizeof(uintptr_t)))
+		return 0;
+	sFnTNTDragIconMouseEvent = *reinterpret_cast<const uintptr_t*>(methodSlot);
+	return sFnTNTDragIconMouseEvent;
 }
 
 void DraggableSlot::ensureCtorResolved() noexcept
