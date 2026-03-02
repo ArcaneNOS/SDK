@@ -6,10 +6,12 @@
 #include "ItemImageIds.h"
 
 #include "Api/DelphiClasses/ClassSearcher.h"
+#include "Api/DelphiClasses/TNTCItemDataList.h"
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
 #include "Api/Properties/Logical/String.h"
 #include "Utils/GameModalOverlay.h"
 #include "Utils/Logger.h"
+#include "MemoryHelper/HwndGetter.h"
 #include <Windows.h>
 #include <string>
 #include <cstdint>
@@ -34,6 +36,127 @@ namespace
 			return "";
 		const size_t end = value.find_last_not_of(ws);
 		return value.substr(begin, end - begin + 1);
+	}
+
+	std::wstring ansiToWide(const char* text) noexcept
+	{
+		if (text == nullptr || *text == '\0')
+			return L"";
+		const int len = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
+		if (len <= 1)
+			return L"";
+		std::wstring out;
+		out.resize(static_cast<size_t>(len - 1));
+		MultiByteToWideChar(CP_ACP, 0, text, -1, &out[0], len);
+		return out;
+	}
+
+	std::string wideToAnsi(const std::wstring& text) noexcept
+	{
+		if (text.empty())
+			return "";
+		const int len = WideCharToMultiByte(CP_ACP, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+		if (len <= 1)
+			return "";
+		std::string out;
+		out.resize(static_cast<size_t>(len - 1));
+		WideCharToMultiByte(CP_ACP, 0, text.c_str(), -1, &out[0], len, nullptr, nullptr);
+		return out;
+	}
+
+	std::wstring readItemNameFromIcon(const IconProperties* icon) noexcept
+	{
+		if (icon == nullptr)
+			return L"";
+		const auto* iconRaw = reinterpret_cast<const uint8_t*>(icon);
+		const uintptr_t itemProp = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
+		if (itemProp == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemProp), 0x3C))
+			return L"";
+		const char* name = *reinterpret_cast<const char* const*>(itemProp + 0x38);
+		if (name == nullptr || IsBadStringPtrA(name, 256))
+			return L"";
+		return ansiToWide(name);
+	}
+
+	static constexpr uintptr_t kFnBuildItemSourceLineFromMask = 0x00738568;
+	static constexpr uintptr_t kFnDelphiLStrClr = 0x00405218;
+
+	static __declspec(noinline) bool __cdecl callBuildItemSourceLineFromMask(int16_t sourceMask, int* outAnsiString) noexcept
+	{
+		if (outAnsiString == nullptr)
+			return false;
+		void* fnAddr = reinterpret_cast<void*>(kFnBuildItemSourceLineFromMask);
+		if (fnAddr == nullptr)
+			return false;
+		__try
+		{
+			__asm
+			{
+				mov ecx, fnAddr
+				movsx eax, sourceMask
+				mov edx, outAnsiString
+				call ecx
+			}
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
+	static __declspec(noinline) void __cdecl callDelphiLStrClr(int* ansiStringVar) noexcept
+	{
+		if (ansiStringVar == nullptr)
+			return;
+		void* fnAddr = reinterpret_cast<void*>(kFnDelphiLStrClr);
+		if (fnAddr == nullptr)
+			return;
+		__try
+		{
+			__asm
+			{
+				mov ecx, fnAddr
+				mov eax, ansiStringVar
+				call ecx
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	std::wstring readItemSubtitleFromIcon(const IconProperties* icon, int* outSource = nullptr) noexcept
+	{
+		if (outSource != nullptr)
+			*outSource = 0;
+		if (icon == nullptr)
+			return L"";
+
+		const auto* iconRaw = reinterpret_cast<const uint8_t*>(icon);
+		const uintptr_t itemProp = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
+		if (itemProp == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemProp), 0x68))
+			return L"";
+
+		const char* name = *reinterpret_cast<const char* const*>(itemProp + 0x38);
+		// Native item-info "line under name" is built from proto+0x66 via FUN_00738568.
+		// The function writes a Delphi AnsiString to an out var (EDX), so we must clear it.
+		const int16_t sourceMask = *reinterpret_cast<const int16_t*>(itemProp + 0x66);
+		char* subtitleAnsiPtr = nullptr;
+		const bool built = callBuildItemSourceLineFromMask(sourceMask, reinterpret_cast<int*>(&subtitleAnsiPtr));
+
+		std::string subtitleAnsi;
+		if (built && subtitleAnsiPtr != nullptr && !IsBadStringPtrA(subtitleAnsiPtr, 256))
+			subtitleAnsi = subtitleAnsiPtr;
+		callDelphiLStrClr(reinterpret_cast<int*>(&subtitleAnsiPtr));
+
+		if (!subtitleAnsi.empty() && !(name != nullptr && lstrcmpiA(subtitleAnsi.c_str(), name) == 0))
+		{
+			if (outSource != nullptr)
+				*outSource = 0x66;
+			return ansiToWide(subtitleAnsi.c_str());
+		}
+		return L"";
 	}
 
 	void setDirectChildrenVisible(TLBSWidget* parent, bool visible) noexcept
@@ -279,6 +402,186 @@ namespace
 		return std::wstring(buffer);
 	}
 
+	// --- Item data lookup used by material icon hover/right-click ---
+	// Reversed paths (v3248):
+	// 1) Primary in-game lookup used by UI item widgets:
+	//    global 0x00788A34 -> [global] as list object, call 0x004D2714(vnum)
+	// 2) e_info parser path:
+	//    global 0x00787A34 -> [global] as list object, call 0x004D26E8(vnum)
+	// Both return ItemDataProperties* (or 0x00782890 sentinel when missing).
+	static constexpr uintptr_t kFnLookupItemDataByVnumPrimary = 0x004D2714;
+	static constexpr uintptr_t kItemDBGlobalAddrPrimary = 0x00788A34;
+	static constexpr uintptr_t kFnLookupItemDataByVnumEInfo = 0x004D26E8;
+	static constexpr uintptr_t kItemDBGlobalAddrEInfo = 0x00787A34;
+	static constexpr uintptr_t kProtoNotFoundSentinel = 0x00782890;
+
+	struct ProtoMetadataScore
+	{
+		int score{ 0 };
+		uint8_t flag3c{ 0 };
+		uint8_t flag50{ 0 };
+		uint8_t flag51{ 0 };
+		uint8_t flag54{ 0 };
+		uint8_t flag55{ 0 };
+		int16_t type5e{ 0 };
+		int16_t type60{ 0 };
+		int16_t type66{ 0 };
+		bool hasName{ false };
+	};
+
+	static ProtoMetadataScore readProtoMetadataScore(void* proto) noexcept
+	{
+		ProtoMetadataScore out{};
+		if (proto == nullptr || IsBadReadPtr(proto, 0x68))
+			return out;
+
+		const auto* p = reinterpret_cast<const uint8_t*>(proto);
+		const char* name = *reinterpret_cast<const char* const*>(p + 0x38);
+		if (name != nullptr && !IsBadStringPtrA(name, 256))
+		{
+			out.hasName = true;
+			out.score += 1;
+		}
+
+		out.flag3c = p[0x3C];
+		out.flag50 = p[0x50];
+		out.flag51 = p[0x51];
+		out.flag54 = p[0x54];
+		out.flag55 = p[0x55];
+		out.type5e = *reinterpret_cast<const int16_t*>(p + 0x5E);
+		out.type60 = *reinterpret_cast<const int16_t*>(p + 0x60);
+		out.type66 = *reinterpret_cast<const int16_t*>(p + 0x66);
+
+		if (out.flag3c != 0) out.score += 2;
+		if (out.flag50 != 0) out.score += 2;
+		if (out.flag51 != 0) out.score += 2;
+		if (out.flag54 != 0) out.score += 1;
+		if (out.flag55 != 0) out.score += 1;
+		if (out.type5e != 0) out.score += 1;
+		if (out.type60 != 0) out.score += 1;
+		if (out.type66 != 0) out.score += 1;
+		return out;
+	}
+
+	static __declspec(noinline) void* __cdecl callLookupItemDataByVnumRaw(uintptr_t fn, uintptr_t listObj, int32_t vnum) noexcept
+	{
+		void* fnAddr = reinterpret_cast<void*>(fn);
+		void* result = nullptr;
+		__asm
+		{
+			mov ecx, fnAddr
+			mov eax, listObj
+			mov edx, vnum
+			call ecx
+			mov result, eax
+		}
+		return result;
+	}
+
+	static void* tryLookupItemProtoFromGlobal(uintptr_t globalAddr, uintptr_t fn, int32_t vnum, uintptr_t* outGlobalP1, uintptr_t* outListObj) noexcept
+	{
+		if (outGlobalP1 != nullptr)
+			*outGlobalP1 = 0;
+		if (outListObj != nullptr)
+			*outListObj = 0;
+
+		const uintptr_t p1 = *reinterpret_cast<const uintptr_t*>(globalAddr);
+		if (outGlobalP1 != nullptr)
+			*outGlobalP1 = p1;
+		if (p1 == 0)
+			return nullptr;
+
+		const uintptr_t listObj = *reinterpret_cast<const uintptr_t*>(p1);
+		if (outListObj != nullptr)
+			*outListObj = listObj;
+		if (listObj == 0)
+			return nullptr;
+
+		void* proto = callLookupItemDataByVnumRaw(fn, listObj, vnum);
+		if (proto == reinterpret_cast<void*>(kProtoNotFoundSentinel))
+			proto = nullptr;
+		return proto;
+	}
+
+	static void* lookupItemProto(int16_t vnum, int* outSource = nullptr, uintptr_t* outGlobalP1 = nullptr, uintptr_t* outListObj = nullptr) noexcept
+	{
+		if (outGlobalP1 != nullptr)
+			*outGlobalP1 = 0;
+		if (outListObj != nullptr)
+			*outListObj = 0;
+		if (outSource != nullptr)
+			*outSource = 0;
+		__try
+		{
+			// Source 1: resolved singleton list object (no hardcoded global deref).
+			TNTCItemDataList* singletonList = TNTCItemDataList::getNtInstance();
+			if (singletonList != nullptr && !IsBadReadPtr(singletonList, sizeof(TNTCItemDataList)))
+			{
+				void* proto = callLookupItemDataByVnumRaw(
+					kFnLookupItemDataByVnumPrimary,
+					reinterpret_cast<uintptr_t>(singletonList),
+					static_cast<int32_t>(vnum));
+				if (proto == reinterpret_cast<void*>(kProtoNotFoundSentinel))
+					proto = nullptr;
+				if (proto != nullptr)
+				{
+					if (outSource != nullptr)
+						*outSource = 1;
+					if (outListObj != nullptr)
+						*outListObj = reinterpret_cast<uintptr_t>(singletonList);
+					return proto;
+				}
+			}
+
+			// Source 2: primary native lookup used by widget flows.
+			uintptr_t p1 = 0;
+			uintptr_t listObj = 0;
+			void* proto = tryLookupItemProtoFromGlobal(
+				kItemDBGlobalAddrPrimary,
+				kFnLookupItemDataByVnumPrimary,
+				static_cast<int32_t>(vnum),
+				&p1,
+				&listObj);
+			if (proto != nullptr)
+			{
+				if (outGlobalP1 != nullptr)
+					*outGlobalP1 = p1;
+				if (outListObj != nullptr)
+					*outListObj = listObj;
+				if (outSource != nullptr)
+					*outSource = 2;
+				return proto;
+			}
+
+			// Source 3: e_info parser lookup path.
+			p1 = 0;
+			listObj = 0;
+			proto = tryLookupItemProtoFromGlobal(
+				kItemDBGlobalAddrEInfo,
+				kFnLookupItemDataByVnumEInfo,
+				static_cast<int32_t>(vnum),
+				&p1,
+				&listObj);
+			if (proto != nullptr)
+			{
+				if (outGlobalP1 != nullptr)
+					*outGlobalP1 = p1;
+				if (outListObj != nullptr)
+					*outListObj = listObj;
+				if (outSource != nullptr)
+					*outSource = 3;
+				return proto;
+			}
+			return nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			if (outSource != nullptr)
+				*outSource = 0;
+			return nullptr;
+		}
+	}
+
 	void __fastcall onArkWidgetCloseClicked()
 	{
 		if (gArkWidgetInstance != nullptr)
@@ -362,6 +665,9 @@ void ArkWidget::Hide()
 	hasObservedEquipmentSlotIcon = false;
 	materialsApplied = false;
 	draggedInventoryType = -1;
+	materialHoveredSlotIndex = -1;
+	if (materialHoverPanel != nullptr)
+		materialHoverPanel->setVisible(false);
 
 	if (modalInputBlocker != nullptr)
 		modalInputBlocker->setVisible(false);
@@ -465,18 +771,195 @@ bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setO
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x0E) = -1;
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x20) = -1;
 
+	// Populate proto pointer (icon+0x08) so VMT[1] right-click e_info works.
+	int protoSource = 0;
+	uintptr_t lookupGlobalP1 = 0;
+	uintptr_t lookupListObj = 0;
+	void* proto = lookupItemProto(vnum, &protoSource, &lookupGlobalP1, &lookupListObj);
+	if (proto != nullptr)
+		*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(icon) + 0x08) = proto;
+	(void)verboseLog;
+	(void)protoSource;
+	(void)lookupGlobalP1;
+	(void)lookupListObj;
+
 	cachedMaterialIcons[index] = icon;
 
 	if (setOnSlot)
 	{
 		cachedMainSlots[slotIdx]->setIconProperties(cachedMaterialIcons[index]);
-		auto* coverIcon = reinterpret_cast<TNTCoverIcon*>(cachedMainSlots[slotIdx]);
-		coverIcon->setUseFilter(false);
 		cachedMainSlots[slotIdx]->setHandlingClick(true);
 	}
 	return true;
 }
 
+void ArkWidget::tickMaterialSlotRightClick() noexcept
+{
+	const bool isRightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+	const bool wasDown = materialRightClickWasDown;
+	materialRightClickWasDown = isRightDown;
+
+	// Only act on the leading edge of a right-click press.
+	if (!isRightDown || wasDown)
+		return;
+
+	if (upgradeWidget == nullptr || !upgradeWidget->isVisible())
+		return;
+
+	POINT cursorPos;
+	if (!GetCursorPos(&cursorPos))
+		return;
+
+	HWND gameWnd = getHwnd();
+	if (gameWnd == nullptr || !ScreenToClient(gameWnd, &cursorPos))
+		return;
+
+	const Border widgetBorder = upgradeWidget->getBorder();
+
+	for (int i = 0; i < 3; ++i)
+	{
+		const int slotIdx = i + 1;
+		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
+			continue;
+
+		auto* slot = cachedMainSlots[slotIdx];
+		if (slot->getIconProperties() == nullptr)
+			continue;
+
+		const Border slotBorder = slot->getBorder();
+		const int absLeft   = widgetBorder.topLeftX + slotBorder.topLeftX;
+		const int absTop    = widgetBorder.topLeftY + slotBorder.topLeftY;
+		const int absRight  = widgetBorder.topLeftX + slotBorder.botRightX;
+		const int absBottom = widgetBorder.topLeftY + slotBorder.botRightY;
+
+		if (cursorPos.x < absLeft || cursorPos.x > absRight ||
+			cursorPos.y < absTop  || cursorPos.y > absBottom)
+			continue;
+
+		// Trigger the game's local e_info tooltip: "e_info 1 <vnum>" routes through
+		// FUN_0071346c -> FUN_0074a008 which looks up the item in the local DB and
+		// shows the floating item-info panel — no server round-trip needed.
+		if (packetMng == nullptr)
+			break;
+		const int16_t vnum = materialData[i].vnum;
+		if (vnum <= 0)
+			break;
+		std::string einfo = "e_info 1 ";
+		einfo += std::to_string(static_cast<int>(vnum));
+		packetMng->Receive(einfo);
+		break;
+	}
+}
+
+void ArkWidget::tickMaterialSlotHover() noexcept
+{
+	if (upgradeWidget == nullptr || !upgradeWidget->isVisible())
+	{
+		materialHoveredSlotIndex = -1;
+		if (materialHoverPanel != nullptr)
+			materialHoverPanel->setVisible(false);
+		return;
+	}
+	if (materialHoverPanel == nullptr || materialHoverLabel == nullptr || materialHoverSubLabel == nullptr)
+		return;
+
+	POINT cursorPos;
+	if (!GetCursorPos(&cursorPos))
+		return;
+	HWND gameWnd = getHwnd();
+	if (gameWnd == nullptr || !ScreenToClient(gameWnd, &cursorPos))
+		return;
+
+	const Border widgetBorder = upgradeWidget->getBorder();
+
+	int hoveredNow = -1;
+	for (int i = 0; i < 3; ++i)
+	{
+		const int slotIdx = i + 1;
+		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
+			continue;
+		auto* slot = cachedMainSlots[slotIdx];
+		if (slot->getIconProperties() == nullptr)
+			continue;
+
+		const Border slotBorder = slot->getBorder();
+		const int absLeft = widgetBorder.topLeftX + slotBorder.topLeftX;
+		const int absTop = widgetBorder.topLeftY + slotBorder.topLeftY;
+		const int absRight = widgetBorder.topLeftX + slotBorder.botRightX;
+		const int absBottom = widgetBorder.topLeftY + slotBorder.botRightY;
+
+		if (cursorPos.x >= absLeft && cursorPos.x <= absRight &&
+			cursorPos.y >= absTop && cursorPos.y <= absBottom)
+		{
+			hoveredNow = i;
+			break;
+		}
+	}
+
+	if (hoveredNow < 0)
+	{
+		materialHoveredSlotIndex = -1;
+		if (materialHoverPanel->isVisible())
+			materialHoverPanel->setVisible(false);
+		return;
+	}
+
+	const int previousHovered = materialHoveredSlotIndex;
+	const bool hoverChanged = (hoveredNow != previousHovered);
+	if (hoverChanged)
+		materialHoveredSlotIndex = hoveredNow;
+
+	auto* slot = cachedMainSlots[hoveredNow + 1];
+	if (slot == nullptr)
+	{
+		if (materialHoverPanel->isVisible())
+			materialHoverPanel->setVisible(false);
+		return;
+	}
+
+	IconProperties* icon = slot->getIconProperties();
+	if (icon == nullptr)
+	{
+		if (materialHoverPanel->isVisible())
+			materialHoverPanel->setVisible(false);
+		return;
+	}
+	std::wstring itemName = readItemNameFromIcon(icon);
+	if (itemName.empty())
+	{
+		if (materialHoverPanel->isVisible())
+			materialHoverPanel->setVisible(false);
+		return;
+	}
+	const Border slotBorder = slot->getBorder();
+	const int slotWidth = slotBorder.botRightX - slotBorder.topLeftX;
+	const int panelWidth = clampInt(16 + (static_cast<int>(itemName.size()) * 6), 72, 180);
+	const int panelHeight = 20;
+	int panelX = slotBorder.topLeftX + ((slotWidth - panelWidth) / 2);
+	int panelY = slotBorder.topLeftY - panelHeight - 6;
+	int maxPanelX = upgradeWidget->getWidth() - panelWidth;
+	int maxPanelY = upgradeWidget->getHeight() - panelHeight;
+	if (maxPanelX < 0)
+		maxPanelX = 0;
+	if (maxPanelY < 0)
+		maxPanelY = 0;
+	panelX = clampInt(panelX, 0, maxPanelX);
+	panelY = clampInt(panelY, 0, maxPanelY);
+
+	materialHoverPanel->setWidgetPosition(static_cast<int16_t>(panelX), static_cast<int16_t>(panelY));
+	materialHoverPanel->setWidgetSize(static_cast<int16_t>(panelWidth), static_cast<int16_t>(panelHeight));
+	materialHoverLabel->setWidgetPosition(3, 2);
+	materialHoverLabel->setWidgetSize(static_cast<int16_t>(panelWidth - 6), 14);
+	materialHoverLabel->setPxPerLine(static_cast<int16_t>(panelWidth - 6));
+	const bool shouldRefreshText = hoverChanged || !materialHoverPanel->isVisible();
+	if (shouldRefreshText)
+	{
+		materialHoverLabel->setText((new WString(itemName.c_str()))->get());
+	}
+	materialHoverLabel->setVisible(true);
+	materialHoverSubLabel->setVisible(false);
+	materialHoverPanel->setVisible(true);
+}
 void ArkWidget::Tick()
 {
 	if (!initialized || upgradeWidget == nullptr || !upgradeWidget->isVisible())
@@ -484,6 +967,8 @@ void ArkWidget::Tick()
 
 	observeEquipmentSlotIconChange("tick");
 	tickTopDragSlotEqInfoRightClick();
+	tickMaterialSlotRightClick();
+	tickMaterialSlotHover();
 }
 
 void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int8_t rarity)
@@ -896,17 +1381,19 @@ bool ArkWidget::createUpgradeWidget()
 	constexpr int16_t kMatY = 181;
 	for (int i = 0; i < 3; ++i)
 	{
-		auto* cover = new TNTCoverIcon(
-			upgradeWidget,
-			Border(kMatX[i], kMatY, 42, 42),
-			Bgra(0xFF, 0xFF, 0xFF, 0x8F)
-		);
-		cover->setUseFilter(false);
-		cover->setHandlingClick(true);
-		cover->setIconProperties(nullptr); // clear garbage image from C++ ctor
-		upgradeWidget->addWidget(cover);
-		cover->setVisible(true);
-		cachedMainSlots[i + 1] = cover;
+		// Native-ctored TNTDragIconWidget: byte 0xD2=1 (set by native ctor) enables
+		// VMT[1] right-click e_info handler automatically when icon+0x08 (proto ptr) is set.
+		auto* matSlot = createTopDragSlot(upgradeWidget, Border(kMatX[i], kMatY, 42, 42));
+		if (matSlot == nullptr)
+			return false;
+		matSlot->setAcceptDrop(false);
+		matSlot->setDragEnabled(false);
+		matSlot->setHandlingClick(true);
+		// Force the e_info enable flag (byte 0xD2) that the native ctor should set.
+		// With a null-parent native ctor call in v3248 this byte can stay 0,
+		// and VMT[1] (FUN_0073AEF8) will not show item info without it.
+		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(matSlot) + 0xD2) = 1;
+		cachedMainSlots[i + 1] = matSlot;
 	}
 	cachedMainSlotCount = 4;
 	slotVisualStyleCopied = false;
@@ -923,6 +1410,55 @@ bool ArkWidget::createUpgradeWidget()
 		);
 		upgradeWidget->addWidget(materialLabels[i]);
 		materialLabels[i]->setVisible(true);
+	}
+
+	materialHoverPanel = new TEWCustomPanelWidget(
+		upgradeWidget,
+		Border(0, 0, 96, 20),
+		ImageData(),
+		ImagePadding());
+	if (materialHoverPanel != nullptr)
+	{
+		// Flat opaque box behind item name.
+		materialHoverPanel->setUnknown15(0);
+		materialHoverPanel->setWidgetBgra(Bgra(0, 0, 0, 255));
+		materialHoverPanel->setPanelFillColor(Bgra(8, 8, 8, 255));
+		materialHoverPanel->setPanelBorderColor(Bgra(24, 24, 24, 255));
+		materialHoverPanel->setHandlingClick(false);
+		materialHoverPanel->setVisible(false);
+		upgradeWidget->addWidget(materialHoverPanel);
+
+		materialHoverLabel = new TEWLabel(
+			materialHoverPanel,
+			Border(3, 2, 90, 14),
+			TextStyle(
+				1,
+				TextShadowOrientation::ShadowNone,
+				Bgra(255, 255, 255, 255),
+				Bgra(0, 0, 0, 255),
+				TextAlignment::CenteredCentered),
+			TextPosition(0, 0, 88, 13, new WString(L""), true));
+		if (materialHoverLabel != nullptr)
+		{
+			materialHoverPanel->addWidget(materialHoverLabel);
+			materialHoverLabel->setVisible(true);
+		}
+
+		materialHoverSubLabel = new TEWLabel(
+			materialHoverPanel,
+			Border(4, 15, 112, 14),
+			TextStyle(
+				0,
+				TextShadowOrientation::ShadowNone,
+				Bgra(230, 230, 230, 255),
+				Bgra(0, 0, 0, 255),
+				TextAlignment::CenteredCentered),
+			TextPosition(0, 0, 110, 13, new WString(L""), true));
+		if (materialHoverSubLabel != nullptr)
+		{
+			materialHoverPanel->addWidget(materialHoverSubLabel);
+			materialHoverSubLabel->setVisible(false);
+		}
 	}
 
 	auto* reinforceBtn = new TEWGraphicButtonWidget(
@@ -1153,24 +1689,14 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 	if (dragTemplateWidget == nullptr)
 		return;
 
-	TLBSWidget* coverTemplateWidget = !coverMatches.empty() ? coverMatches.front() : dragTemplateWidget;
 	auto* dragTemplate = reinterpret_cast<TNTIconWidget*>(dragTemplateWidget);
-	TNTIconWidget* coverTemplate = reinterpret_cast<TNTIconWidget*>(coverTemplateWidget);
 	copyIconVisualStyle(cachedMainSlots[0], dragTemplate);
 
 	for (int i = 1; i <= 3; ++i)
 	{
 		if (cachedMainSlots[i] == nullptr)
 			continue;
-		copyIconVisualStyle(cachedMainSlots[i], coverTemplate);
-
-		auto* dstCover = reinterpret_cast<TNTCoverIcon*>(cachedMainSlots[i]);
-		if (coverTemplateWidget != nullptr)
-		{
-			auto* srcCover = reinterpret_cast<TNTCoverIcon*>(coverTemplateWidget);
-			dstCover->setFilter(srcCover->getFilter());
-			dstCover->setUseFilter(srcCover->getUseFilter());
-		}
+		copyIconVisualStyle(cachedMainSlots[i], dragTemplate);
 	}
 
 	slotVisualStyleCopied = true;
@@ -1340,3 +1866,4 @@ void ArkWidget::observeEquipmentSlotIconChange(const char* /*reason*/)
 		invalidateMaterialIconCache();
 	}
 }
+
