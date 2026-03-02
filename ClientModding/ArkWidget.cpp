@@ -37,6 +37,24 @@ namespace
 		return value.substr(begin, end - begin + 1);
 	}
 
+	bool tryParseSectionSuffixInt(const std::string& section, const std::string& prefix, int& outValue)
+	{
+		if (section.rfind(prefix, 0) != 0)
+			return false;
+
+		const std::string suffix = section.substr(prefix.size());
+		if (suffix.empty())
+			return false;
+
+		char* endPtr = nullptr;
+		const long parsed = std::strtol(suffix.c_str(), &endPtr, 10);
+		if (endPtr == suffix.c_str() || *endPtr != '\0')
+			return false;
+
+		outValue = static_cast<int>(parsed);
+		return true;
+	}
+
 	static bool isNativeItemInfoRejectedSlotType(int16_t slotType) noexcept
 	{
 		// Reversed in FUN_00757214 (native item-info handler).
@@ -541,6 +559,8 @@ void ArkWidget::Show(ArkWidgetType type)
 	setDirectChildrenVisible(upgradeWidget, true);
 	if (reinforceLabel != nullptr)
 		reinforceLabel->setVisible(true); // grandchild — must be shown explicitly
+	applyCurrentTypeLayout();
+	refreshActionButtonLabel();
 	refreshTitle();
 
 	// Open with an empty state.
@@ -636,7 +656,7 @@ void ArkWidget::clearMainSlotIcons()
 
 void ArkWidget::clearMaterialSlotIcons()
 {
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		const int slotIdx = i + 1;
 		if (slotIdx < cachedMainSlotCount && cachedMainSlots[slotIdx] != nullptr)
@@ -646,7 +666,7 @@ void ArkWidget::clearMaterialSlotIcons()
 
 void ArkWidget::clearMaterialLabels()
 {
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		if (materialLabels[i] != nullptr)
 			materialLabels[i]->setText((new WString(L""))->get());
@@ -655,7 +675,7 @@ void ArkWidget::clearMaterialLabels()
 
 bool ArkWidget::applyMaterialIconAtIndex(int index, const char* phase, bool setOnSlot, bool verboseLog)
 {
-	if (index < 0 || index >= 3)
+	if (index < 0 || index >= kMaxMaterialSlotCount)
 		return false;
 
 	const int slotIdx = index + 1;
@@ -808,7 +828,8 @@ bool ArkWidget::bootstrapMaterialSlotNativeInfoRouting() noexcept
 	if (isNativeItemInfoRejectedSlotType(materialNativeInfoSlotType))
 		return false;
 
-	for (int i = 0; i < 3; ++i)
+	const int materialSlotCount = getMaterialSlotCountForType(currentType);
+	for (int i = 0; i < materialSlotCount; ++i)
 	{
 		const int slotIdx = i + 1;
 		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
@@ -930,7 +951,8 @@ void ArkWidget::tickMaterialSlotRightClick() noexcept
 
 	(void)bootstrapMaterialSlotNativeInfoRouting();
 
-	for (int i = 0; i < 3; ++i)
+	const int materialSlotCount = getMaterialSlotCountForType(currentType);
+	for (int i = 0; i < materialSlotCount; ++i)
 	{
 		const int slotIdx = i + 1;
 		if (slotIdx >= cachedMainSlotCount || cachedMainSlots[slotIdx] == nullptr)
@@ -1014,13 +1036,6 @@ void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int
 	if (slot == nullptr)
 		return;
 
-	if (slotIndex == 0)
-	{
-		currentEquipmentUpgrade = static_cast<int>(upgrade);
-		setTopDragEqInfoSourceSlot(-1);
-		applyUpgradeProfile(currentEquipmentUpgrade);
-	}
-
 	auto* icon = new IconProperties();
 	std::memset(icon, 0, sizeof(IconProperties));
 	icon->setImageId(vnum);
@@ -1029,6 +1044,14 @@ void ArkWidget::SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade, int
 	*reinterpret_cast<int8_t*>(reinterpret_cast<uint8_t*>(icon) + 0x1C) = rarity;
 	*reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(icon) + 0x1E) = upgrade;
 	slot->setIconProperties(icon);
+
+	if (slotIndex == 0)
+	{
+		currentEquipmentUpgrade = static_cast<int>(upgrade);
+		setTopDragEqInfoSourceSlot(-1);
+		// Apply after icon assignment so vnum/rarity/upgrade selectors can resolve from icon payload.
+		applyUpgradeProfile(currentEquipmentUpgrade);
+	}
 }
 
 void ArkWidget::ClearMainSlot(int slotIndex)
@@ -1054,7 +1077,7 @@ TNTIconWidget* ArkWidget::GetMainSlot(int slotIndex) const
 
 void ArkWidget::SetMaterialSlot(int index, int16_t vnum, int baseQuantity)
 {
-	if (index < 0 || index >= 3)
+	if (index < 0 || index >= kMaxMaterialSlotCount)
 		return;
 
 	materialData[index].vnum = vnum;
@@ -1063,7 +1086,8 @@ void ArkWidget::SetMaterialSlot(int index, int16_t vnum, int baseQuantity)
 
 	// If an item is already in the equipment slot, apply the icon immediately
 	if (cachedMainSlotCount > 0 && cachedMainSlots[0] != nullptr
-		&& cachedMainSlots[0]->getIconProperties() != nullptr)
+		&& cachedMainSlots[0]->getIconProperties() != nullptr
+		&& index < getMaterialSlotCountForType(currentType))
 	{
 		applyMaterialIconAtIndex(index, "set-slot", true, false);
 		updateMaterialQuantities();
@@ -1082,7 +1106,8 @@ void ArkWidget::SetUpgradeLevel(int level)
 
 void ArkWidget::applyMaterialIcons()
 {
-	for (int i = 0; i < 3; i++)
+	const int materialSlotCount = getMaterialSlotCountForType(currentType);
+	for (int i = 0; i < materialSlotCount; ++i)
 	{
 		applyMaterialIconAtIndex(i, "apply", true, true);
 	}
@@ -1091,7 +1116,7 @@ void ArkWidget::applyMaterialIcons()
 
 void ArkWidget::invalidateMaterialIconCache()
 {
-	for (int i = 0; i < 3; i++)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		if (cachedMaterialIcons[i] == nullptr)
 			continue;
@@ -1116,6 +1141,8 @@ bool ArkWidget::loadUpgradeProfiles()
 	const bool useLegacySections = (currentType == ArkWidgetType::UpgradeEq);
 	const std::string typedDefaultSection = "type" + std::to_string(windowTypeValue) + "_default";
 	const std::string typedUpgradePrefix = "type" + std::to_string(windowTypeValue) + "_upgrade_";
+	const std::string typedRarityPrefix = "type" + std::to_string(windowTypeValue) + "_rarity_";
+	const std::string typedVnumPrefix = "type" + std::to_string(windowTypeValue) + "_vnum_";
 	constexpr int kMaxEconomyValue = 2000000000;
 	constexpr int kMinRatePerMille = 0;
 	constexpr int kMaxRatePerMille = 1000;
@@ -1140,10 +1167,12 @@ bool ArkWidget::loadUpgradeProfiles()
 		const char* amountKey;
 	};
 
-	static constexpr MaterialKeys kMaterialKeys[3] = {
+	static constexpr MaterialKeys kMaterialKeys[kMaxMaterialSlotCount] = {
 		{ "material1_vnum", "material1_amount" },
 		{ "material2_vnum", "material2_amount" },
 		{ "material3_vnum", "material3_amount" },
+		{ "material4_vnum", "material4_amount" },
+		{ "material5_vnum", "material5_amount" },
 	};
 
 	auto getIniValueWithFallback = [&](const char* section, const char* key, const char* legacySection, int defaultValue) -> int
@@ -1187,7 +1216,7 @@ bool ArkWidget::loadUpgradeProfiles()
 				kMinRatePerMille,
 				kMaxRatePerMille);
 
-			for (int i = 0; i < 3; ++i)
+			for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 			{
 				profile.materials[i].vnum = clampVnum(
 					getIniValueWithFallback(section, kMaterialKeys[i].vnumKey, legacySection, defaults.materials[i].vnum));
@@ -1205,16 +1234,35 @@ bool ArkWidget::loadUpgradeProfiles()
 		fallback);
 	hasDefaultProfile = true;
 
-	upgradeProfiles.clear();
-	for (int up = 0; up <= kMaxConfiguredUpgrade; ++up)
+	auto collectProfilesByPrefix = [&](const std::string& typedPrefix, const char* legacyPrefix, std::unordered_map<int, UpgradeProfile>& outMap)
 	{
-		const std::string section = typedUpgradePrefix + std::to_string(up);
-		const std::string legacySection = "upgrade_" + std::to_string(up);
-		upgradeProfiles[up] = readProfileSection(
-			section.c_str(),
-			useLegacySections ? legacySection.c_str() : nullptr,
-			defaultProfile);
-	}
+		outMap.clear();
+		for (const auto& sectionEntry : iniValues)
+		{
+			int key = 0;
+			if (!tryParseSectionSuffixInt(sectionEntry.first, typedPrefix, key))
+				continue;
+			outMap[key] = readProfileSection(sectionEntry.first.c_str(), nullptr, defaultProfile);
+		}
+
+		if (!useLegacySections || legacyPrefix == nullptr)
+			return;
+
+		const std::string legacyPrefixString = legacyPrefix;
+		for (const auto& sectionEntry : iniValues)
+		{
+			int key = 0;
+			if (!tryParseSectionSuffixInt(sectionEntry.first, legacyPrefixString, key))
+				continue;
+			if (outMap.find(key) != outMap.end())
+				continue; // typed section overrides legacy one
+			outMap[key] = readProfileSection(sectionEntry.first.c_str(), nullptr, defaultProfile);
+		}
+	};
+
+	collectProfilesByPrefix(typedUpgradePrefix, "upgrade_", upgradeProfiles);
+	collectProfilesByPrefix(typedRarityPrefix, "rarity_", rarityProfiles);
+	collectProfilesByPrefix(typedVnumPrefix, "vnum_", vnumProfiles);
 
 	return true;
 }
@@ -1222,13 +1270,44 @@ bool ArkWidget::loadUpgradeProfiles()
 void ArkWidget::applyUpgradeProfile(int upgrade)
 {
 	UpgradeProfile profile = hasDefaultProfile ? defaultProfile : makeBuiltinProfile(currentType);
+	int resolvedUpgrade = upgrade;
+	int resolvedRarity = 0;
+	int resolvedVnum = 0;
 
-	const auto it = upgradeProfiles.find(upgrade);
-	if (it != upgradeProfiles.end() && it->second.valid)
-		profile = it->second;
+	IconProperties* icon = nullptr;
+	if (cachedMainSlotCount > 0 && cachedMainSlots[0] != nullptr)
+		icon = cachedMainSlots[0]->getIconProperties();
+	if (icon != nullptr)
+	{
+		resolvedUpgrade = readUpgradeFromIcon(icon);
+		resolvedRarity = readRarityFromIcon(icon);
+		resolvedVnum = readVnumFromIcon(icon);
+	}
+
+	// Selector precedence:
+	// 1) rarity rule
+	// 2) upgrade rule (wins over rarity, requested behavior)
+	// 3) vnum rule (most specific exact-item override)
+	if (icon != nullptr)
+	{
+		const auto itRarity = rarityProfiles.find(resolvedRarity);
+		if (itRarity != rarityProfiles.end() && itRarity->second.valid)
+			profile = itRarity->second;
+	}
+
+	const auto itUpgrade = upgradeProfiles.find(resolvedUpgrade);
+	if (itUpgrade != upgradeProfiles.end() && itUpgrade->second.valid)
+		profile = itUpgrade->second;
+
+	if (icon != nullptr)
+	{
+		const auto itVnum = vnumProfiles.find(resolvedVnum);
+		if (itVnum != vnumProfiles.end() && itVnum->second.valid)
+			profile = itVnum->second;
+	}
 
 	bool materialChanged = false;
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		if (materialData[i].vnum != profile.materials[i].vnum ||
 			materialData[i].baseQuantity != profile.materials[i].baseQuantity)
@@ -1242,6 +1321,39 @@ void ArkWidget::applyUpgradeProfile(int upgrade)
 	if (upgradeWidget != nullptr)
 		updateDisplay();
 
+}
+
+int ArkWidget::readRarityFromIcon(const IconProperties* icon)
+{
+	if (icon == nullptr)
+		return 0;
+
+	// Prefer the native wrapper field (+0x22), fallback to legacy slot (+0x1C).
+	const auto* raw = reinterpret_cast<const uint8_t*>(icon);
+	const int rarity22 = static_cast<int>(static_cast<int8_t>(*(raw + 0x22)));
+	if (rarity22 >= -2 && rarity22 <= 20)
+		return rarity22;
+	return static_cast<int>(static_cast<int8_t>(*(raw + 0x1C)));
+}
+
+int ArkWidget::readVnumFromIcon(const IconProperties* icon)
+{
+	if (icon == nullptr)
+		return 0;
+
+	const auto* raw = reinterpret_cast<const uint8_t*>(icon);
+	const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(raw + 0x08);
+	if (itemPropAddr != 0 && !IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), sizeof(int32_t)))
+	{
+		// ItemData list node id at +0x00 is the item vnum.
+		const int32_t vnum = *reinterpret_cast<const int32_t*>(itemPropAddr);
+		if (vnum > 0 && vnum <= 0x7FFF)
+			return static_cast<int>(vnum);
+	}
+
+	// Fallback when itemProp is unavailable.
+	const int16_t imageId = *reinterpret_cast<const int16_t*>(raw + 0x0C);
+	return (imageId > 0) ? static_cast<int>(imageId) : 0;
 }
 
 int ArkWidget::readUpgradeFromIcon(const IconProperties* icon)
@@ -1264,9 +1376,10 @@ int ArkWidget::readUpgradeFromIcon(const IconProperties* icon)
 
 void ArkWidget::updateMaterialQuantities()
 {
-	for (int i = 0; i < 3; i++)
+	const int materialSlotCount = getMaterialSlotCountForType(currentType);
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
-		if (materialLabels[i] == nullptr)
+		if (materialLabels[i] == nullptr || i >= materialSlotCount)
 			continue;
 
 		int quantity = materialData[i].baseQuantity;
@@ -1384,17 +1497,17 @@ bool ArkWidget::createUpgradeWidget()
 	upgradeWidget->addWidget(centerLabel);
 	centerLabel->setVisible(true);
 
-	auto* plusLabel = new TEWLabel(
+	transformSymbolLabel = new TEWLabel(
 		upgradeWidget,
 		Border(154, 140, 21, 21),
 		TextStyle(3),
 		TextPosition(0, 0, 20, 20, new WString(L"+"), true)
 	);
-	upgradeWidget->addWidget(plusLabel);
-	plusLabel->setVisible(true);
+	upgradeWidget->addWidget(transformSymbolLabel);
+	transformSymbolLabel->setVisible(true);
 
 	const int16_t kRateY[3] = { 75, 90, 105 };
-	static const int16_t kMatX[3] = { 54, 144, 237 };
+	static const int16_t kMatX[kMaxMaterialSlotCount] = { 24, 84, 144, 204, 264 };
 	for (int i = 0; i < 3; ++i)
 	{
 		rateLabels[i] = new TEWLabel(
@@ -1414,7 +1527,7 @@ bool ArkWidget::createUpgradeWidget()
 	cachedMainSlots[0] = equipSlot;
 
 	constexpr int16_t kMatY = 181;
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		// Native-ctored TNTDragIconWidget: byte 0xD2=1 (set by native ctor) enables
 		// VMT[1] right-click e_info handler automatically when icon+0x08 (proto ptr) is set.
@@ -1432,12 +1545,12 @@ bool ArkWidget::createUpgradeWidget()
 		*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(matSlot) + 0xD3) = 0;
 		cachedMainSlots[i + 1] = matSlot;
 	}
-	cachedMainSlotCount = 4;
+	cachedMainSlotCount = kMaxMaterialSlotCount + 1;
 	slotVisualStyleCopied = false;
 	configureEquipmentDropSlot();
 
 	constexpr int16_t kQtyY = 225;
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
 	{
 		materialLabels[i] = new TEWLabel(
 			upgradeWidget,
@@ -1503,6 +1616,8 @@ bool ArkWidget::createUpgradeWidget()
 	reinforceLabel->setVisible(true);
 	upgradeWidget->addWidget(reinforceBtn);
 	reinforceBtn->setVisible(true);
+	applyCurrentTypeLayout();
+	refreshActionButtonLabel();
 
 	setDirectChildrenVisible(upgradeWidget, false);
 	if (reinforceLabel != nullptr)
@@ -1577,9 +1692,12 @@ ArkWidget::UpgradeProfile ArkWidget::makeBuiltinProfile(ArkWidgetType type)
 	UpgradeProfile profile{};
 	profile.valid = true;
 	profile.req = getStaticRequirements(type);
-	profile.materials[0] = { 2810, 3 };
-	profile.materials[1] = { 2809, 10 };
-	profile.materials[2] = { 2004, 100 };
+	if (type == ArkWidgetType::UpgradeEq)
+	{
+		profile.materials[0] = { 2810, 3 };
+		profile.materials[1] = { 2809, 10 };
+		profile.materials[2] = { 2004, 100 };
+	}
 	return profile;
 }
 
@@ -1606,32 +1724,37 @@ void ArkWidget::onTopDragSlotDrop(TNTDragIconWidget* slot, TNTIconWidget* sender
 	if (slot == nullptr || senderWidget == nullptr || sourceIcon == nullptr)
 		return;
 
-	// Read item prototype pointer from IconProperties+0x08.
-	// This is the same pointer the native client dereferences as *(int*)(icon+8).
-	const auto* iconRaw = reinterpret_cast<const uint8_t*>(sourceIcon);
-	const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
-	// We read up to proto+0x5F (short at +0x5E), so validate 0x60 bytes.
-	if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x60))
-		return;
-
-	const auto* ip = reinterpret_cast<const uint8_t*>(itemPropAddr);
-
-	// Filter: only accept main weapon (0), armor (1), secondary weapon (5).
-	// Binary-verified offset: *(short*)(proto+0x5E) = equip_type (shifted -2 in v3248).
-	const int16_t equipType = *reinterpret_cast<const int16_t*>(ip + 0x5E);
-	if (equipType != 0 && equipType != 1 && equipType != 5)
-		return;
-
-	auto* newIcon = cloneIconProperties(sourceIcon);
-	if (newIcon == nullptr)
-		return;
-
 	// Read inventory type from source drag widget (+0xB6).
 	const auto* senderRaw = reinterpret_cast<const uint8_t*>(senderWidget);
 	const int16_t inventoryType = *reinterpret_cast<const int16_t*>(senderRaw + 0xB6);
 
-	// For UpgradeEq (type 0): only accept items from the Equipment inventory (type 0).
-	if (currentType == ArkWidgetType::UpgradeEq && inventoryType != 0)
+	// Keep strict filtering for upgrade mode.
+	if (currentType == ArkWidgetType::UpgradeEq)
+	{
+		// For UpgradeEq (type 0): only accept items from the Equipment inventory (type 0).
+		if (inventoryType != 0)
+			return;
+
+		// Read item prototype pointer from IconProperties+0x08.
+		// This is the same pointer the native client dereferences as *(int*)(icon+8).
+		const auto* iconRaw = reinterpret_cast<const uint8_t*>(sourceIcon);
+		const uintptr_t itemPropAddr = *reinterpret_cast<const uintptr_t*>(iconRaw + 0x08);
+		// We read up to proto+0x5F (short at +0x5E), so validate 0x60 bytes.
+		if (itemPropAddr == 0 || IsBadReadPtr(reinterpret_cast<const void*>(itemPropAddr), 0x60))
+			return;
+
+		const auto* ip = reinterpret_cast<const uint8_t*>(itemPropAddr);
+
+		// Filter: only accept main weapon (0), armor (1), secondary weapon (5).
+		// Binary-verified offset: *(short*)(proto+0x5E) = equip_type (shifted -2 in v3248).
+		const int16_t equipType = *reinterpret_cast<const int16_t*>(ip + 0x5E);
+		if (equipType != 0 && equipType != 1 && equipType != 5)
+			return;
+	}
+
+	// Dismantle mode: accept almost any draggable inventory icon payload.
+	auto* newIcon = cloneIconProperties(sourceIcon);
+	if (newIcon == nullptr)
 		return;
 
 	draggedInventoryType = inventoryType;
@@ -1680,7 +1803,7 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 	auto* dragTemplate = reinterpret_cast<TNTIconWidget*>(dragTemplateWidget);
 	copyIconVisualStyle(cachedMainSlots[0], dragTemplate);
 
-	for (int i = 1; i <= 3; ++i)
+	for (int i = 1; i < cachedMainSlotCount; ++i)
 	{
 		if (cachedMainSlots[i] == nullptr)
 			continue;
@@ -1699,7 +1822,7 @@ void ArkWidget::applyNativeSlotVisualStyleFromInventory()
 			materialNativeInfoGridBehavior = dragTemplateSlot->getGridBehavior();
 			materialNativeInfoRoutingBootstrapped = true;
 
-			for (int i = 1; i <= 3; ++i)
+			for (int i = 1; i < cachedMainSlotCount; ++i)
 			{
 				if (cachedMainSlots[i] == nullptr || cachedMainSlots[i]->getVTable() != dragVtable)
 					continue;
@@ -1760,6 +1883,70 @@ void ArkWidget::refreshTitle()
 		captionBar->setText(title);
 }
 
+void ArkWidget::refreshActionButtonLabel()
+{
+	if (reinforceLabel == nullptr)
+		return;
+
+	static WString kUpgradeLabel(L"Upgrade");
+	static WString kDismantleLabel(L"Dismantle");
+	if (currentType == ArkWidgetType::Dismantle)
+		reinforceLabel->setText(kDismantleLabel.get());
+	else
+		reinforceLabel->setText(kUpgradeLabel.get());
+}
+
+void ArkWidget::applyCurrentTypeLayout()
+{
+	if (upgradeWidget == nullptr)
+		return;
+
+	if (transformSymbolLabel != nullptr)
+	{
+		static WString kPlus(L"+");
+		static WString kArrow(L"->");
+		transformSymbolLabel->setText(
+			(currentType == ArkWidgetType::Dismantle) ? kArrow.get() : kPlus.get());
+	}
+
+	const bool showRateLabels = (currentType == ArkWidgetType::UpgradeEq);
+	for (int i = 0; i < 3; ++i)
+	{
+		if (rateLabels[i] != nullptr)
+			rateLabels[i]->setVisible(showRateLabels);
+	}
+
+	const int materialSlotCount = getMaterialSlotCountForType(currentType);
+	static const int16_t kMatXFor3[kMaxMaterialSlotCount] = { 54, 144, 237, 0, 0 };
+	static const int16_t kMatXFor5[kMaxMaterialSlotCount] = { 24, 84, 144, 204, 264 };
+	const int16_t* matX = (materialSlotCount <= 3) ? kMatXFor3 : kMatXFor5;
+	constexpr int16_t kMatY = 181;
+	constexpr int16_t kQtyY = 225;
+
+	for (int i = 0; i < kMaxMaterialSlotCount; ++i)
+	{
+		const bool visible = i < materialSlotCount;
+		const int slotIdx = i + 1;
+		if (slotIdx < cachedMainSlotCount && cachedMainSlots[slotIdx] != nullptr)
+		{
+			cachedMainSlots[slotIdx]->setVisible(visible);
+			if (visible)
+				cachedMainSlots[slotIdx]->setWidgetPosition(matX[i], kMatY);
+			else
+				cachedMainSlots[slotIdx]->setIconProperties(nullptr);
+		}
+
+		if (materialLabels[i] != nullptr)
+		{
+			materialLabels[i]->setVisible(visible);
+			if (visible)
+				materialLabels[i]->setWidgetPosition(matX[i], kQtyY);
+			else
+				materialLabels[i]->setText((new WString(L""))->get());
+		}
+	}
+}
+
 void ArkWidget::showGameModalOverlay()
 {
 	GameModalOverlay::Show(500, 0x30, 0x20, 0x00, 0x3F);
@@ -1775,12 +1962,27 @@ bool ArkWidget::isValidType(ArkWidgetType type)
 	return GetWindowTypeValue(type) >= 0;
 }
 
+int ArkWidget::getMaterialSlotCountForType(ArkWidgetType type) noexcept
+{
+	switch (type)
+	{
+	case ArkWidgetType::Dismantle:
+		return 5;
+	case ArkWidgetType::UpgradeEq:
+	default:
+		return 3;
+	}
+}
+
 bool ArkWidget::TryParseWindowType(int packetValue, ArkWidgetType& outType) noexcept
 {
 	switch (packetValue)
 	{
 	case 0:
 		outType = ArkWidgetType::UpgradeEq;
+		return true;
+	case 1:
+		outType = ArkWidgetType::Dismantle;
 		return true;
 	default:
 		return false;
@@ -1793,6 +1995,8 @@ int ArkWidget::GetWindowTypeValue(ArkWidgetType type) noexcept
 	{
 	case ArkWidgetType::UpgradeEq:
 		return 0;
+	case ArkWidgetType::Dismantle:
+		return 1;
 	default:
 		return -1;
 	}
@@ -1801,6 +2005,7 @@ int ArkWidget::GetWindowTypeValue(ArkWidgetType type) noexcept
 wchar_t* ArkWidget::getTitleForType(ArkWidgetType type)
 {
 	static WString kSpecialTitle(L"Special scroll upgrade");
+	static WString kDismantleTitle(L"Dismantle");
 	static WString kDefaultTitle(L"Ark Widget");
 
 	switch (type)
@@ -1808,6 +2013,10 @@ wchar_t* ArkWidget::getTitleForType(ArkWidgetType type)
 	case ArkWidgetType::UpgradeEq:
 	{
 		return kSpecialTitle.get();
+	}
+	case ArkWidgetType::Dismantle:
+	{
+		return kDismantleTitle.get();
 	}
 	default:
 	{
@@ -1822,6 +2031,8 @@ UpgradeRequirements ArkWidget::getStaticRequirements(ArkWidgetType type)
 	{
 	case ArkWidgetType::UpgradeEq:
 		return UpgradeRequirements{ 500, 20, 1, 1000, 0, 0 };
+	case ArkWidgetType::Dismantle:
+		return UpgradeRequirements{ 0, 0, 0, 0, 0, 0 };
 	default:
 		return UpgradeRequirements{ 500, 20, 1, 1000, 0, 0 };
 	}

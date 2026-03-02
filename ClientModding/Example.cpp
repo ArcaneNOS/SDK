@@ -32,7 +32,7 @@ bool Example::beforeRun() noexcept
 		return false;
 
 	// ark_wdg <type>
-	// e.g.: ark_wdg 0
+	// e.g.: ark_wdg 0 (upgrade), ark_wdg 1 (dismantle)
 	auto onArkWdgPacket = [this](std::string& packet) {
 		auto parts = Split(packet, " ");
 		if (parts.size() < 2)

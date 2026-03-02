@@ -15,7 +15,8 @@
 
 enum class ArkWidgetType : int
 {
-	UpgradeEq = 0
+	UpgradeEq = 0,
+	Dismantle = 1
 };
 
 struct UpgradeRequirements
@@ -43,23 +44,25 @@ public:
 	void Tick();
 
 	// --- Slot manipulation ---
-	// Slot 0 = equipment slot (TNTDragIconWidget), slots 1-3 = material icons (TNTCoverIcon)
+	// Slot 0 = equipment slot (TNTDragIconWidget), slots 1..N = material icons
 	void SetMainSlotItem(int slotIndex, int16_t vnum, int8_t upgrade = 0, int8_t rarity = 0);
 	void ClearMainSlot(int slotIndex);
 	TNTIconWidget* GetMainSlot(int slotIndex) const;
 
-	// --- Material requirement slots (3 icon+label pairs below the main grid) ---
+	// --- Material requirement slots below the main grid (count depends on widget type) ---
 	void SetMaterialSlot(int index, int16_t vnum, int baseQuantity);
 	void SetUpgradeLevel(int level);
 
 private:
+	static constexpr int kMaxMaterialSlotCount = 5;
+
 	struct MaterialSlotData {
 		int16_t vnum{ 0 };
 		int baseQuantity{ 0 };
 	};
 
 	struct UpgradeProfile {
-		MaterialSlotData materials[3]{};
+		MaterialSlotData materials[kMaxMaterialSlotCount]{};
 		UpgradeRequirements req{};
 		bool valid{ false };
 	};
@@ -75,6 +78,8 @@ private:
 	void hideInventory();
 	void centerWidgets();
 	void refreshTitle();
+	void refreshActionButtonLabel();
+	void applyCurrentTypeLayout();
 	void observeEquipmentSlotIconChange(const char* reason);
 	void applyNativeSlotVisualStyleFromInventory();
 	void configureEquipmentDropSlot();
@@ -94,8 +99,11 @@ private:
 	static UpgradeProfile makeBuiltinProfile(ArkWidgetType type);
 
 	static bool isValidType(ArkWidgetType type);
+	static int getMaterialSlotCountForType(ArkWidgetType type) noexcept;
 	static wchar_t* getTitleForType(ArkWidgetType type);
 	static UpgradeRequirements getStaticRequirements(ArkWidgetType type);
+	static int readRarityFromIcon(const IconProperties* icon);
+	static int readVnumFromIcon(const IconProperties* icon);
 	static int readUpgradeFromIcon(const IconProperties* icon);
 
 	PacketManager* packetMng{ nullptr };
@@ -116,21 +124,24 @@ private:
 	int inventoryOriginalIndex{ -1 };
 
 	// Slot 0 = TNTDragIconWidget (equipment drop slot)
-	// Slots 1-3 = TNTCoverIcon (material display icons)
+	// Slots 1..N = material display icons
 	TNTIconWidget* cachedMainSlots[10]{};
 	int cachedMainSlotCount{ 0 };
 
 	// Label inside the reinforce button (grandchild — not reached by setDirectChildrenVisible)
 	TEWLabel* reinforceLabel{ nullptr };
+	TEWLabel* transformSymbolLabel{ nullptr };
 
 	// Rate display labels (success / level fixed / fail)
 	TEWLabel* rateLabels[3]{};
 
 	// Material requirement display (icon labels below the material slots)
-	TEWLabel* materialLabels[3]{};
-	MaterialSlotData materialData[3]{};
-	IconProperties* cachedMaterialIcons[3]{};
+	TEWLabel* materialLabels[kMaxMaterialSlotCount]{};
+	MaterialSlotData materialData[kMaxMaterialSlotCount]{};
+	IconProperties* cachedMaterialIcons[kMaxMaterialSlotCount]{};
 	std::unordered_map<int, UpgradeProfile> upgradeProfiles{};
+	std::unordered_map<int, UpgradeProfile> rarityProfiles{};
+	std::unordered_map<int, UpgradeProfile> vnumProfiles{};
 	UpgradeProfile defaultProfile{};
 	bool hasDefaultProfile{ false };
 	int currentEquipmentUpgrade{ 0 };
