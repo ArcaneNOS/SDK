@@ -374,6 +374,7 @@
     <ClInclude Include="DraggableSlot.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
+    <ClInclude Include="MissionWidget.h" />
     <ClInclude Include="ClientModdingConfig.h" />
     <ClInclude Include="Api\Properties\Graphical\WeaponGlowingStyle.h">
       <Filter>Api\Properties\Graphical</Filter>
@@ -382,6 +383,9 @@
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
     <ClInclude Include="Api\DelphiClasses\TNTMaskingGaugeWidget.h">
+      <Filter>Api\DelphiClasses</Filter>
+    </ClInclude>
+    <ClInclude Include="Api\DelphiClasses\TMissionInfoWidget.h">
       <Filter>Api\DelphiClasses</Filter>
     </ClInclude>
     <ClInclude Include="Api\DelphiClasses\TNTPartySummaryInfoWidget.h">
@@ -713,6 +717,7 @@
     <ClCompile Include="DraggableSlot.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
+    <ClCompile Include="MissionWidget.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp">
       <Filter>Api\Managers\ConnectionManager</Filter>
     </ClCompile>

@@ -186,6 +186,9 @@ public:
     void setChildren(TLBSWidgetList* widgets) { children = widgets; }
     TLBSWidgetList getChildren() { return *children; }
     bool isVisible() const { return visible; }
+    bool handlesClick() const { return isHandlingClick; }
+    bool wasLastWidgetClicked() const { return isLastWidgetClicked; }
+    bool doesSavePosition() const { return savePosition; }
     int getWidth() const { return border.botRightX - border.topLeftX; }
     int getHeight() const { return border.botRightY - border.topLeftY; }
     Border getBorder() const { return border; }

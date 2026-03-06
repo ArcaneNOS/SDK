@@ -1,5 +1,6 @@
 #include "ScrollBar.h"
-#include "../../../Resolver/AddressBook.h"
+
+#include <cmath>
 
 namespace
 {
@@ -9,34 +10,33 @@ namespace
 		cb(index);
 	}
 
-	uintptr_t getNextButtonFunc()
+	void onPreviousButton(void* _, TEWGraphicButtonWidget* button)
 	{
-		uintptr_t addr = AddressBook::Get().GetResolved(AddressId::Func_ScrollBarNext);
-		if (addr == NULL)
-		{
-			Logger::Error("ScrollBar::getNextButtonFunc() pattern is not valid");
-			return NULL;
-		}
-		Logger::Log("ScrollBar::getNextButtonFunc() %x", addr);
-		return addr;
+		(void)_;
+		if (button == nullptr)
+			return;
+
+		auto* scrollBar = reinterpret_cast<ScrollBar*>(button->getCallback().getArg());
+		if (scrollBar != nullptr)
+			scrollBar->SetCurrentIndex(static_cast<ScrollBar::IndexType>(scrollBar->GetCurrentIndex() - 1), true);
 	}
 
-	uintptr_t getPreviousButtonFunc()
+	void onNextButton(void* _, TEWGraphicButtonWidget* button)
 	{
-		uintptr_t addr = AddressBook::Get().GetResolved(AddressId::Func_ScrollBarPrevious);
-		if (addr == NULL)
-		{
-			Logger::Error("ScrollBar::getPreviousButtonFunc() pattern is not valid");
-			return NULL;
-		}
-		Logger::Log("ScrollBar::getPreviousButtonFunc() %x", addr);
-		return addr;
+		(void)_;
+		if (button == nullptr)
+			return;
+
+		auto* scrollBar = reinterpret_cast<ScrollBar*>(button->getCallback().getArg());
+		if (scrollBar != nullptr)
+			scrollBar->SetCurrentIndex(static_cast<ScrollBar::IndexType>(scrollBar->GetCurrentIndex() + 1), true);
 	}
 }
 
 ScrollBar::ScrollBar(TLBSWidget* Parent, Border BorderWidget, SubCallback Cb, IndexType MaxSimultaneousShownItems) noexcept
 	: maxSimultaneousShownItems(MaxSimultaneousShownItems)
 {
+	directCb = Cb;
 	cb = SubCallback([this, Cb](IndexType index)
 	{
 		if (index < 0 || index == lastIndex || !canScroll())
@@ -89,7 +89,7 @@ ScrollBar::ScrollBar(TLBSWidget* Parent, Border BorderWidget, SubCallback Cb, In
 			PictureView(476, 332, 17, 18),
 		})),
 		ImagePadding(),
-		Callback(getNextButtonFunc(), scrollTrack),
+		Callback(onPreviousButton, this),
 		0, 1
 	);
 
@@ -102,7 +102,7 @@ ScrollBar::ScrollBar(TLBSWidget* Parent, Border BorderWidget, SubCallback Cb, In
 			PictureView(476, 381, 17, 18),
 		})),
 		ImagePadding(),
-		Callback(getPreviousButtonFunc(), scrollTrack),
+		Callback(onNextButton, this),
 		0, 1
 	);
 
@@ -121,18 +121,41 @@ ScrollBar::ScrollBar(TLBSWidget* Parent, Border BorderWidget, SubCallback Cb, In
 	buttonNext->setVisible(true);
 	buttonPrevious->setVisible(true);
 	scrollBar->setVisible(true);
-
-	Logger::Log("ScrollBar: %x, ScrollTrack: %x, ScrollThumb: %x", scrollBar, scrollTrack, scrollThumb);
 }
 
 void ScrollBar::SetCurrentItemsNumber(IndexType Value) noexcept
 {
 	currentItemsNumber = Value;
 	auto actualIndex = currentItemsNumber - maxSimultaneousShownItems;
-	if (actualIndex < 0) actualIndex = 0;
+	if (actualIndex < 0)
+		actualIndex = 0;
+
 	scrollTrack->setCurrentMaxIndex(actualIndex);
 	updateScrollStep();
 	updateScrollThumbPadding();
+	SetCurrentIndex(scrollTrack->getCurrentIndex(), false);
+}
+
+void ScrollBar::SetCurrentIndex(IndexType Value, bool Notify) noexcept
+{
+	if (scrollTrack == nullptr)
+		return;
+
+	const IndexType currentIndex = scrollTrack->getCurrentIndex();
+	IndexType clamped = Value;
+	if (clamped < 0)
+		clamped = 0;
+
+	const IndexType maxIndex = scrollTrack->getCurrentMaxIndex();
+	if (clamped > maxIndex)
+		clamped = maxIndex;
+
+	scrollTrack->setCurrentIndex(clamped);
+	lastIndex = clamped;
+	updateScrollThumbPosition();
+
+	if (Notify && clamped != currentIndex)
+		emitIndexChanged(clamped);
 }
 
 void ScrollBar::updateScrollStep()
@@ -141,20 +164,10 @@ void ScrollBar::updateScrollStep()
 	{
 		scrollThumb->setVisible(false);
 		scrollTrack->setScrollStep(0.f);
+		scrollTrack->setCurrentIndex(0);
 		return;
 	}
 
-	/*
-		*(float *)(param_1 + 0xb8) = (float)((int)(short)uVar2 - (int)(short)uVar3) / (float)*(short *)(param_1 + 0xae);
-
-		param_1 = scrollTrack
-		uVar2 = trackSize
-		uVar3 = thumbSize
-		param_1 + 0xae = nbMaxItem
-
-		Pattern (2nd found):
-		df 86 ae 00 00 00 de f9 d9 9e b8 00 00 00 9b df 86 ac 00 00 00 d8 8e b8 00 00 00
-	*/
 	float trackSize = static_cast<float>(scrollTrack->getBorder().getHeight());
 	float thumbSize = static_cast<float>(scrollThumb->getBorder().getHeight());
 	int16_t nbMaxItem = scrollTrack->getCurrentMaxIndex();
@@ -168,6 +181,29 @@ void ScrollBar::updateScrollThumbPadding()
 {
 	// TODO
 	// 4a4298
+}
+
+void ScrollBar::updateScrollThumbPosition()
+{
+	if (scrollThumb == nullptr || scrollTrack == nullptr)
+		return;
+
+	if (!canScroll())
+	{
+		scrollThumb->setWidgetPosition(0, 0);
+		return;
+	}
+
+	const int travel = scrollTrack->getBorder().getHeight() - scrollThumb->getBorder().getHeight();
+	const int maxIndex = (std::max)(1, static_cast<int>(scrollTrack->getCurrentMaxIndex()));
+	const int y = static_cast<int>(std::lround((static_cast<float>(travel) * static_cast<float>(scrollTrack->getCurrentIndex())) / static_cast<float>(maxIndex)));
+	scrollThumb->setWidgetPosition(0, static_cast<int16_t>(y));
+}
+
+void ScrollBar::emitIndexChanged(IndexType index) noexcept
+{
+	if (directCb)
+		directCb(index);
 }
 
 bool ScrollBar::canScroll()

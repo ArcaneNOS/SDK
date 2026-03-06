@@ -153,6 +153,7 @@
     <ClInclude Include="DraggableSlot.h" />
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
+    <ClInclude Include="MissionWidget.h" />
     <ClInclude Include="MemoryHelper\HwndGetter.h" />
     <ClInclude Include="MemoryHelper\Patch.h" />
     <ClInclude Include="MemoryHelper\PatternScan.h" />
@@ -179,6 +180,7 @@
     <ClInclude Include="Api\DelphiClasses\TEWCaptionBar.h" />
     <ClInclude Include="Api\DelphiClasses\TEWParentMoveWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TEWScrollBar.h" />
+    <ClInclude Include="Api\DelphiClasses\TMissionInfoWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TLBSWidget.h" />
     <ClInclude Include="Api\DelphiClasses\TLBSWidgetList.h" />
     <ClInclude Include="Api\DelphiClasses\TList.h" />
@@ -256,6 +258,7 @@
     <ClCompile Include="DraggableSlot.cpp" />
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
+    <ClCompile Include="MissionWidget.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp" />
     <ClCompile Include="Api\Managers\MapManager\MapManager.cpp" />

@@ -31,6 +31,9 @@ bool Example::beforeRun() noexcept
 	if (!arkWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
 		return false;
 
+	if (!missionWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
+		return false;
+
 	// ark_wdg <type>
 	// e.g.: ark_wdg 0 (upgrade), ark_wdg 1 (dismantle)
 	auto onArkWdgPacket = [this](std::string& packet) {
@@ -50,6 +53,11 @@ bool Example::beforeRun() noexcept
 	};
 
 	packetMng.Subscribe(PacketType::RCVD, "ark_wdg", onArkWdgPacket);
+
+	auto onRbr4Packet = [this](std::string& packet) {
+		missionWidget.EnqueueCustomPacket(packet);
+	};
+	packetMng.Subscribe(PacketType::RCVD, "rbr4", onRbr4Packet);
 
 	auto onMapOutPacket = [this](std::string& packet) {
 		if (!arkWidget.IsVisible())
@@ -80,14 +88,23 @@ void Example::tick() noexcept
 	// You should add here, everything that must be done periodically.
 	// Example: refreshing the clock if you have one, etc.
 	arkWidget.Tick();
+	missionWidget.Tick();
 
 	bool isArkVisible = arkWidget.IsVisible();
+	const bool isMissionVisible = missionWidget.IsVisible();
 
 	const bool isEscapeDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-	if (isArkVisible && isEscapeDown && !wasEscapeDown)
+	if (isEscapeDown && !wasEscapeDown)
 	{
-		arkWidget.Hide();
-		isArkVisible = false;
+		if (isMissionVisible && missionWidget.ShouldCloseOnEscape())
+		{
+			missionWidget.Hide();
+		}
+		else if (isArkVisible)
+		{
+			arkWidget.Hide();
+			isArkVisible = false;
+		}
 	}
 	wasEscapeDown = isEscapeDown;
 

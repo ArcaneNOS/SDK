@@ -45,6 +45,7 @@ public:
 	void setSlot(int16_t Slot) noexcept { slot = Slot; }
 	void setIconProperties(IconProperties* IconProperties) noexcept { image = IconProperties; }
 	void setImageIf(int8_t Value) noexcept { imageIf = Value; }
+	void setResized(bool Value) noexcept { resized = Value; }
 
 	IconProperties* getIconProperties() noexcept { return image; }
 

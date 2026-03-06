@@ -9,12 +9,13 @@ enum class AddressId : uint32_t {
 	Singleton_TNTConsignmentWidget,
 	Singleton_TNTCItemDataList,
 
-	// Widgets (5)
+	// Widgets (6)
 	Widget_TNTGameOptionWidget,
 	Widget_TNTMonsterSummaryInfoWidget,
 	Widget_TNTNewCharacterSkillInfoWidget,
 	Widget_TNTNewCharacterStandardInfoWidget,
 	Widget_TNTQuickSlotWidget,
+	Widget_TMissionInfoWidget,
 
 	// Packet hooks (3)
 	Hook_PacketSend,
@@ -73,9 +74,13 @@ enum class AddressId : uint32_t {
 	Hook_WinsockSend,
 	Hook_WinsockRecv,
 
-	// Function pointers (2)
+	// Function pointers (5)
 	Func_ScrollBarNext,
 	Func_ScrollBarPrevious,
+	Func_MissionWidgetHandlePacket,
+	Func_MissionTextWidgetSetText,
+	Func_MissionWidgetSetDescription,
+	Func_MissionWidgetRefreshDescription,
 
 	_COUNT
 };

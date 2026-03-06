@@ -32,10 +32,14 @@ public:
 
 	[[nodiscard]] explicit ScrollBar(TLBSWidget* Parent, Border Border, SubCallback Cb, IndexType MaxSimultaneousShownItems) noexcept;
 	void SetCurrentItemsNumber(IndexType Value) noexcept;
+	void SetCurrentIndex(IndexType Value, bool Notify = false) noexcept;
+	[[nodiscard]] IndexType GetCurrentIndex() const noexcept { return scrollTrack != nullptr ? scrollTrack->getCurrentIndex() : 0; }
 
 private:
 	void updateScrollStep();
 	void updateScrollThumbPadding();
+	void updateScrollThumbPosition();
+	void emitIndexChanged(IndexType index) noexcept;
 
 	bool canScroll();
 
@@ -45,7 +49,8 @@ private:
 	TEWGraphicButtonWidget* buttonNext;
 	TEWGraphicButtonWidget* buttonPrevious;
 
-	SubCallback cb, cbButton;
+	SubCallback cb;
+	SubCallback directCb;
 
 	IndexType currentItemsNumber{ 0 };
 	IndexType maxSimultaneousShownItems{ 0 };

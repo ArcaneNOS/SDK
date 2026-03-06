@@ -2,6 +2,7 @@
 #include "ClientModding.h"
 #include "ExampleRatufuWidget.h"
 #include "ArkWidget.h"
+#include "MissionWidget.h"
 #include <cstdint>
 
 class Example : public ClientModding // We need to inherit from ClientModding
@@ -17,5 +18,6 @@ private:
 
 	ExampleRatufuWidget ratufuWidget;
 	ArkWidget arkWidget;
+	MissionWidget missionWidget;
 	bool wasEscapeDown{ false };
 };

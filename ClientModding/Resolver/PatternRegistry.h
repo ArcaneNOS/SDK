@@ -27,7 +27,7 @@ class PatternRegistry
 		static const PatternRegistryEntry kEntries[] = {
 
 			// ================================================================
-			// Widgets (5) - UI widget instance pointers
+			// Widgets (6) - UI widget instance pointers
 			// ================================================================
 
 			{ AddressId::Widget_TNTGameOptionWidget, "TNTGameOptionWidget", false,
@@ -49,6 +49,10 @@ class PatternRegistry
 			{ AddressId::Widget_TNTQuickSlotWidget, "TNTQuickSlotWidget", false,
 				{ "\xa1\x00\x00\x00\x00\x8b\x00\x8b\x13\xe8\x00\x00\x00\x00\xa1",
 				  "x????xxxxx????x", 1, AddressId::_COUNT }, 3 },
+
+			{ AddressId::Widget_TMissionInfoWidget, "TMissionInfoWidget", false,
+				{ "\xA1\x00\x00\x00\x00\x8B\x00\xE8\x00\x00\x00\x00\xC3",
+				  "x????xxx????x", 1, AddressId::_COUNT }, 2 },
 
 			// ================================================================
 			// Packet hooks (3) - send/receive interception
@@ -220,7 +224,7 @@ class PatternRegistry
 				  "xxxxxxxxxx", 0, AddressId::_COUNT }, 0 },
 
 			// ================================================================
-			// Function pointers (2) - scrollbar button callbacks
+			// Function pointers (5) - scrollbar and mission widget callbacks
 			// ================================================================
 
 			{ AddressId::Func_ScrollBarNext, "ScrollBarNext", false,
@@ -230,6 +234,22 @@ class PatternRegistry
 			{ AddressId::Func_ScrollBarPrevious, "ScrollBarPrevious", false,
 				{ "\x89\x9E\xBC\x00\x00\x00\xC7\x86\xB8\x00\x00\x00\x00\x00\x00\x00\x8B\x8B\xF8\x00\x00\x00\xB2\x01",
 				  "xxxxxxxxxxxx????xxxxxxxx", 12, AddressId::_COUNT }, 1 },
+
+			{ AddressId::Func_MissionWidgetHandlePacket, "MissionWidgetHandlePacket", true,
+				{ "\x55\x8B\xEC\xB9\x12\x00\x00\x00\x6A\x00\x6A\x00\x49\x75\xF9\x51\x53\x56\x57\x89\x55\xFC\x8B\xD8\xB9\x03\x00\x00\x00\x8D\x45\xD4\x8B\x15\x00\x00\x00\x00\xE8\x00\x00\x00\x00\x33\xC0\x55\x68\x00\x00\x00\x00\x64\xFF\x30\x64\x89\x20\x8B\x45\xFC\x8B\x10\xFF\x52\x14\x83\xF8\x13\x0F\x8C",
+				  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx????x????xxxx????xxxxxxxxxxxxxxxxxxx", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Func_MissionTextWidgetSetText, "MissionTextWidgetSetText", true,
+				{ "\x55\x8B\xEC\x6A\x00\x6A\x00\x53\x56\x8B\xF2\x8B\xD8\x33\xC0\x55\x68\xA4\x1C\x4A\x00\x64\xFF\x30\x64\x89\x20\x8D\x83\x80\x00\x00\x00\x8B\xD6\xE8",
+				  "xxxxxxxxxxxxxxxxx????xxxxxxxxxxxxxxx????", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Func_MissionWidgetSetDescription, "MissionWidgetSetDescription", true,
+				{ "\x55\x8B\xEC\x83\xC4\xF8\x53\x56\x33\xC9\x89\x4D\xF8\x89\x55\xFC\x8B\xD8\x8B\x45\xFC\xE8\x00\x00\x00\x00\x33\xC0\x55\x68\x00\x00\x00\x00\x64\xFF\x30\x64\x89\x20\x6A\x01\x6A\x00\x6A\x00\x8D\x45\xF8\x8B\x55\xFC\xE8\x00\x00\x00\x00\x8B\x4D\xF8\x8B\xB3\x74\x01\x00\x00\x8D\x56\x75\x8B\xC6\xE8\x00\x00\x00\x00\x8B\xC3\xE8\x00\x00\x00\x00\x33\xC0\x5A\x59\x59\x64\x89\x10\x68\x00\x00\x00\x00",
+				  "xxxxxxxxxxxxxxxxxxxxxx????xxxx????xxxxxxxxxxxxxxxxxxx????xxxxxxxxxxxxxxx????xxx????xxxxxxxxx????", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Func_MissionWidgetRefreshDescription, "MissionWidgetRefreshDescription", true,
+				{ "\x53\x8B\xD8\x8B\x83\x74\x01\x00\x00\x8B\x10\xFF\x52\x5C\x8B\x83\x70\x01\x00\x00\x8B\x40\x70\x33\xD2\xE8\x42\x88\xEA\xFF\x5B\xC3",
+				  "xxxxxxxxxxxxxxxxxxxxxxxxxx????xx", 0, AddressId::_COUNT }, 0 },
 		};
 
 		static Registry r = { kEntries, sizeof(kEntries) / sizeof(kEntries[0]) };

@@ -84,6 +84,9 @@ public:
 	void setAcceptDrop(bool accept) { *reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(this) + 0xD2) = accept ? 1 : 0; }
 	bool isAcceptDrop() const { return *reinterpret_cast<const uint8_t*>(reinterpret_cast<const uint8_t*>(this) + 0xD2) != 0; }
 
+	void setNativeActiveFlag(bool active) { *reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(this) + 0xD3) = active ? 1 : 0; }
+	bool hasNativeActiveFlag() const { return *reinterpret_cast<const uint8_t*>(reinterpret_cast<const uint8_t*>(this) + 0xD3) != 0; }
+
 	// --- Filter ---
 
 	void setFilter(Bgra Filter) { filter = Filter; }
