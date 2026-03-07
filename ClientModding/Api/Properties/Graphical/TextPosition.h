@@ -38,6 +38,7 @@ public:
 
 	const int16_t getX() const { return x; }
 	const int16_t getY() const { return y; }
+	const int16_t getPxPerLine() const { return pxPerLine; }
 	wchar_t* getText() const { return text; }
 	void setText(wchar_t* Text) { text = Text; }
 	void setVisible(bool Visible) { isVisible = Visible; }
