@@ -28,6 +28,7 @@ private:
 	void makeBeautiful();
 	void makeMainWidgetBeautiful();
 	void makeCharacterWidgetBeautiful();
+	void makeCompanionWidgetsBeautiful();
 
 private:
 	TNTNewCharacterStandardInfoWidget* characterStandardInfoWidget;

@@ -37,17 +37,61 @@ namespace
     constexpr uintptr_t kSpGlowEffect1Offset = 0xA224;
     constexpr uintptr_t kSpGlowEffect2Offset = 0xA228;
     constexpr uintptr_t kPlayerStatIconsBaseOffset = 0x248; // FUN_00659f40: 15 middle icons, skips 2 and 5.
+    constexpr uintptr_t kPartnerInfoLabelsOffset = 0x334; // Ghidra: FUN_0064e264 @ 0x006516D2.
+    constexpr uintptr_t kPartnerEquipmentIconsBaseOffset = 0x338; // 2 companion equipment icons.
+    constexpr uintptr_t kPartnerTopWidgetsBaseOffset = 0x340; // 6 small companion right-section widgets.
+    constexpr uintptr_t kPartnerEquipmentPanelsBaseOffset = 0x358; // 2 companion equipment slot panels.
+    constexpr uintptr_t kPartnerLowerRightIconsBaseOffset = 0x390; // 36 lower-right companion icons.
+    constexpr uintptr_t kPartnerRightPanelsBaseOffset = 0x420; // 10 right-side companion panels.
+    constexpr uintptr_t kPartnerSpecialistIconsBaseOffset = 0x448; // 12 specialist icons, one per partner.
+    constexpr uintptr_t kPartnerRightValueLabelsBaseOffset = 0x488; // 2 right-side companion labels.
+    constexpr uintptr_t kPartnerRightColumnIconsBaseOffset = 0x544; // 24 companion icons for the right-most top/mid slot column.
+    constexpr uintptr_t kPartnerDropdownButtonsBaseOffset = 0x49C; // 4 left-side dropdown state buttons.
+    constexpr uintptr_t kPartnerDropdownArrowOffset = 0x4AC; // left-side dropdown arrow button.
+    constexpr uintptr_t kPartnerRightButtonsBaseOffset = 0x4B4; // 36 right-side companion widgets.
+    constexpr uintptr_t kPartnerLowerRightButtonsBaseOffset = 0x5A4; // 36 lower-right companion widgets.
+    constexpr uintptr_t kPartnerUpperRightIconsBaseOffset = 0x634; // 24 upper-right companion icons.
+    constexpr uintptr_t kPartnerSkillIconsBaseOffset = 0x694; // 24 right-side companion icons.
+    constexpr uintptr_t kPartnerStatIconsBaseOffset = 0x6F4; // 12 companion stat/resistance icons.
+    constexpr uintptr_t kPetInfoLabelsOffset = 0x72C; // Ghidra: FUN_0064e264 @ 0x00653111.
+    constexpr uintptr_t kPetStatIconsBaseOffset = 0x734; // second 12-icon companion stat/resistance strip.
     constexpr int kResistanceIconStartIndex = 11; // last 4 entries in the 15-item icon array.
     constexpr int kMiddlePanelIconCountBeforeResistance = 11; // first 11 slots are the vertical icon strip shown on the left of the center panel.
     constexpr int kLeftSectionHeaderWidgetCount = 5;
+    constexpr int kMateMiddlePanelIconCountBeforeResistance = 8; // companion strip: 8 stat rows, then 4 resistance icons.
+    constexpr int kMateResistanceIconStartIndex = 8;
+    constexpr int kPartnerEquipmentIconCount = 2;
+    constexpr int kPartnerTopWidgetCount = 6;
+    constexpr int kPartnerEquipmentPanelCount = 2;
+    constexpr int kPartnerLowerRightIconCount = 36;
+    constexpr int kPartnerRightPanelCount = 10;
+    constexpr int kPartnerSpecialistIconCount = 12;
+    constexpr int kPartnerRightValueLabelCount = 2;
+    constexpr int kPartnerDropdownButtonCount = 4;
+    constexpr int kPartnerRightColumnIconCount = 24;
+    constexpr int kPartnerRightButtonCount = 36;
+    constexpr int kPartnerLowerRightButtonCount = 36;
+    constexpr int kPartnerUpperRightIconCount = 24;
+    constexpr int kPartnerSkillIconCount = 24;
 
     constexpr int kEquipmentWidgetCount = 18 * 2;
     constexpr std::uint16_t kMiddleTextMinX = 0x100;
     constexpr std::uint16_t kMiddleTextMaxX = 0x190;
     constexpr std::uint16_t kOrigLeftPanelX = 0x67;
     constexpr std::uint16_t kOrigLeftPanelWidth = 0x85;
+    constexpr std::uint16_t kOrigInfoLabelsWidth = 0x233;
     constexpr std::uint16_t kOrigCenterPanelX = 0xED;
+    constexpr std::uint16_t kOrigRightPanelX = 0x17D;
     constexpr std::uint16_t kOrigMiddleIconX = 0xF3;
+    constexpr std::uint16_t kOrigMateResistanceRightX = 0x135;
+    constexpr std::uint16_t kOrigPartnerTitleX = 0x187;
+    constexpr std::uint16_t kOrigPartnerFooterX = 0x168;
+    constexpr std::uint16_t kOrigPartnerTitleY = 0x32;
+    constexpr std::uint16_t kOrigPartnerSpecialistTitleY = 0xAF;
+    constexpr std::uint16_t kOrigPartnerAgilityY = 0x143;
+    constexpr std::uint16_t kOrigPartnerTitlePx = 0x96;
+    constexpr std::uint16_t kOrigPartnerWideRightPx = 0xC8;
+    constexpr std::int16_t kPartnerRightTextPaddingX = 4;
     constexpr std::int16_t kMiddleIconInsetX = kOrigMiddleIconX - kOrigCenterPanelX; // keep the icon strip 6px from the center panel border.
 
     // Uniform shift for center-column text X positions: panel shift + half the panel expansion.
@@ -93,6 +137,8 @@ namespace
     {
         return *(T**)((uintptr_t)base + offset);
     }
+
+    void alignPartnerInfoTextFallback(TNTNewCharacterStandardInfoWidget* widget, TEWLabels* labels);
 
     inline bool isWidgetType(TLBSWidget* widget, uint32_t expectedVTable)
     {
@@ -209,6 +255,24 @@ namespace
         }
     }
 
+    void centerMateResistanceIcons(TNTNewCharacterStandardInfoWidget* widget, uintptr_t iconBaseOffset)
+    {
+        if (widget == nullptr) return;
+
+        for (int i = 0; i < 4; i++)
+        {
+            auto* icon = readPtr<TNTIconWidget>(
+                widget,
+                iconBaseOffset + static_cast<uintptr_t>((kMateResistanceIconStartIndex + i) * 4));
+            if (icon == nullptr) continue;
+
+            const auto currentX = static_cast<std::uint16_t>(icon->getBorder().topLeftX);
+            if (currentX != kOrigMiddleIconX && currentX != kOrigMateResistanceRightX) continue;
+
+            icon->moveWidget(kTextPositionShiftX, 0);
+        }
+    }
+
     void pinMiddleStatIconsToPanelLeft(TNTNewCharacterStandardInfoWidget* widget)
     {
         if (widget == nullptr) return;
@@ -224,6 +288,30 @@ namespace
             auto* icon = readPtr<TNTIconWidget>(
                 widget,
                 kPlayerStatIconsBaseOffset + static_cast<uintptr_t>(i * 4));
+            if (icon == nullptr) continue;
+
+            const auto currentIconX = icon->getBorder().topLeftX;
+            if (currentIconX == desiredIconX) continue;
+
+            icon->moveWidget(static_cast<std::int16_t>(desiredIconX - currentIconX), 0);
+        }
+    }
+
+    void pinMateStatIconsToPanelLeft(TNTNewCharacterStandardInfoWidget* widget, uintptr_t iconBaseOffset)
+    {
+        if (widget == nullptr) return;
+
+        auto* centerPanel = readPtr<TEWCustomPanelWidget>(widget, kCenterPanelOffset);
+        if (centerPanel == nullptr) return;
+
+        const auto desiredIconX = static_cast<std::int16_t>(centerPanel->getBorder().topLeftX + kMiddleIconInsetX);
+        for (int i = 0; i < kMateMiddlePanelIconCountBeforeResistance; i++)
+        {
+            if (i == 2) continue;
+
+            auto* icon = readPtr<TNTIconWidget>(
+                widget,
+                iconBaseOffset + static_cast<uintptr_t>(i * 4));
             if (icon == nullptr) continue;
 
             const auto currentIconX = icon->getBorder().topLeftX;
@@ -372,6 +460,29 @@ namespace
         return true;
     }
 
+    void recenterMateLeftTextFallback(TNTNewCharacterStandardInfoWidget* widget, TEWLabels* labels)
+    {
+        if (widget == nullptr || labels == nullptr) return;
+
+        auto* leftPanel = readPtr<TLBSWidget>(widget, kLeftPanelOffset);
+        if (leftPanel == nullptr) return;
+
+        auto leftPanelBorder = leftPanel->getBorder();
+        const auto desiredLeftTextX = static_cast<std::int16_t>(leftPanelBorder.topLeftX + kLeftTextInsetX);
+        const auto desiredLeftTextPx = static_cast<std::int16_t>(leftPanelBorder.getWidth() - (kLeftTextInsetX * 2));
+
+        const auto lineCount = static_cast<int>(labels->getNLines());
+        for (int i = 0; i < lineCount; i++)
+        {
+            auto* textPosition = labels->getTextPosition(i);
+            if (textPosition == nullptr) continue;
+            if (static_cast<std::uint16_t>(textPosition->getX()) >= kMiddleTextMinX) continue;
+
+            textPosition->setX(desiredLeftTextX);
+            textPosition->setPxPerLine(desiredLeftTextPx);
+        }
+    }
+
     void recenterLeftTextFallback(TNTNewCharacterStandardInfoWidget* widget, TEWLabels* labels)
     {
         if (widget == nullptr || labels == nullptr) return;
@@ -472,6 +583,317 @@ namespace
         }
 
         resizeLeftSectionWidgets(widget);
+    }
+
+    void expandInfoLabelCanvases(TNTNewCharacterStandardInfoWidget* widget)
+    {
+        if (widget == nullptr) return;
+
+        constexpr uintptr_t kLabelOffsets[] = {
+            kColoredLabelsOffset,
+            kPlayerInfoLabelsOffset,
+            kPartnerInfoLabelsOffset,
+            kPetInfoLabelsOffset,
+        };
+
+        for (uintptr_t offset : kLabelOffsets)
+        {
+            auto* labels = readPtr<TEWLabels>(widget, offset);
+            if (labels == nullptr) continue;
+
+            const auto currentWidth = labels->getWidth();
+            const auto desiredWidth = static_cast<int>(kOrigInfoLabelsWidth + kMainShiftX);
+            if (currentWidth < desiredWidth)
+            {
+                labels->incrementSize(static_cast<std::int16_t>(desiredWidth - currentWidth), 0);
+            }
+        }
+    }
+
+    void refreshDynamicCompanionTextLayout(TNTNewCharacterStandardInfoWidget* widget)
+    {
+        if (widget == nullptr) return;
+
+        expandInfoLabelCanvases(widget);
+
+        auto* partnerInfoLabels = readPtr<TEWLabels>(widget, kPartnerInfoLabelsOffset);
+        alignPartnerInfoTextFallback(widget, partnerInfoLabels);
+    }
+
+    void moveWidgetArrayIfInOldRightSection(
+        TNTNewCharacterStandardInfoWidget* widget,
+        uintptr_t baseOffset,
+        int count)
+    {
+        if (widget == nullptr) return;
+
+        auto** widgets = reinterpret_cast<TLBSWidget**>((uintptr_t)widget + baseOffset);
+        for (int i = 0; i < count; i++)
+        {
+            auto* current = widgets[i];
+            if (current == nullptr) continue;
+
+            const auto currentX = static_cast<std::uint16_t>(current->getBorder().topLeftX);
+            if (currentX < kOrigRightPanelX || currentX >= (kOrigRightPanelX + kRightSectionShiftX)) continue;
+
+            current->moveWidget(kRightSectionShiftX, 0);
+        }
+    }
+
+    void centerPartnerDropdownFallback(TNTNewCharacterStandardInfoWidget* widget)
+    {
+        if (widget == nullptr) return;
+
+        auto* container = readPtr<TLBSWidget>(widget, kLeftStatsPanelOffset);
+        if (container == nullptr)
+        {
+            container = readPtr<TLBSWidget>(widget, kLeftPanelOffset);
+        }
+        if (container == nullptr) return;
+
+        auto** dropdownButtons = reinterpret_cast<TEWButtonWidget**>((uintptr_t)widget + kPartnerDropdownButtonsBaseOffset);
+        auto* anchorButton = dropdownButtons[0];
+        auto* arrowButton = readPtr<TEWGraphicButtonWidget>(widget, kPartnerDropdownArrowOffset);
+        if (anchorButton == nullptr) return;
+
+        auto anchorBorder = anchorButton->getBorder();
+        auto arrowBorder = arrowButton != nullptr ? arrowButton->getBorder() : Border{};
+        const auto buttonWidth = static_cast<std::int16_t>(anchorBorder.botRightX - anchorBorder.topLeftX);
+        const auto arrowWidth = arrowButton != nullptr
+            ? static_cast<std::int16_t>(arrowBorder.botRightX - arrowBorder.topLeftX)
+            : static_cast<std::int16_t>(0);
+        const auto gapWidth = arrowButton != nullptr
+            ? static_cast<std::int16_t>(arrowBorder.topLeftX - anchorBorder.botRightX)
+            : static_cast<std::int16_t>(0);
+
+        auto containerBorder = container->getBorder();
+        const auto totalWidth = static_cast<std::int16_t>(buttonWidth + gapWidth + arrowWidth);
+        const auto desiredButtonX = static_cast<std::int16_t>(
+            containerBorder.topLeftX +
+            (((containerBorder.botRightX - containerBorder.topLeftX) - totalWidth) / 2));
+        const auto deltaX = static_cast<std::int16_t>(desiredButtonX - anchorBorder.topLeftX);
+
+        if (deltaX != 0)
+        {
+            for (int i = 0; i < kPartnerDropdownButtonCount; i++)
+            {
+                auto* button = dropdownButtons[i];
+                if (button != nullptr)
+                {
+                    button->moveWidget(deltaX, 0);
+                }
+            }
+        }
+
+        if (arrowButton != nullptr)
+        {
+            const auto desiredArrowX = static_cast<std::int16_t>(desiredButtonX + buttonWidth + gapWidth);
+            const auto arrowDeltaX = static_cast<std::int16_t>(desiredArrowX - arrowBorder.topLeftX);
+            if (arrowDeltaX != 0)
+            {
+                arrowButton->moveWidget(arrowDeltaX, 0);
+            }
+        }
+    }
+
+    TLBSWidget* readIndexedWidget(TNTNewCharacterStandardInfoWidget* widget, uintptr_t baseOffset, int index)
+    {
+        if (widget == nullptr) return nullptr;
+        return readPtr<TLBSWidget>(widget, baseOffset + static_cast<uintptr_t>(index * 4));
+    }
+
+    bool getPanelGroupBounds(
+        TNTNewCharacterStandardInfoWidget* widget,
+        const int* panelIndices,
+        int panelIndexCount,
+        Border& bounds)
+    {
+        bool hasAnyPanel = false;
+        for (int i = 0; i < panelIndexCount; i++)
+        {
+            auto* panel = readIndexedWidget(widget, kPartnerRightPanelsBaseOffset, panelIndices[i]);
+            if (panel == nullptr) continue;
+
+            const auto border = panel->getBorder();
+            if (!hasAnyPanel)
+            {
+                bounds = border;
+                hasAnyPanel = true;
+                continue;
+            }
+
+            if (border.topLeftX < bounds.topLeftX) bounds.topLeftX = border.topLeftX;
+            if (border.topLeftY < bounds.topLeftY) bounds.topLeftY = border.topLeftY;
+            if (border.botRightX > bounds.botRightX) bounds.botRightX = border.botRightX;
+            if (border.botRightY > bounds.botRightY) bounds.botRightY = border.botRightY;
+        }
+
+        return hasAnyPanel;
+    }
+
+    void centerTextPositionInBounds(TextPosition* textPosition, const Border& bounds)
+    {
+        if (textPosition == nullptr) return;
+
+        const auto width = static_cast<std::int16_t>(bounds.botRightX - bounds.topLeftX);
+        if (width <= 0) return;
+
+        auto desiredPx = static_cast<std::int16_t>(
+            measureTextWidthPx(textPosition->getText()) + (kPartnerRightTextPaddingX * 2));
+        if (desiredPx <= 0)
+        {
+            desiredPx = textPosition->getPxPerLine();
+        }
+
+        const auto desiredX = static_cast<std::int16_t>(
+            bounds.topLeftX + ((width - desiredPx) / 2));
+        textPosition->setX(desiredX);
+        textPosition->setPxPerLine(desiredPx);
+    }
+
+    void leftAlignTextPositionToBoundsStart(TextPosition* textPosition, const Border& bounds)
+    {
+        if (textPosition == nullptr) return;
+
+        const auto width = static_cast<std::int16_t>(bounds.botRightX - bounds.topLeftX);
+        if (width <= 0) return;
+
+        auto desiredPx = static_cast<std::int16_t>(measureTextWidthPx(textPosition->getText()));
+        if (desiredPx <= 0)
+        {
+            desiredPx = textPosition->getPxPerLine();
+        }
+
+        textPosition->setX(bounds.topLeftX);
+        textPosition->setPxPerLine(desiredPx);
+    }
+
+    void alignPartnerInfoTextFallback(TNTNewCharacterStandardInfoWidget* widget, TEWLabels* labels)
+    {
+        if (widget == nullptr || labels == nullptr) return;
+
+        static const int kTopSlotPanelIndices[] = { 0, 1, 8 };
+        static const int kBottomSlotPanelIndices[] = { 4, 5, 6 };
+        static const int kSpecialistPanelIndices[] = { 7 };
+
+        Border topSlotBounds{};
+        Border bottomSlotBounds{};
+        Border specialistBounds{};
+        const bool hasTopSlotBounds = getPanelGroupBounds(widget, kTopSlotPanelIndices, 3, topSlotBounds);
+        const bool hasBottomSlotBounds = getPanelGroupBounds(widget, kBottomSlotPanelIndices, 3, bottomSlotBounds);
+        const bool hasSpecialistBounds = getPanelGroupBounds(widget, kSpecialistPanelIndices, 1, specialistBounds);
+
+        const auto lineCount = static_cast<int>(labels->getNLines());
+        for (int i = 0; i < lineCount; i++)
+        {
+            auto* textPosition = labels->getTextPosition(i);
+            if (textPosition == nullptr) continue;
+
+            const auto x = static_cast<std::uint16_t>(textPosition->getX());
+            const auto y = static_cast<std::uint16_t>(textPosition->getY());
+
+            if (y == kOrigPartnerTitleY &&
+                hasTopSlotBounds)
+            {
+                leftAlignTextPositionToBoundsStart(textPosition, topSlotBounds);
+                continue;
+            }
+
+            if (y == kOrigPartnerSpecialistTitleY &&
+                hasSpecialistBounds)
+            {
+                centerTextPositionInBounds(textPosition, specialistBounds);
+                continue;
+            }
+
+            if (y == kOrigPartnerAgilityY &&
+                hasBottomSlotBounds)
+            {
+                centerTextPositionInBounds(textPosition, bottomSlotBounds);
+                continue;
+            }
+
+            if (x == kOrigStatX || x == kOrigIndentedX || x == kOrigBottomLeftX || x == kOrigBottomRightX)
+            {
+                textPosition->setX(static_cast<std::int16_t>(x + kTextPositionShiftX));
+            }
+        }
+    }
+
+    void alignVisiblePartnerIconsToPanels(
+        TNTNewCharacterStandardInfoWidget* widget,
+        uintptr_t iconBaseOffset,
+        int iconCount,
+        const int* panelIndices,
+        int panelIndexCount,
+        bool centerInsidePanel)
+    {
+        if (widget == nullptr || panelIndices == nullptr || panelIndexCount <= 0) return;
+
+        Border panelBorders[3]{};
+        bool panelUsed[3]{};
+        const int boundedPanelCount = panelIndexCount > 3 ? 3 : panelIndexCount;
+
+        for (int i = 0; i < boundedPanelCount; i++)
+        {
+            auto* panel = readIndexedWidget(widget, kPartnerRightPanelsBaseOffset, panelIndices[i]);
+            if (panel != nullptr)
+            {
+                panelBorders[i] = panel->getBorder();
+            }
+        }
+
+        auto** icons = reinterpret_cast<TNTIconWidget**>((uintptr_t)widget + iconBaseOffset);
+        for (int i = 0; i < iconCount; i++)
+        {
+            auto* icon = icons[i];
+            if (icon == nullptr || !icon->isVisible()) continue;
+
+            const auto iconBorder = icon->getBorder();
+            int bestPanelSlot = -1;
+            long bestDistance = LONG_MAX;
+
+            for (int panelSlot = 0; panelSlot < boundedPanelCount; panelSlot++)
+            {
+                if (panelUsed[panelSlot]) continue;
+
+                const auto& panelBorder = panelBorders[panelSlot];
+                if (panelBorder.botRightX <= panelBorder.topLeftX || panelBorder.botRightY <= panelBorder.topLeftY) continue;
+
+                const auto deltaX = static_cast<long>(iconBorder.topLeftX) - static_cast<long>(panelBorder.topLeftX);
+                const auto deltaY = static_cast<long>(iconBorder.topLeftY) - static_cast<long>(panelBorder.topLeftY);
+                const auto distance = (deltaX * deltaX) + (deltaY * deltaY);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestPanelSlot = panelSlot;
+                }
+            }
+
+            if (bestPanelSlot < 0) continue;
+
+            panelUsed[bestPanelSlot] = true;
+            const auto& panelBorder = panelBorders[bestPanelSlot];
+            const auto iconWidth = static_cast<std::int16_t>(iconBorder.botRightX - iconBorder.topLeftX);
+            const auto iconHeight = static_cast<std::int16_t>(iconBorder.botRightY - iconBorder.topLeftY);
+            const auto panelWidth = static_cast<std::int16_t>(panelBorder.botRightX - panelBorder.topLeftX);
+            const auto panelHeight = static_cast<std::int16_t>(panelBorder.botRightY - panelBorder.topLeftY);
+
+            std::int16_t desiredX = panelBorder.topLeftX;
+            std::int16_t desiredY = panelBorder.topLeftY;
+            if (centerInsidePanel)
+            {
+                desiredX = static_cast<std::int16_t>(panelBorder.topLeftX + ((panelWidth - iconWidth) / 2));
+                desiredY = static_cast<std::int16_t>(panelBorder.topLeftY + ((panelHeight - iconHeight) / 2));
+            }
+
+            const auto moveX = static_cast<std::int16_t>(desiredX - iconBorder.topLeftX);
+            const auto moveY = static_cast<std::int16_t>(desiredY - iconBorder.topLeftY);
+            if (moveX != 0 || moveY != 0)
+            {
+                icon->moveWidget(moveX, moveY);
+            }
+        }
     }
 
     // Scan a code region for TextPosition X-value writes in the constructor.
@@ -724,6 +1146,7 @@ void NewCharacterStandardInfoWidget::tick()
     if (getCurrentTabIndex() != kCharacterTabIndex) return;
 
     makeBeautiful();
+    refreshDynamicCompanionTextLayout(characterStandardInfoWidget);
 }
 
 uint8_t NewCharacterStandardInfoWidget::getCurrentTabIndex() const
@@ -747,7 +1170,9 @@ void NewCharacterStandardInfoWidget::makeBeautiful()
     {
         makeMainWidgetBeautiful();
     }
+    expandInfoLabelCanvases(characterStandardInfoWidget);
     makeCharacterWidgetBeautiful();
+    makeCompanionWidgetsBeautiful();
     beautifiedWidget = widgetAddress;
 }
 
@@ -780,6 +1205,16 @@ void NewCharacterStandardInfoWidget::makeMainWidgetBeautiful()
     if (isWidgetType(questionButton, buttonVTable)) questionButton->moveWidget(kMainShiftX, 0);
     if (isWidgetType(rightPanel, panelVTable)) rightPanel->moveWidget(kRightSectionShiftX, 0);
     if (isWidgetType(centerPanel, panelVTable)) centerPanel->incrementSize(kCenterPanelGrowX, 0);
+
+    auto* coloredLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kColoredLabelsOffset);
+    auto* playerInfoLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kPlayerInfoLabelsOffset);
+    auto* partnerInfoLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kPartnerInfoLabelsOffset);
+    auto* petInfoLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kPetInfoLabelsOffset);
+
+    if (coloredLabels != nullptr) coloredLabels->incrementSize(kMainShiftX, 0);
+    if (playerInfoLabels != nullptr) playerInfoLabels->incrementSize(kMainShiftX, 0);
+    if (partnerInfoLabels != nullptr) partnerInfoLabels->incrementSize(kMainShiftX, 0);
+    if (petInfoLabels != nullptr) petInfoLabels->incrementSize(kMainShiftX, 0);
 
     Logger::Log("CharacterInfo resize main=%d->%d center=%d->%d",
         oldMainWidth,
@@ -814,6 +1249,82 @@ void NewCharacterStandardInfoWidget::makeCharacterWidgetBeautiful()
     pinMiddleStatIconsToPanelLeft(characterStandardInfoWidget);
     centerMiddleTextFallback(playerInfoLabels);
     centerResistanceIcons(characterStandardInfoWidget);
+}
+
+void NewCharacterStandardInfoWidget::makeCompanionWidgetsBeautiful()
+{
+    static const int kPartnerEquipmentPanelIndices[] = { 0, 1 };
+    static const int kPartnerResistancePanelIndices[] = { 2, 3 };
+    static const int kPartnerRightColumnPanelIndices[] = { 8, 9 };
+    static const int kPartnerSkillPanelIndices[] = { 4, 5, 6 };
+    static const int kPartnerSpecialistPanelIndices[] = { 7 };
+
+    beautifyLeftAndCenterPanels(characterStandardInfoWidget);
+
+    auto* partnerInfoLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kPartnerInfoLabelsOffset);
+    auto* petInfoLabels = readPtr<TEWLabels>(characterStandardInfoWidget, kPetInfoLabelsOffset);
+
+    recenterMateLeftTextFallback(characterStandardInfoWidget, partnerInfoLabels);
+    recenterMateLeftTextFallback(characterStandardInfoWidget, petInfoLabels);
+    centerMiddleTextFallback(petInfoLabels);
+
+    pinMateStatIconsToPanelLeft(characterStandardInfoWidget, kPartnerStatIconsBaseOffset);
+    pinMateStatIconsToPanelLeft(characterStandardInfoWidget, kPetStatIconsBaseOffset);
+    centerMateResistanceIcons(characterStandardInfoWidget, kPartnerStatIconsBaseOffset);
+    centerMateResistanceIcons(characterStandardInfoWidget, kPetStatIconsBaseOffset);
+
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerEquipmentIconsBaseOffset, kPartnerEquipmentIconCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerTopWidgetsBaseOffset, kPartnerTopWidgetCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerEquipmentPanelsBaseOffset, kPartnerEquipmentPanelCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerLowerRightIconsBaseOffset, kPartnerLowerRightIconCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerRightPanelsBaseOffset, kPartnerRightPanelCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerSpecialistIconsBaseOffset, kPartnerSpecialistIconCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerRightValueLabelsBaseOffset, kPartnerRightValueLabelCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerRightColumnIconsBaseOffset, kPartnerRightColumnIconCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerRightButtonsBaseOffset, kPartnerRightButtonCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerLowerRightButtonsBaseOffset, kPartnerLowerRightButtonCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerUpperRightIconsBaseOffset, kPartnerUpperRightIconCount);
+    moveWidgetArrayIfInOldRightSection(characterStandardInfoWidget, kPartnerSkillIconsBaseOffset, kPartnerSkillIconCount);
+
+    alignPartnerInfoTextFallback(characterStandardInfoWidget, partnerInfoLabels);
+
+    alignVisiblePartnerIconsToPanels(
+        characterStandardInfoWidget,
+        kPartnerUpperRightIconsBaseOffset,
+        kPartnerUpperRightIconCount,
+        kPartnerEquipmentPanelIndices,
+        2,
+        false);
+    alignVisiblePartnerIconsToPanels(
+        characterStandardInfoWidget,
+        kPartnerSkillIconsBaseOffset,
+        kPartnerSkillIconCount,
+        kPartnerResistancePanelIndices,
+        2,
+        false);
+    alignVisiblePartnerIconsToPanels(
+        characterStandardInfoWidget,
+        kPartnerRightColumnIconsBaseOffset,
+        kPartnerRightColumnIconCount,
+        kPartnerRightColumnPanelIndices,
+        2,
+        false);
+    alignVisiblePartnerIconsToPanels(
+        characterStandardInfoWidget,
+        kPartnerLowerRightIconsBaseOffset,
+        kPartnerLowerRightIconCount,
+        kPartnerSkillPanelIndices,
+        3,
+        false);
+    alignVisiblePartnerIconsToPanels(
+        characterStandardInfoWidget,
+        kPartnerSpecialistIconsBaseOffset,
+        kPartnerSpecialistIconCount,
+        kPartnerSpecialistPanelIndices,
+        1,
+        true);
+
+    centerPartnerDropdownFallback(characterStandardInfoWidget);
 }
 
 NewCharacterStandardInfoWidget::NewCharacterStandardInfoWidget()
