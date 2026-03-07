@@ -2,10 +2,12 @@
 
 #include <windows.h>
 #include <TlHelp32.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include "XorStr.h"
 #include "IntegrityCheck.h"
+#include "SecurityFailure.h"
 
 namespace AntiTamper
 {
@@ -15,7 +17,7 @@ namespace AntiTamper
 	static PFN_NtQueryInformationProcess pNtQueryInformationProcess = nullptr;
 	static PFN_NtSetInformationThread pNtSetInformationThread = nullptr;
 
-	static volatile bool g_running = false;
+	static std::atomic<bool> g_running{ false };
 	static HANDLE g_watchdogThread = nullptr;
 
 	static constexpr size_t MAX_MODULES = 256;
@@ -24,9 +26,7 @@ namespace AntiTamper
 	static wchar_t g_systemDir[MAX_PATH] = {};
 	static size_t g_systemDirLen = 0;
 
-	static uintptr_t g_gameTextBase = 0;
-	static size_t g_gameTextSize = 0;
-	static uint32_t g_gameBaseline = 0;
+	static void* g_gameState = nullptr;
 
 	static bool ResolveNtdll()
 	{
@@ -41,6 +41,27 @@ namespace AntiTamper
 		return pNtQueryInformationProcess && pNtSetInformationThread;
 	}
 
+	static bool IsSystemModulePath(const wchar_t* modulePath)
+	{
+		if (!modulePath || modulePath[0] == L'\0')
+			return false;
+
+		if (_wcsnicmp(modulePath, g_systemDir, g_systemDirLen) != 0)
+			return false;
+
+		wchar_t next = modulePath[g_systemDirLen];
+		return next == L'\\' || next == L'/' || next == L'\0';
+	}
+
+	static bool HasBackedModulePath(const wchar_t* modulePath)
+	{
+		if (!modulePath || modulePath[0] == L'\0')
+			return false;
+
+		DWORD attributes = GetFileAttributesW(modulePath);
+		return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+	}
+
 	static void CheckPEB()
 	{
 		BOOL beingDebugged = FALSE;
@@ -51,16 +72,16 @@ namespace AntiTamper
 			mov beingDebugged, eax
 		}
 		if (beingDebugged)
-			ExitProcess(0);
+			SecurityFailure::Trigger("PEB BeingDebugged flag set");
 	}
 
 	static void CheckDebugPort()
 	{
-		DWORD debugPort = 0;
+		ULONG_PTR debugPort = 0;
 		LONG status = pNtQueryInformationProcess(
 			GetCurrentProcess(), 0x7, &debugPort, sizeof(debugPort), nullptr);
 		if (status == 0 && debugPort != 0)
-			ExitProcess(0);
+			SecurityFailure::Trigger("Process debug port detected");
 	}
 
 	static void CheckDebugObjectHandle()
@@ -68,8 +89,11 @@ namespace AntiTamper
 		HANDLE debugObject = nullptr;
 		LONG status = pNtQueryInformationProcess(
 			GetCurrentProcess(), 0x1E, &debugObject, sizeof(debugObject), nullptr);
-		if (status == 0)
-			ExitProcess(0);
+		if (status == 0 && debugObject != nullptr)
+		{
+			CloseHandle(debugObject);
+			SecurityFailure::Trigger("Process debug object detected");
+		}
 	}
 
 	static void CheckHardwareBreakpoints()
@@ -94,7 +118,11 @@ namespace AntiTamper
 					FALSE, te.th32ThreadID);
 				if (!hThread) continue;
 
-				SuspendThread(hThread);
+				if (SuspendThread(hThread) == static_cast<DWORD>(-1))
+				{
+					CloseHandle(hThread);
+					continue;
+				}
 				CONTEXT ctx = {};
 				ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
 				if (GetThreadContext(hThread, &ctx))
@@ -104,7 +132,7 @@ namespace AntiTamper
 						ResumeThread(hThread);
 						CloseHandle(hThread);
 						CloseHandle(snap);
-						ExitProcess(0);
+						SecurityFailure::Trigger("Hardware breakpoint detected");
 					}
 				}
 				ResumeThread(hThread);
@@ -164,10 +192,12 @@ namespace AntiTamper
 
 				if (!known)
 				{
-					if (_wcsnicmp(me.szExePath, g_systemDir, g_systemDirLen) != 0)
+					// Late-loaded file-backed modules are common (overlays, IME, GPU hooks).
+					// Only fail if the module has no stable backing path at all.
+					if (!IsSystemModulePath(me.szExePath) && !HasBackedModulePath(me.szExePath))
 					{
 						CloseHandle(snap);
-						ExitProcess(0);
+						SecurityFailure::Trigger("Anonymous or non-file-backed module detected");
 					}
 					if (g_moduleCount < MAX_MODULES)
 						g_moduleBaseline[g_moduleCount++] = base;
@@ -181,40 +211,27 @@ namespace AntiTamper
 	static bool CaptureGameBaseline()
 	{
 		HMODULE hGame = GetModuleHandle(NULL);
-		if (!hGame) return false;
+		if (!hGame)
+			return false;
+		if (g_gameState != nullptr)
+			return true;
 
-		auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hGame);
-		if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+		IntegrityCheck::ProtectedModuleState* state = nullptr;
+		if (!IntegrityCheck::CreateRuntimeModuleState(hGame, state))
+			return false;
 
-		auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
-			reinterpret_cast<uint8_t*>(hGame) + dos->e_lfanew);
-		if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-
-		auto* section = IMAGE_FIRST_SECTION(nt);
-		for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
-		{
-			if (memcmp(section[i].Name, ".text", 5) == 0)
-			{
-				g_gameTextBase = reinterpret_cast<uintptr_t>(hGame)
-					+ section[i].VirtualAddress;
-				g_gameTextSize = section[i].Misc.VirtualSize;
-				g_gameBaseline = IntegrityCheck::HashFNV1a(
-					reinterpret_cast<const uint8_t*>(g_gameTextBase),
-					g_gameTextSize);
-				return true;
-			}
-		}
-		return false;
+		g_gameState = EncodePointer(state);
+		return true;
 	}
 
 	static void VerifyGameText()
 	{
-		if (!g_gameTextBase || !g_gameTextSize) return;
+		if (!g_gameState)
+			return;
 
-		uint32_t current = IntegrityCheck::HashFNV1a(
-			reinterpret_cast<const uint8_t*>(g_gameTextBase), g_gameTextSize);
-		if (current != g_gameBaseline)
-			ExitProcess(0);
+		auto* state = static_cast<IntegrityCheck::ProtectedModuleState*>(DecodePointer(g_gameState));
+		if (!IntegrityCheck::VerifyModuleState(state))
+			SecurityFailure::Trigger("Game text verification failed");
 	}
 
 	static DWORD WINAPI WatchdogProc(LPVOID)
@@ -222,7 +239,7 @@ namespace AntiTamper
 		if (pNtSetInformationThread)
 			pNtSetInformationThread(GetCurrentThread(), 0x11, nullptr, 0);
 
-		while (g_running)
+		while (g_running.load())
 		{
 			CheckPEB();
 			CheckDebugPort();
@@ -239,22 +256,24 @@ namespace AntiTamper
 
 	static bool Initialize()
 	{
-		if (!ResolveNtdll()) return false;
-		CaptureGameBaseline();
-		CaptureModuleSnapshot();
+		if (!ResolveNtdll())
+			return false;
 		return true;
 	}
 
 	static void StartWatchdog()
 	{
-		g_running = true;
+		CaptureModuleSnapshot();
+		if (!CaptureGameBaseline())
+			SecurityFailure::Record("Failed to capture game baseline; skipping game text verification");
+		g_running.store(true);
 		g_watchdogThread = CreateThread(
 			nullptr, 0, WatchdogProc, nullptr, 0, nullptr);
 	}
 
 	static void StopWatchdog()
 	{
-		g_running = false;
+		g_running.store(false);
 		if (g_watchdogThread)
 		{
 			WaitForSingleObject(g_watchdogThread, 2000);

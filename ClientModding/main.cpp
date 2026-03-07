@@ -2,6 +2,7 @@
 #include "Example.h"
 #include "Utils/IntegrityCheck.h"
 #include "Utils/AntiTamper.h"
+#include "Utils/SecurityFailure.h"
 
 HMODULE hModule;
 
@@ -174,16 +175,21 @@ DWORD WINAPI MainThread(HMODULE hModule)
 {
     InitLogger();
 
+    if (!IntegrityCheck::Initialize(hModule))
+        SecurityFailure::Trigger("IntegrityCheck::Initialize failed");
+    if (!AntiTamper::Initialize())
+        SecurityFailure::Trigger("AntiTamper::Initialize failed");
+
     while (!example->IsReady())
     {
         IntegrityCheck::Verify();
+        AntiTamper::VerifyGameText();
         Sleep(config.EventLoopDelay);
     }
     // This additional sleep is to avoid calling Start so quickly that
     // not everything is initialized. Not clean needs to hook something.
     Sleep(500);
 
-    AntiTamper::Initialize();
     AntiTamper::StartWatchdog();
 
     Start(hModule);
@@ -224,7 +230,6 @@ BOOL APIENTRY DllMain(HMODULE HModule, DWORD  ul_reason_for_call, LPVOID lpReser
     {
     case DLL_PROCESS_ATTACH:
         hModule = HModule;
-        IntegrityCheck::CaptureBaseline(HModule);
         break;
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
