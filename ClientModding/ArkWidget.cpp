@@ -1685,6 +1685,11 @@ void ArkWidget::configureEquipmentDropSlot()
 	slotSetup.eqInfoPacketManager = packetMng;
 	slotSetup.eqInfoAnchorWidget = upgradeWidget;
 	configureTopDragSlot(cachedMainSlots[0], slotSetup);
+
+	// Suppress native VMT[1] eqinfo dispatch (FUN_0073A894 → FUN_00756bb0 → FUN_00727f7c).
+	// For slotType 0xD, the native path sends "eqinfo 2 <vnum>" which is wrong for our widget.
+	// Our tickTopDragSlotEqInfoRightClick() handles sending "eqinfo 1 <sourceSlot>" instead.
+	*reinterpret_cast<uint8_t*>(reinterpret_cast<uint8_t*>(cachedMainSlots[0]) + 0xD2) = 0;
 }
 
 ArkWidget::UpgradeProfile ArkWidget::makeBuiltinProfile(ArkWidgetType type)
