@@ -2,15 +2,24 @@
 
 Scope: `C:\Nostale\NostaleClientX.exe`, reversed on 2026-03-08 through the local Ghidra MCP bridge on port `8081`, with local disassembly used where Ghidra only exposed interior labels.
 
-This note focuses on the battlepass packet family around:
+Important correction after separating the overlapping packet families:
 
+- `bpo` / `bpm` / `bpm2` / `bpp` / `bpt` are the battlepass family.
+- `stp` / `stp2` / `stp_s` / `stpm` / `stbm` are a separate trainer-specialist family.
+- the confusion came from the client reusing almost the same internal row layouts and many of the same rendering helpers in two sibling widgets
+- battlepass-side object: `PTR_DAT_007889d0`
+- trainer-specialist-side object: `PTR_DAT_007879d0`, with UI helpers around `PTR_DAT_00789a40`
+- in `FUN_00567e88`, some `b*` callbacks are stored as interior/shared Ghidra labels (`LAB_...`) instead of clean standalone function symbols; the label VAs are useful as dispatcher anchors, but the parser-body addresses documented later in this note are the reliable places to reason about the battlepass fields
+
+This note now focuses on the battlepass-side packet family only:
+
+- `bpo`
 - `bpm`
 - `bpm2`
 - `bpp`
 - `bpt`
-- `bpo`
 
-It also includes the matching client send packets for context.
+Trainer-specialist packets are called out separately only where needed to explain the earlier mix-up.
 
 ## Confidence levels
 
@@ -20,17 +29,33 @@ It also includes the matching client send packets for context.
 
 ## Dispatcher map
 
-The receive dispatcher is built in `FUN_00567e88`.
+The receive dispatcher is built in `FUN_00567e88`. The raw string block around `0x00569e40` contains two neighboring packet families that were easy to conflate.
 
-| Header | String VA | Receive entry | Notes |
-| --- | --- | --- | --- |
-| `bpo` | `0x00569e8c` | `0x006ee354` | Battlepass-related mode/init packet. |
-| `bpm` | `0x00569e98` | `0x006ee968` | Main mission block update. |
-| `bpm2` | `0x00569ea4` | `0x006eed3c` | Compact mission row update using the same row layout as `bpm`. |
-| `bpp` | `0x00569eb4` | `0x006eefc8` | Page/reward track update. |
-| `bpt` | `0x00569ec0` | `0x006ee254` | Per-row status/timer refresh. |
+Battlepass family:
 
-Important: `bpm` is not registered twice. The second nearby string is `bpm2`.
+| Header | String VA | Dispatcher target in Ghidra | Battlepass-side object | Confidence |
+| --- | --- | --- | --- | --- |
+| `bpo` | `0x00569e8c` | `LAB_006ef208` | `PTR_DAT_007889d0` | Confirmed |
+| `bpm` | `0x00569e98` | `LAB_006f0218` | `PTR_DAT_007889d0` | Confirmed |
+| `bpm2` | `0x00569ea4` | `FUN_006f02d8` | `PTR_DAT_007889d0` | Confirmed |
+| `bpp` | `0x00569eb4` | `LAB_006f0870` | `PTR_DAT_007889d0` | Confirmed |
+| `bpt` | `0x00569ec0` | `LAB_006f0e54` | `PTR_DAT_007889d0` | Confirmed |
+
+Trainer-specialist family:
+
+| Header | String VA | Dispatcher target in Ghidra | Trainer-specialist-side object | Confidence |
+| --- | --- | --- | --- | --- |
+| `stp` | `0x00569e40` | `FUN_006ee53c` | `PTR_DAT_007879d0` | Confirmed |
+| `stp2` | `0x00569e4c` | `LAB_006ee910` | related UI under `PTR_DAT_00789a40` | Strong inference |
+| `stp_s` | `0x00569e5c` | `LAB_006edf38` | `PTR_DAT_007879d0` | Confirmed |
+| `stpm` | `0x00569e6c` | `LAB_006ede28` | `PTR_DAT_007879d0` family | Strong inference |
+| `stbm` | `0x00569e7c` | `DAT_006ef048` | `PTR_DAT_007879d0` | Confirmed |
+
+Important caution:
+
+- do not treat the `LAB_...` addresses above as clean parser-entry symbols
+- for the battlepass family, the parser bodies that actually write `PTR_DAT_007889d0` are the ones documented later in this note (`0x006ee354`, `0x006ee968`, `0x006eed3c`, `0x006eefc8`, `0x006ee254`)
+- for the trainer-specialist family, `FUN_006ee53c` directly proves the same row layout is reused on `PTR_DAT_007879d0`
 
 ## Client send side
 
@@ -52,6 +77,14 @@ High-confidence meaning:
 
 The send strings are confirmed. The exact caller functions for every one of them were not fully remapped in this note.
 
+Separate trainer-specialist send-side strings also exist in the same binary:
+
+- `sp_msel `
+- `sppt 0 `
+- `sppt 1 `
+
+That split is one of the cleanest proofs that the `st*` family is not the battlepass family even though the two widgets share similar row/render logic.
+
 ## Internal client data split
 
 The battlepass UI keeps two separate main lists:
@@ -61,7 +94,14 @@ The battlepass UI keeps two separate main lists:
 - Reward/page list at `battlepass + 0x300`
   - fed by `bpp`
 
-`bpt` does not rebuild the mission list. It updates existing mission rows by index, so it depends on a previous `bpm` or `bpm2`.
+Additional battlepass-side state:
+
+- top signed timer/status field at `battlepass + 0x134`
+  - fed by `bpt`
+- auxiliary open/sub-view state
+  - fed by `bpo`
+
+The trainer-specialist widget at `PTR_DAT_007879d0` mirrors much of this internal layout, which is why the first two passes mixed the families together.
 
 ## Mission row structure used by `bpm` and `bpm2`
 
@@ -69,7 +109,7 @@ The client allocates a `0x28` byte mission row.
 
 ```c
 struct BattlePassMissionRow {
-    int16_t mission_id;           // +0x00
+    int16_t mission_select_id;    // +0x00
     int16_t mission_type;         // +0x02
     int16_t mission_group;        // +0x04
     int16_t row_state;            // +0x0A
@@ -103,7 +143,7 @@ Format:
 
 ```text
 bpm <mission_count> <panel_enabled> <bp_bar_max> <header_u3> <header_u4>
-    [ <mission_id> <mission_type> <mission_group> <current_value> <target_value>
+    [ <mission_select_id> <mission_type> <mission_group> <current_value> <target_value>
       <param_value_or_text> <aux_icon_value> <raw_status_value> <aux_icon_variant> ]*
 ```
 
@@ -121,15 +161,15 @@ bpm <mission_count> <panel_enabled> <bp_bar_max> <header_u3> <header_u4>
 
 | Index | Name | Meaning | Confidence |
 | --- | --- | --- | --- |
-| `0` | `mission_id` | Mission id / mission badge id. Used for mission icon lookup and kept on the row widgets. | Strong inference |
+| `0` | `mission_select_id` | Value cached on the mission-row select widget and sent back to the server as `bp_msel <value>` when that row is selected. | Confirmed |
 | `1` | `mission_type` | Mission objective/template id. Drives the description formatter and overload rules. | Confirmed |
 | `2` | `mission_group` | Mission tab/group. The UI filters on this field with values `0`, `1`, `2`. | Confirmed |
 | `3` | `current_value` | Current progress value. | Confirmed |
 | `4` | `target_value` | Target progress value. | Confirmed |
 | `5` | `param_value_or_text` | Extra mission-specific parameter. Numeric for most mission types. Raw string when `mission_type == 44`. | Confirmed |
-| `6` | `aux_icon_value` | Numeric value used to choose an auxiliary icon family shown on the mission row. Often values like `5`, `10`, `20`, `30`, `40`, `50`, `60`, `70`, `80`, `90`, `100`. | Strong inference |
+| `6` | `aux_icon_value` | Numeric auxiliary-icon lookup value. The redraw code reads this field and maps values such as `5`, `10`, `20`, `30`, `40`, `50`, `60`, `70`, `80`, `90`, `100` to concrete mission-row badge resources. | Confirmed |
 | `7` | `raw_status_value` | Raw status/timer value used for row status text. Also receives special negative sentinels. | Confirmed |
-| `8` | `aux_icon_variant` | Switches the auxiliary icon set used for `aux_icon_value`. | Strong inference |
+| `8` | `aux_icon_variant` | Auxiliary-icon table selector. The redraw code branches on this field to choose which badge-resource table is used for `aux_icon_value`. | Confirmed |
 
 ### `bpm` overload: mission type `44`
 
@@ -179,7 +219,7 @@ Format:
 
 ```text
 bpm2
-    [ <mission_id> <mission_type> <mission_group> <current_value> <target_value>
+    [ <mission_select_id> <mission_type> <mission_group> <current_value> <target_value>
       <param_value_or_text> <aux_icon_value> <raw_status_value> <aux_icon_variant> ]*
 ```
 
@@ -223,13 +263,13 @@ Purpose:
 Format:
 
 ```text
-bpp 999 <bp_points> <has_premium_track>
+bpp 999 <bp_points> <premium_track_access_flag>
 ```
 
 or
 
 ```text
-bpp <row_count> <bp_points> <has_premium_track>
+bpp <row_count> <bp_points> <premium_track_access_flag>
     [ <page_no> <free_item_vnum_signed> <free_item_count>
       <premium_item_vnum_signed> <premium_item_count>
       <free_state> <premium_state> <row_style_flag> ]*
@@ -241,7 +281,7 @@ bpp <row_count> <bp_points> <has_premium_track>
 | --- | --- | --- | --- |
 | `0` | `row_count` or `999` | Normal mode: number of reward rows. Special mode: `999` means "progress-only update", so the client refreshes totals without rebuilding the reward list. | Confirmed |
 | `1` | `bp_points` | Current battlepass points / progress. Stored at `battlepass + 0x124`, shown as text, used as the main reward-track bar value, and divided by `50` to derive the current page group. | Confirmed |
-| `2` | `has_premium_track` | Stored at `battlepass + 0x128`. Gates premium-claim interaction and premium-access text. | Strong inference |
+| `2` | `premium_track_access_flag` | Stored at `battlepass + 0x128`. The reward redraw path checks this field before enabling premium-claim interaction and before choosing the premium-track status text. | Confirmed |
 
 ### `bpp` row arguments
 
@@ -384,47 +424,72 @@ The client-side flow is:
 
 1. The UI sends `bp_open`, `bp_close`, `bp_msel`, or `bp_psel`.
 2. The server answers with battlepass state packets.
-3. `bpm` and `bpm2` populate mission rows.
-4. `bpp` populates the reward/page rows and progress totals.
-5. `bpt` updates mission raw status values without rebuilding the whole mission list.
-6. `bpo` updates a related battlepass state/mode block.
+3. `bpm` populates the main mission block and header state.
+4. `bpm2` appends or refreshes mission rows using the same `0x28` row layout.
+5. `bpp` populates the reward/page rows and BP totals.
+6. `bpt` applies positional timer/status updates to the already-loaded mission rows.
+7. `bpo` updates the small auxiliary battlepass-side state block.
 
 ## Field summary
 
 ### High-confidence meanings
 
-- `bpm.mission_type`
+- first-draft `bpm.mission_type`
   - objective/template id
-- `bpm.mission_group`
+- first-draft `bpm.mission_group`
   - mission tab/group (`0`, `1`, `2`)
-- `bpm.current_value`
+- first-draft `bpm.current_value`
   - current mission progress
-- `bpm.target_value`
+- first-draft `bpm.target_value`
   - target mission progress
-- `bpm.param_value_or_text`
+- first-draft `bpm.param_value_or_text`
   - numeric extra parameter normally, raw string for mission type `44`
-- `bpm.raw_status_value`
+- first-draft `bpm.raw_status_value`
   - status/timer field with negative special values
-- `bpp.bp_points`
+- first-draft `bpp.bp_points`
   - battlepass point progress
-- `bpp.has_premium_track`
-  - premium track ownership/availability gate
-- `bpp.free_state`, `bpp.premium_state`
+- first-draft `bpp.has_premium_track`
+  - premium-track access gate used to enable premium-claim UI and choose premium-track status text
+- first-draft `bpp.free_state`, `bpp.premium_state`
   - `0=locked`, `1=claimable`, `2=claimed`
-- `bpt.row_raw_status`
-  - row-indexed refresh of mission raw status/timer
 
-### Still unknown
+### Second-pass resolved use
 
-- `bpm.header_u3`
-- `bpm.header_u4`
-- `bpm.aux_icon_value` exact gameplay name
-- `bpm.aux_icon_variant` exact gameplay name
-- `bpp.row_style_flag`
-- `bpt.header_u0`
-- the exact sub-view updated by `bpo`
+- first-draft `bpm.header_u3`
+  - exact client use in this build: written to `battlepass + 0x12c`, but no read-side consumer was found inside the battlepass widget methods
+  - practical meaning: treat it as write-only client state unless another code path is found
+- first-draft `bpm.header_u4`
+  - exact client use in this build: written to `battlepass + 0x130`, but no read-side consumer was found inside the battlepass widget methods
+  - practical meaning: also write-only from the current UI's point of view
+- first-draft `bpm.aux_icon_value`
+  - exact UI use: mission-row auxiliary badge/icon key
+  - the mission redraw code selects a concrete icon resource from this value
+  - variant `0` uses the `0x2432`-`0x2441` icon family
+  - non-zero variant uses the `0x2640`-`0x2649` icon family
+- first-draft `bpm.aux_icon_variant`
+  - exact UI use: icon-table selector for `aux_icon_value`
+  - it does not change row state logic; it changes which badge family is sampled
+- first-draft `bpp.row_style_flag`
+  - exact UI use: reward-row skin/theme switch
+  - `0` selects the blue asset palette from `PTR_DAT_007887e4`
+  - `>= 1` selects the purple/pink asset palette from `PTR_DAT_0078a8d8`
+  - it changes visuals only, not claim-state logic
+- first-draft `bpt.header_u0`
+  - the signed field at `battlepass + 0x134` is rendered as a day/hour/minute delta
+  - `FUN_005ddf70` formats it through `0x005dde88` for non-negative values and `0x005ddefc` for negative values
+  - both helpers split the integer into days (`/ 1440`), hours (`/ 60`), and minutes
+  - `FUN_005eb1f8` uses the sign of this field to choose between two localized label pairs in the related top widget
+  - the first draft attached this UI field to the wrong packet name, so keep the UI meaning but not the old `bpt` packet-name claim
+- first-draft `bpo` sub-view
+  - withdraw the earlier `PTR_DAT_0078940c` guess
+  - that 3-tab widget belongs to other packet families such as `lev` and `at`
+  - do not reuse that old sub-view attribution for battlepass
 
-Those fields are all stored and used by the client, but this pass did not pin their final gameplay names.
+### Remaining caution
+
+- the authoritative split for this client build is `b* = battlepass`, `st* = trainer specialist`
+- the dispatcher's `LAB_...` callback labels are still useful anchors, but the object-target split (`PTR_DAT_007889d0` vs `PTR_DAT_007879d0`) is the safer way to reason about which subsystem a parser belongs to
+- if you continue reversing adjacent packet families, keep the two widgets separate from the start because their row layouts and helper methods are intentionally similar
 
 ## Practical warning for server-side implementation
 
@@ -441,4 +506,3 @@ The biggest pitfalls are:
 - `bpp` uses `999` as a special header value
   - this is not a row count
   - it means "progress-only refresh"
-
