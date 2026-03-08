@@ -83,6 +83,8 @@
     <ClInclude Include="Api\Managers\CharacterManager\CharacterManager.h" />
     <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\InteractionConfig.h" />
     <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.h" />
+    <ClInclude Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorConfig.h" />
+    <ClInclude Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorManager.h" />
     <ClInclude Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\ArmorConfig.h" />
     <ClInclude Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\ArmorManager.h" />
     <ClInclude Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\DefaultArmorEffect.h" />
@@ -226,6 +228,7 @@
     <ClCompile Include="Api\DelphiClasses\Helpers\ScrollBar.cpp" />
     <ClCompile Include="Api\Managers\CharacterManager\CharacterManager.cpp" />
     <ClCompile Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.cpp" />
+    <ClCompile Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorManager.cpp" />
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\ArmorManager\ArmorManager.cpp" />
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\SpManager\AuraManager\AuraManager.cpp" />
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\SpManager\SpManager.cpp" />
@@ -267,6 +270,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="ArkWidgetUpgradeConfig.ini" />
+    <None Include="RoleColorConfig.ini" />
     <None Include="Api\DelphiClasses\TNTMonsterSummaryInfoWidget.h" />
   </ItemGroup>
   <ItemGroup>

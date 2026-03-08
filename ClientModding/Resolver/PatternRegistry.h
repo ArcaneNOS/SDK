@@ -151,6 +151,14 @@ class PatternRegistry
 				  "xxxxxxxxxx??x?????xxx????xx????xx??x????x?????xxxxxxx", 25, AddressId::_COUNT }, 0 },
 
 			// ================================================================
+			// Character role/nameplate hooks (1)
+			// ================================================================
+
+			{ AddressId::Hook_PlayerNameColorDrawSetup, "PlayerNameColorDrawSetup", false,
+				{ "\x50\x8B\x4D\xF0\x8A\x55\xEF\x8B\x45\xF4\xE8\x00\x00\x00\x00\x8B\xF8\x83\xBB\x78\x01\x00\x00\xFF\x0F\x8E",
+				  "xxxxxxxxxxx????xxxxxxxxxxx", 1, AddressId::_COUNT }, 0 },
+
+			// ================================================================
 			// Other hooks (4)
 			// ================================================================
 

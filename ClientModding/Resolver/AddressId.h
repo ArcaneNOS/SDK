@@ -47,6 +47,9 @@ enum class AddressId : uint32_t {
 	Hook_RarityTextSheetMainWeapon,
 	Hook_RarityTextSheetSecondaryWeapon,
 
+	// Character role/nameplate hooks (1)
+	Hook_PlayerNameColorDrawSetup,
+
 	// Other hooks (4)
 	Hook_NScliDataNOS,
 	Hook_KeyBind,

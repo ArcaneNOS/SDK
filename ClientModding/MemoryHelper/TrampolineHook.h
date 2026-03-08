@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <iostream>
+#include <vector>
 
 class TrampolineHook
 {
@@ -17,9 +18,8 @@ private:
     LPVOID target;
     LPVOID hook;
     LPVOID trampoline;
-    BYTE originalBytes[10]{ 0 };
-    BYTE nopArray[10]{ 0 };
+    std::vector<BYTE> originalBytes;
+    std::vector<BYTE> nopArray;
     int len;
     bool executeOriginalBytes;
 };
-

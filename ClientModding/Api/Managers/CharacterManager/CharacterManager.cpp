@@ -4,6 +4,7 @@ CharacterManager::CharacterManager(const CharacterManagerConfig& Config) noexcep
 	: Manager(Config, "CharacterManager")
 	, stuffMng(Config.StuffConfig)
 	, interactionMng(Config.InteractionConfig)
+	, roleColorMng(Config.RoleColorConfig)
 {}
 
 bool CharacterManager::initialize() noexcept
@@ -14,6 +15,9 @@ bool CharacterManager::initialize() noexcept
 	if (!interactionMng.Initialize())
 		return false;
 
+	if (!roleColorMng.Initialize())
+		return false;
+
 	return true;
 }
 
@@ -21,10 +25,13 @@ bool CharacterManager::unload() noexcept
 {
 	bool res = true;
 
-	if (!stuffMng.Initialize())
+	if (!stuffMng.Unload())
 		res = false;
 
-	if (!interactionMng.Initialize())
+	if (!interactionMng.Unload())
+		res = false;
+
+	if (!roleColorMng.Unload())
 		res = false;
 
 	return res;
@@ -34,4 +41,5 @@ void CharacterManager::tick() noexcept
 {
 	stuffMng.Tick();
 	interactionMng.Tick();
+	roleColorMng.Tick();
 }

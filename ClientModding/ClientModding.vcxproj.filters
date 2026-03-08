@@ -109,6 +109,9 @@
     <Filter Include="Api\Managers\CharacterManager\InteractionManager">
       <UniqueIdentifier>{0d3c7408-4d2d-43c6-baf1-b1291d0ece2f}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Api\Managers\CharacterManager\RoleColorManager">
+      <UniqueIdentifier>{50b2371d-3b9b-4f3d-9477-d2f6d72b9f42}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Api\Managers\CharacterManager\StuffManager\StuffRarityManager">
       <UniqueIdentifier>{2a241265-bdfa-4c08-9c88-d66d6a1acd95}</UniqueIdentifier>
     </Filter>
@@ -580,6 +583,12 @@
     <ClInclude Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.h">
       <Filter>Api\Managers\CharacterManager\InteractionManager</Filter>
     </ClInclude>
+    <ClInclude Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorConfig.h">
+      <Filter>Api\Managers\CharacterManager\RoleColorManager</Filter>
+    </ClInclude>
+    <ClInclude Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorManager.h">
+      <Filter>Api\Managers\CharacterManager\RoleColorManager</Filter>
+    </ClInclude>
     <ClInclude Include="Api\Enums\RarityType.h">
       <Filter>Api\Enums</Filter>
     </ClInclude>
@@ -811,6 +820,9 @@
     <ClCompile Include="Api\Managers\CharacterManager\InteractionManager\InteractionManager.cpp">
       <Filter>Api\Managers\CharacterManager\InteractionManager</Filter>
     </ClCompile>
+    <ClCompile Include="Api\Managers\CharacterManager\RoleColorManager\RoleColorManager.cpp">
+      <Filter>Api\Managers\CharacterManager\RoleColorManager</Filter>
+    </ClCompile>
     <ClCompile Include="Api\Managers\CharacterManager\StuffManager\StuffRarityManager\StuffRarityManager.cpp">
       <Filter>Api\Managers\CharacterManager\StuffManager\StuffRarityManager</Filter>
     </ClCompile>
@@ -835,6 +847,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="ArkWidgetUpgradeConfig.ini" />
+    <None Include="RoleColorConfig.ini" />
     <None Include="Api\DelphiClasses\TNTMonsterSummaryInfoWidget.h">
       <Filter>Api\DelphiClasses</Filter>
     </None>

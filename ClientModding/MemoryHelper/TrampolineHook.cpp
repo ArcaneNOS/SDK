@@ -23,9 +23,8 @@ TrampolineHook::TrampolineHook(LPVOID target, LPVOID hook, int len, bool Execute
     this->len = len;
     this->executeOriginalBytes = ExecuteOriginalBytes;
     this->trampoline = 0;
-
-    for (int i = 0; i < 10; i++)
-        nopArray[i] = 0x90;
+    this->originalBytes.resize(len, 0);
+    this->nopArray.resize(len, NOP_OPCODE);
 
     if (!HookFunction())
         printf("Error hooking function\n");
@@ -77,7 +76,7 @@ bool TrampolineHook::CreateTrampoline()
     if (executeOriginalBytes)
     {
         // Write original bytes
-        if (memcpy_s((LPVOID)bytesBackUpAddy, len, originalBytes, len))
+        if (memcpy_s((LPVOID)bytesBackUpAddy, len, originalBytes.data(), originalBytes.size()))
         {
             VirtualFree(trampoline, 0, MEM_RELEASE);
             return false;
@@ -87,7 +86,7 @@ bool TrampolineHook::CreateTrampoline()
     else
     {
         // Write nop bytes
-        if (memcpy_s((LPVOID)bytesBackUpAddy, len, nopArray, len))
+        if (memcpy_s((LPVOID)bytesBackUpAddy, len, nopArray.data(), nopArray.size()))
         {
             VirtualFree(trampoline, 0, MEM_RELEASE);
             return false;
@@ -116,7 +115,7 @@ bool TrampolineHook::HookFunction()
         return false;
 
     // Back up current bytes of the instructions
-    if (memcpy_s(originalBytes, len, target, len))
+    if (memcpy_s(originalBytes.data(), originalBytes.size(), target, len))
         return false;
 
     // Create the trampoline that will call our function, do the overwritten instructions and jump back to the original func
@@ -148,7 +147,7 @@ bool TrampolineHook::UnHookFunction()
         return false;
 
     // Restore the original bytes of the instructions previously overwritten
-    if (memcpy_s(target, len, originalBytes, len))
+    if (memcpy_s(target, len, originalBytes.data(), originalBytes.size()))
         return false;
 
     // Restore the old access protection of the target function
@@ -156,5 +155,8 @@ bool TrampolineHook::UnHookFunction()
         return false;
 
     // Free the memory allocated for the trampoline
+    if (trampoline == nullptr)
+        return true;
+
     return VirtualFree(trampoline, 0, MEM_RELEASE);
 }
