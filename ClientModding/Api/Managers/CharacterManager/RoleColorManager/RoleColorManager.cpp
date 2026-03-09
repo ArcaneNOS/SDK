@@ -18,11 +18,34 @@ namespace
 	using RoleColorMap = std::unordered_map<uint16_t, uint32_t>;
 	using RolePrefixMap = std::unordered_map<uint16_t, std::string>;
 	constexpr uintptr_t kPlayerNameColorDrawSetupRva = 0x00179A2Cu;
+	constexpr uintptr_t kPlayerReputationIconDrawSetupRva = 0x00179970u;
 	constexpr int kRoleColorConfigResourceId = 102;
 	constexpr uintptr_t kPlayerVisualRoleOffset = 0x20Cu;
+	constexpr uintptr_t kPlayerReputationRankOffset = 0x210u;
 	constexpr uintptr_t kPlayerNameAnsiOffset = 0x1F8u;
+	constexpr uintptr_t kVisibleReputationIconRendererPtrRva = 0x0038B290u;
+	constexpr uintptr_t kReputationIconTablePtrRva = 0x0038A010u;
+	constexpr uintptr_t kNegativeReputationBasePtrRva = 0x003881E0u;
+	constexpr uintptr_t kReputationIconSheetPtrRva = 0x00385710u;
 	constexpr intptr_t kDrawColorLocalOffset = -0x10;
 	constexpr intptr_t kDrawTextLocalOffset = -0x0C;
+	constexpr uintptr_t kFnPackPointRva = 0x0005B5D8u;
+	constexpr uintptr_t kFnBeginTransformRva = 0x000624C0u;
+	constexpr uintptr_t kFnPushTransformRva = 0x00062530u;
+	constexpr uintptr_t kFnEndTransformRva = 0x000624F0u;
+	constexpr uintptr_t kFnBuildScaledIconTransformRva = 0x0005B8C8u;
+	constexpr uintptr_t kFnDrawScaledIconRva = 0x00097A24u;
+	constexpr uintptr_t kFnDrawScaledNameplateIconRva = 0x00097A30u;
+	constexpr uintptr_t kFnSetupIconSheetRva = 0x00091C18u;
+	constexpr int kExtraLeftNameplateIconGapPixels = 1;
+	constexpr uintptr_t kNameDrawHookDeltaFromRepIconHook =
+		kPlayerNameColorDrawSetupRva - kPlayerReputationIconDrawSetupRva;
+
+	struct IconDimensions
+	{
+		uint16_t width;
+		uint16_t height;
+	};
 
 	struct PendingColorEntry
 	{
@@ -40,6 +63,7 @@ namespace
 	RolePrefixMap gRolePrefixOverrides;
 	std::unordered_set<uint16_t> gLoggedAppliedColorRoles;
 	std::unordered_set<uint16_t> gLoggedAppliedPrefixRoles;
+	bool gLoggedExtraReputationIconDraw = false;
 
 	constexpr uint32_t packTextColorArgb(
 		const uint8_t red,
@@ -566,6 +590,273 @@ namespace
 		return false;
 	}
 
+	void beginWorldOverlayTransform(const uintptr_t exeBase) noexcept
+	{
+		const uintptr_t fn = exeBase + kFnBeginTransformRva;
+		__asm
+		{
+			mov eax, fn
+			call eax
+		}
+	}
+
+	void pushWorldOverlayTransform(const uintptr_t exeBase, const float x, const float y) noexcept
+	{
+		const uintptr_t fn = exeBase + kFnPushTransformRva;
+		__asm
+		{
+			push 0
+			push dword ptr [y]
+			push dword ptr [x]
+			mov eax, fn
+			call eax
+		}
+	}
+
+	void endWorldOverlayTransform(const uintptr_t exeBase) noexcept
+	{
+		const uintptr_t fn = exeBase + kFnEndTransformRva;
+		__asm
+		{
+			mov eax, fn
+			call eax
+		}
+	}
+
+	uint32_t packWorldOverlayPoint(const uintptr_t exeBase, const int16_t x, const int16_t y) noexcept
+	{
+		const uintptr_t fn = exeBase + kFnPackPointRva;
+		uint32_t packedPoint = 0;
+		__asm
+		{
+			movsx eax, x
+			movsx edx, y
+			mov ecx, fn
+			call ecx
+			mov packedPoint, eax
+		}
+		return packedPoint;
+	}
+
+	const IconDimensions* getLoadedIconDimensions(void* const iconObject) noexcept
+	{
+		if (iconObject == nullptr)
+			return nullptr;
+
+		const IconDimensions* dimensions = nullptr;
+		__asm
+		{
+			push esi
+			mov eax, iconObject
+			xor ecx, ecx
+			xor edx, edx
+			mov esi, [eax]
+			call dword ptr [esi + 0x28]
+			mov dimensions, eax
+			pop esi
+		}
+		return dimensions;
+	}
+
+	void drawLoadedIconUnscaled(void* const iconObject, const uint32_t packedPoint) noexcept
+	{
+		if (iconObject == nullptr)
+			return;
+
+		__asm
+		{
+			push edi
+			mov eax, iconObject
+			mov edx, packedPoint
+			mov cl, 0xFF
+			mov edi, [eax]
+			call dword ptr [edi + 0x14]
+			pop edi
+		}
+	}
+
+	void drawLoadedIconScaled(
+		const uintptr_t exeBase,
+		void* const iconObject,
+		const uint32_t packedPoint,
+		const float scaleX,
+		const float scaleY) noexcept
+	{
+		if (iconObject == nullptr)
+			return;
+
+		const uintptr_t fn = exeBase + kFnDrawScaledIconRva;
+		uint32_t transform[2] = {
+			*reinterpret_cast<const uint32_t*>(&scaleX),
+			*reinterpret_cast<const uint32_t*>(&scaleY)
+		};
+
+		__asm
+		{
+			push ebx
+			push 0xFF
+			lea ecx, transform
+			mov edx, packedPoint
+			mov eax, iconObject
+			mov ebx, fn
+			call ebx
+			pop ebx
+		}
+	}
+
+	void drawLoadedNameplateIconScaled(
+		const uintptr_t exeBase,
+		void* const iconObject,
+		const uint32_t packedPoint,
+		const float scaleX,
+		const float scaleY) noexcept
+	{
+		if (iconObject == nullptr)
+			return;
+
+		const uintptr_t buildTransformFn = exeBase + kFnBuildScaledIconTransformRva;
+		const uintptr_t drawFn = exeBase + kFnDrawScaledNameplateIconRva;
+		uint8_t transform[0x3C] = {};
+		const uint32_t scaleXBits = *reinterpret_cast<const uint32_t*>(&scaleX);
+		const uint32_t scaleYBits = *reinterpret_cast<const uint32_t*>(&scaleY);
+
+		__asm
+		{
+			push ebx
+			push 0xFF
+			push packedPoint
+			sub esp, 4
+			mov eax, scaleXBits
+			mov [esp], eax
+			sub esp, 4
+			mov eax, scaleYBits
+			mov [esp], eax
+			lea eax, transform
+			mov ebx, buildTransformFn
+			call ebx
+			lea ecx, transform
+			mov eax, iconObject
+			pop edx
+			mov ebx, drawFn
+			call ebx
+			pop ebx
+		}
+	}
+
+	void setupLoadedIconSheet(
+		const uintptr_t exeBase,
+		void* const iconObject,
+		const uint32_t iconSheet) noexcept
+	{
+		const uintptr_t fn = exeBase + kFnSetupIconSheetRva;
+		__asm
+		{
+			mov eax, iconObject
+			mov edx, iconSheet
+			mov ecx, fn
+			call ecx
+		}
+	}
+
+	uint16_t tryResolveReputationIconId(
+		const uintptr_t exeBase,
+		const uint32_t playerObject) noexcept
+	{
+		if (playerObject == 0)
+			return 0;
+
+		const uintptr_t tablePtr =
+			*reinterpret_cast<const uintptr_t*>(exeBase + kReputationIconTablePtrRva);
+		if (tablePtr == 0)
+			return 0;
+
+		const int32_t reputationRank =
+			*reinterpret_cast<const int32_t*>(playerObject + kPlayerReputationRankOffset);
+		int32_t index = reputationRank;
+		if (reputationRank < 0)
+		{
+			const uintptr_t negativeBasePtr =
+				*reinterpret_cast<const uintptr_t*>(exeBase + kNegativeReputationBasePtrRva);
+			if (negativeBasePtr == 0)
+				return 0;
+
+			const int32_t negativeBase = *reinterpret_cast<const int32_t*>(negativeBasePtr);
+			index = negativeBase - reputationRank;
+		}
+
+		if (index < 0)
+			return 0;
+
+		return *reinterpret_cast<const uint16_t*>(
+			tablePtr + static_cast<uint32_t>(index) * 4u);
+	}
+
+	void __stdcall drawExtraLeftReputationIcon(
+		const uint32_t layoutPointer) noexcept
+	{
+		if (layoutPointer == 0)
+			return;
+
+		const uintptr_t exeBase = reinterpret_cast<uintptr_t>(getExeModuleHandle());
+		if (exeBase == 0)
+			return;
+
+		const uint16_t layoutWidth =
+			*reinterpret_cast<const uint16_t*>(layoutPointer + 0x12);
+		const uint16_t layoutHeight =
+			*reinterpret_cast<const uint16_t*>(layoutPointer + 0x14);
+		const uint16_t layoutTop =
+			*reinterpret_cast<const uint16_t*>(layoutPointer + 0x0E);
+
+		if (layoutWidth == 0 || layoutHeight == 0)
+			return;
+
+		const uintptr_t rendererStorage = *reinterpret_cast<const uintptr_t*>(
+			exeBase + kVisibleReputationIconRendererPtrRva);
+		if (rendererStorage == 0)
+			return;
+
+		void* const iconObject = *reinterpret_cast<void* const*>(rendererStorage);
+		if (iconObject == nullptr)
+			return;
+
+		const int16_t centerX = static_cast<int16_t>(
+			static_cast<int>(layoutWidth) / 2 -
+			(static_cast<int>(layoutWidth) + kExtraLeftNameplateIconGapPixels));
+		const int16_t centerY = static_cast<int16_t>(static_cast<int>(layoutHeight) / 2);
+		const uint32_t packedPoint = packWorldOverlayPoint(exeBase, centerX, centerY);
+
+		if (!gLoggedExtraReputationIconDraw)
+		{
+			gLoggedExtraReputationIconDraw = true;
+			Logger::Log(
+				"Extra reputation icon draw renderer=%p rep-layer width=%u height=%u top=%u",
+				iconObject,
+				static_cast<unsigned int>(layoutWidth),
+				static_cast<unsigned int>(layoutHeight),
+				static_cast<unsigned int>(layoutTop));
+		}
+
+		const IconDimensions* const dimensions = getLoadedIconDimensions(iconObject);
+		if (dimensions != nullptr && dimensions->width != 0 && dimensions->height != 0)
+		{
+			const float scaleX =
+				static_cast<float>(layoutWidth) / static_cast<float>(dimensions->width);
+			const float scaleY =
+				static_cast<float>(layoutHeight) / static_cast<float>(dimensions->height);
+			drawLoadedNameplateIconScaled(
+				exeBase,
+				iconObject,
+				packedPoint,
+				scaleX,
+				scaleY);
+		}
+		else
+		{
+			drawLoadedIconUnscaled(iconObject, packedPoint);
+		}
+	}
+
 	void __stdcall applyPlayerNameDisplayOverride(
 		const uint32_t frameBase,
 		const uint32_t playerObject) noexcept
@@ -652,6 +943,19 @@ namespace
 			ret
 		}
 	}
+
+	void __declspec(naked) onPlayerReputationIconPostDraw() noexcept
+	{
+		__asm
+		{
+			// Trampoline layout on entry:
+			// [esp + 0x0C] = original ESI
+			mov eax, [esp + 0x0C]
+			push eax
+			call drawExtraLeftReputationIcon
+			ret
+		}
+	}
 }
 
 RoleColorManager::RoleColorManager(const RoleColorManagerConfig& Config) noexcept
@@ -664,6 +968,12 @@ RoleColorManager::~RoleColorManager() noexcept
 	{
 		delete playerNameDrawHook;
 		playerNameDrawHook = nullptr;
+	}
+
+	if (playerReputationIconDrawHook != nullptr)
+	{
+		delete playerReputationIconDrawHook;
+		playerReputationIconDrawHook = nullptr;
 	}
 }
 
@@ -679,6 +989,7 @@ bool RoleColorManager::initialize() noexcept
 	gRolePrefixOverrides.clear();
 	gLoggedAppliedColorRoles.clear();
 	gLoggedAppliedPrefixRoles.clear();
+	gLoggedExtraReputationIconDraw = false;
 
 	RoleColorMap fileOverrides;
 	RolePrefixMap filePrefixes;
@@ -722,6 +1033,40 @@ bool RoleColorManager::initialize() noexcept
 	// Hook after the PUSH so the trampoline only replays register loads.
 	// Copying the following relative CALL into the trampoline corrupts the render path.
 	playerNameDrawHook = new TrampolineHook(reinterpret_cast<void*>(resolvedHookAddress), onPlayerNameDrawSetup, 9);
+
+	uintptr_t resolvedReputationHookAddress = 0;
+	if (resolvedHookAddress > kNameDrawHookDeltaFromRepIconHook)
+	{
+		resolvedReputationHookAddress = resolvedHookAddress - kNameDrawHookDeltaFromRepIconHook;
+	}
+	else
+	{
+		const uintptr_t exeBase = reinterpret_cast<uintptr_t>(getExeModuleHandle());
+		if (exeBase != 0)
+		{
+			resolvedReputationHookAddress = exeBase + kPlayerReputationIconDrawSetupRva;
+			Logger::Log("Falling back to PlayerReputationIconPostDraw RVA at %p",
+				reinterpret_cast<void*>(resolvedReputationHookAddress));
+		}
+	}
+
+	if (resolvedReputationHookAddress == 0)
+	{
+		Logger::Error("Failed resolving reputation icon post-draw hook; extra left icon disabled");
+	}
+	else
+	{
+		// 0x579970 is safe through the indirect size-query CALL at 0x57997D.
+		// Using 17 bytes splits the following `mov edi, eax` (8B F8) and corrupts
+		// the rest of the nameplate renderer.
+		playerReputationIconDrawHook = new TrampolineHook(
+			reinterpret_cast<void*>(resolvedReputationHookAddress),
+			onPlayerReputationIconPostDraw,
+			16);
+		Logger::Log("Installed extra reputation icon hook at %p",
+			reinterpret_cast<void*>(resolvedReputationHookAddress));
+	}
+
 	Logger::Log("Installed role display hook at %p with %u color override(s) and %u prefix override(s)",
 		reinterpret_cast<void*>(resolvedHookAddress),
 		static_cast<unsigned int>(gRoleColorOverrides.size()),
@@ -738,10 +1083,17 @@ bool RoleColorManager::unload() noexcept
 		playerNameDrawHook = nullptr;
 	}
 
+	if (playerReputationIconDrawHook != nullptr)
+	{
+		delete playerReputationIconDrawHook;
+		playerReputationIconDrawHook = nullptr;
+	}
+
 	gRoleColorOverrides.clear();
 	gRolePrefixOverrides.clear();
 	gLoggedAppliedColorRoles.clear();
 	gLoggedAppliedPrefixRoles.clear();
+	gLoggedExtraReputationIconDraw = false;
 	return true;
 }
 

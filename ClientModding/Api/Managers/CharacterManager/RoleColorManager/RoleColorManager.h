@@ -15,4 +15,5 @@ private:
 	void tick() noexcept override;
 
 	TrampolineHook* playerNameDrawHook{ nullptr };
+	TrampolineHook* playerReputationIconDrawHook{ nullptr };
 };
