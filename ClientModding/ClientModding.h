@@ -7,6 +7,7 @@
 #include "Api/Managers/MapManager/MapManager.h"
 #include "Api/Managers/GameFileManager/GameFileManager.h"
 #include "Api/Managers/PacketManager/PacketManager.h"
+#include "Api/Managers/RaidListManager/RaidListManager.h"
 #include "Api/Managers/UIManager/UIManager.h"
 
 // ClientModding is the interface you should inherit from.
@@ -28,6 +29,9 @@ public:
 
 	void Tick() noexcept;
 
+	[[nodiscard]] PacketManager& Packets() noexcept { return packetMng; }
+	[[nodiscard]] RaidListManager& RaidLists() noexcept { return raidListMng; }
+
 protected:
 	[[nodiscard]] virtual bool beforeRun() noexcept { return true; }
 	virtual void onShowNostaleSplash() noexcept {}
@@ -43,5 +47,6 @@ protected:
 	MapManager mapMng;
 	GameFileManager gameFileMng;
 	PacketManager packetMng;
+	RaidListManager raidListMng;
 	UIManager uiMng;
 };

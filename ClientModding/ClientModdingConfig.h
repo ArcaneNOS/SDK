@@ -5,6 +5,7 @@
 #include "Api/Managers/MapManager/MapConfig.h"
 #include "Api/Managers/GameFileManager/GameFileConfig.h"
 #include "Api/Managers/PacketManager/PacketConfig.h"
+#include "Api/Managers/RaidListManager/RaidListConfig.h"
 #include "Api/Managers/UIManager/UIConfig.h"
 
 struct ClientModdingConfig
@@ -15,6 +16,7 @@ struct ClientModdingConfig
 	MapManagerConfig MapConfig;
 	GameFileManagerConfig GameFileConfig;
 	PacketManagerConfig PacketConfig;
+	RaidListManagerConfig RaidListConfig;
 	UIManagerConfig UIConfig;
 	
 	unsigned int EventLoopDelay{ 10 };

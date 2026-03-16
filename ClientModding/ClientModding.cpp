@@ -16,6 +16,7 @@ ClientModding::ClientModding(const ClientModdingConfig& Config) noexcept
 	, mapMng(Config.MapConfig)
 	, gameFileMng(Config.GameFileConfig)
 	, packetMng(Config.PacketConfig)
+	, raidListMng(Config.RaidListConfig, packetMng)
 	, uiMng(Config.UIConfig)
 {
 	auto _ = Logger::PushPopModuleName("ClientModding");
@@ -94,6 +95,9 @@ void ClientModding::OnFreeNostaleSplash() noexcept
 	if (!packetMng.Initialize())
 		return;
 
+	if (!raidListMng.Initialize())
+		return;
+
 	if (!uiMng.Initialize())
 		return;
 
@@ -112,6 +116,7 @@ void ClientModding::Tick() noexcept
 	mapMng.Tick();
 	gameFileMng.Tick();
 	packetMng.Tick();
+	raidListMng.Tick();
 	uiMng.Tick();
 	tick();
 }

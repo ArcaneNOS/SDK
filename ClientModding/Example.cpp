@@ -67,6 +67,49 @@ bool Example::beforeRun() noexcept
 	};
 	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
 
+	// Native raid-list workflow:
+	// The built-in client raid types now live in
+	// Api/Managers/RaidListManager/NativeRaidCatalog.h.
+	// 1. Start from the native client raid catalog instead of dumping pages at runtime:
+	// auto raids = RaidLists().GetNativeCatalog();
+	// 2. Clone/edit an existing raid type or create a new custom one:
+	// auto& kiroPage = raids.GetOrCreatePage(RaidListHeader::Standard, 901);
+	// kiroPage.FilterStart = 90;
+	// kiroPage.FilterEnd = 99;
+	// kiroPage.PrimaryLabel = L"Custom Kiro";
+	// kiroPage.SecondaryLabel = L"15 players";
+	// auto& customRaid = kiroPage.GetOrCreateEntry(901001);
+	// customRaid.MinLevel = 80;
+	// customRaid.MaxLevel = 99;
+	// customRaid.VisualPrimary = 4;
+	// customRaid.VisualSecondary = 0;
+	// customRaid.Name = "Custom Kiro";
+	// customRaid.VisualTertiary = 0;
+	// customRaid.MemberCount = 15;
+	// 3. Push it back into the stock client window and show it immediately:
+	// RaidLists().SetCustomCatalog(raids, RaidListMergeMode::Replace);
+	// RaidLists().ShowCustomPage(RaidListHeader::Standard, 901);
+	// 4. If you want to start from a known built-in raid type, you can also do:
+	// RaidLists().CloneNativePageToCustom(RaidListHeader::Standard, 23);
+	//
+	// Native raid publish-list workflow (`rl`):
+	// 1. Open the recruiting raid members window once so the client receives the `rl` page.
+	// 2. Clone/edit that page:
+	// auto publish = RaidLists().GetClientPublishCatalog();
+	// auto& publishPage = publish.GetOrCreatePage(0);
+	// auto& publishedRaid = publishPage.GetOrCreateEntry(901, "Fizo");
+	// publishedRaid.MinLevel = 80;
+	// publishedRaid.MaxLevel = 99;
+	// publishedRaid.LeaderLevel = 99;
+	// publishedRaid.LeaderMorph = -1;
+	// publishedRaid.LeaderClass = 1;
+	// publishedRaid.LeaderGender = 0;
+	// publishedRaid.MemberCount = 15;
+	// publishedRaid.LeaderHeroLevel = 0;
+	// 3. Push it back into the stock client window and show it immediately:
+	// RaidLists().SetCustomPublishCatalog(publish, RaidListMergeMode::Replace);
+	// RaidLists().ShowCustomPublishPage(0);
+
 	Logger::Success("Successfully initialized");
 	return true;
 }

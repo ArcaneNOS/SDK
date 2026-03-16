@@ -124,6 +124,9 @@
     <ClInclude Include="Api\Managers\PacketManager\Packets\PacketSent.h" />
     <ClInclude Include="Api\Managers\PacketManager\Packets\Rcvd\PR_at.h" />
     <ClInclude Include="Api\Managers\PacketManager\Packets\Rcvd\PR_equip.h" />
+    <ClInclude Include="Api\Managers\RaidListManager\NativeRaidCatalog.h" />
+    <ClInclude Include="Api\Managers\RaidListManager\RaidListConfig.h" />
+    <ClInclude Include="Api\Managers\RaidListManager\RaidListManager.h" />
     <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutConfig.h" />
     <ClInclude Include="Api\Managers\UIManager\LoginLayoutManager\LoginLayoutManager.h" />
     <ClInclude Include="Api\Managers\UIManager\IdleManager\IdleConfig.h" />
@@ -266,6 +269,7 @@
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp" />
     <ClCompile Include="Api\Managers\MapManager\MapManager.cpp" />
     <ClCompile Include="Api\Managers\PacketManager\PacketManager.cpp" />
+    <ClCompile Include="Api\Managers\RaidListManager\RaidListManager.cpp" />
     <ClCompile Include="MemoryHelper\TrampolineHook.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -288,26 +292,26 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
