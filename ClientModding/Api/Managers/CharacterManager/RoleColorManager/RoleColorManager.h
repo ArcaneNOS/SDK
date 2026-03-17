@@ -8,6 +8,8 @@ class RoleColorManager : public Manager<RoleColorManagerConfig>
 public:
 	[[nodiscard]] explicit RoleColorManager(const RoleColorManagerConfig& Config) noexcept;
 	~RoleColorManager() noexcept override;
+	static void SetArkRank(int rank) noexcept;
+	static void ClearArkRank() noexcept;
 
 private:
 	[[nodiscard]] bool initialize() noexcept override;

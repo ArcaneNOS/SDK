@@ -2,6 +2,7 @@
 #include "Example.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TPlayerObjManager.h"
+#include "Api/Managers/CharacterManager/RoleColorManager/RoleColorManager.h"
 #include "Utils/Split.h"
 #include <Windows.h>
 
@@ -53,6 +54,22 @@ bool Example::beforeRun() noexcept
 	};
 
 	packetMng.Subscribe(PacketType::RCVD, "ark_wdg", onArkWdgPacket);
+
+	auto onArkIcoPacket = [](std::string& packet) {
+		auto parts = Split(packet, " ");
+		if (parts.size() < 2)
+			return;
+
+		int rank = -1;
+		try { rank = std::stoi(parts[1]); }
+		catch (...) { return; }
+
+		if (rank < 0)
+			RoleColorManager::ClearArkRank();
+		else
+			RoleColorManager::SetArkRank(rank);
+	};
+	packetMng.Subscribe(PacketType::RCVD, "ark_ico", onArkIcoPacket);
 
 	auto onRbr4Packet = [this](std::string& packet) {
 		missionWidget.EnqueueCustomPacket(packet);

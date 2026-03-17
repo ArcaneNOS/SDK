@@ -14,6 +14,7 @@ public:
 		return AddressBook::Get().Get<TPlayerObjManager*>(AddressId::Singleton_TPlayerObjManager);
 	}
 
+	[[nodiscard]] TMapPlayerObj* getMapPlayerObj() const noexcept { return mapPlayerObj; }
 	[[nodiscard]] int16_t getNpcTalkRange() const { return npcTalkRange; }
 	void setNpcTalkRange(int16_t Value) { npcTalkRange = Value; }
 	void forceStopMovement()

@@ -2,8 +2,10 @@
 
 #include "RoleColorManager.h"
 #include "../../../../Resolver/AddressBook.h"
+#include "../../../DelphiClasses/TPlayerObjManager.h"
 #include <Windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -26,7 +28,8 @@ namespace
 	constexpr uintptr_t kVisibleReputationIconRendererPtrRva = 0x0038B290u;
 	constexpr uintptr_t kReputationIconTablePtrRva = 0x0038A010u;
 	constexpr uintptr_t kNegativeReputationBasePtrRva = 0x003881E0u;
-	constexpr uintptr_t kReputationIconSheetPtrRva = 0x00385710u;
+	constexpr uintptr_t kReputationIconSheetValueRva = 0x00386710u;
+	constexpr uintptr_t kNativeExtraLeftIconTablePtrRva = 0x00389B20u;
 	constexpr intptr_t kDrawColorLocalOffset = -0x10;
 	constexpr intptr_t kDrawTextLocalOffset = -0x0C;
 	constexpr uintptr_t kFnPackPointRva = 0x0005B5D8u;
@@ -40,6 +43,7 @@ namespace
 	constexpr int kExtraLeftNameplateIconGapPixels = 1;
 	constexpr uintptr_t kNameDrawHookDeltaFromRepIconHook =
 		kPlayerNameColorDrawSetupRva - kPlayerReputationIconDrawSetupRva;
+	constexpr uintptr_t kLoadedIconImageIdOffset = 0xC8u;
 
 	struct IconDimensions
 	{
@@ -63,6 +67,7 @@ namespace
 	RolePrefixMap gRolePrefixOverrides;
 	std::unordered_set<uint16_t> gLoggedAppliedColorRoles;
 	std::unordered_set<uint16_t> gLoggedAppliedPrefixRoles;
+	std::atomic<int32_t> gArkRankNumber{ -1 };
 	bool gLoggedExtraReputationIconDraw = false;
 
 	constexpr uint32_t packTextColorArgb(
@@ -758,20 +763,34 @@ namespace
 		}
 	}
 
-	uint16_t tryResolveReputationIconId(
-		const uintptr_t exeBase,
-		const uint32_t playerObject) noexcept
+	bool isLocalPlayerObject(const uint32_t playerObject) noexcept
 	{
 		if (playerObject == 0)
-			return 0;
+			return false;
 
+		const TPlayerObjManager* const playerObjManager = TPlayerObjManager::getNtInstance();
+		if (playerObjManager == nullptr)
+			return false;
+
+		return reinterpret_cast<uintptr_t>(playerObjManager->getMapPlayerObj()) ==
+			static_cast<uintptr_t>(playerObject);
+	}
+
+	bool shouldUseArkRankIcon(const uint32_t playerObject) noexcept
+	{
+		return gArkRankNumber.load(std::memory_order_relaxed) >= 0 &&
+			isLocalPlayerObject(playerObject);
+	}
+
+	uint16_t tryResolveReputationIconIdForRank(
+		const uintptr_t exeBase,
+		const int32_t reputationRank) noexcept
+	{
 		const uintptr_t tablePtr =
 			*reinterpret_cast<const uintptr_t*>(exeBase + kReputationIconTablePtrRva);
 		if (tablePtr == 0)
 			return 0;
 
-		const int32_t reputationRank =
-			*reinterpret_cast<const int32_t*>(playerObject + kPlayerReputationRankOffset);
 		int32_t index = reputationRank;
 		if (reputationRank < 0)
 		{
@@ -791,11 +810,180 @@ namespace
 			tablePtr + static_cast<uint32_t>(index) * 4u);
 	}
 
+	uint16_t tryResolveRuntimeTableIconId(
+		const uintptr_t exeBase,
+		const uintptr_t tablePtrRva,
+		const uint32_t oneBasedIndex) noexcept
+	{
+		if (oneBasedIndex == 0)
+			return 0;
+
+		const uintptr_t tablePtr =
+			*reinterpret_cast<const uintptr_t*>(exeBase + tablePtrRva);
+		if (tablePtr == 0)
+			return 0;
+
+		return *reinterpret_cast<const uint16_t*>(
+			tablePtr + (oneBasedIndex - 1u) * 4u);
+	}
+
+	uint16_t tryResolveArkRankIconId(
+		const uintptr_t exeBase,
+		const int32_t rank) noexcept
+	{
+		// Fill this switch with your packet-rank -> imageId mapping.
+		// Returning 0 hides the ark icon for that rank.
+		// Ghidra shows this hook site normally uses 4 stock icon ids from
+		// PTR_DAT_00789B20, so those are safe examples if you need a real image.
+		switch (rank)
+		{
+		case 1:  // BEGINNER_1
+		case 2:  // BEGINNER_2
+		case 3:  // BEGINNER_3
+		case 4:  // GREEN_TRAINEE
+		case 5:  // BLUE_TRAINEE
+		case 6:  // RED_TRAINEE
+		case 7:  // GREEN_EXPERIENCED
+		case 8:  // BLUE_EXPERIENCED
+		case 9:  // RED_EXPERIENCED
+		case 10: // GREEN_BATTLE_SOLDIER
+		case 11: // BLUE_BATTLE_SOLDIER
+		case 12: // RED_BATTLE_SOLDIER
+		case 13: // GREEN_EXPERT
+		case 15: // RED_EXPERT
+		case 16: // GREEN_LEADER
+		case 17: // BLUE_LEADER
+		case 18: // RED_LEADER
+		case 19: // GREEN_MASTER
+		case 20: // BLUE_MASTER
+		case 21: // RED_MASTER
+		case 22: // GREEN_NOS
+		case 23: // BLUE_NOS
+		case 24: // RED_NOS
+		case 25: // GREEN_ELITE
+		case 26: // BLUE_ELITE
+		case 27: // RED_ELITE
+		case 28: // SECOND_LEGEND
+		case 29: // FIRST_LEGEND
+		case 30: // ANCIENT_HERO
+		case 31: // MYSTERIOUS_HERO
+		case 32: // LEGENDARY_HERO
+			break;
+		case 14: // BLUE_EXPERT
+			return tryResolveRuntimeTableIconId(
+				exeBase,
+				kNativeExtraLeftIconTablePtrRva,
+				1);
+		default:
+			break;
+		}
+
+		return 0;
+	}
+
+	bool tryDrawArkRankIcon(
+		const uint32_t layoutPointer,
+		const uint32_t playerObject) noexcept
+	{
+		const int32_t rank = gArkRankNumber.load(std::memory_order_relaxed);
+		if (rank < 0 || !isLocalPlayerObject(playerObject))
+			return false;
+
+		if (layoutPointer == 0)
+			return false;
+
+		const uintptr_t exeBase = reinterpret_cast<uintptr_t>(getExeModuleHandle());
+		if (exeBase == 0)
+			return false;
+
+		const uint16_t customIconId = tryResolveArkRankIconId(exeBase, rank);
+		if (customIconId == 0)
+			return false;
+
+		const uint16_t layoutWidth =
+			*reinterpret_cast<const uint16_t*>(layoutPointer + 0x12);
+		const uint16_t layoutHeight =
+			*reinterpret_cast<const uint16_t*>(layoutPointer + 0x14);
+
+		if (layoutWidth == 0 || layoutHeight == 0)
+			return false;
+
+		const uintptr_t rendererStorage = *reinterpret_cast<const uintptr_t*>(
+			exeBase + kVisibleReputationIconRendererPtrRva);
+		if (rendererStorage == 0)
+			return false;
+
+		void* const iconObject = *reinterpret_cast<void* const*>(rendererStorage);
+		if (iconObject == nullptr)
+			return false;
+
+		auto* const currentImageId = reinterpret_cast<uint16_t*>(
+			reinterpret_cast<uintptr_t>(iconObject) + kLoadedIconImageIdOffset);
+		const uint16_t originalImageId = *currentImageId;
+		*currentImageId = customIconId;
+
+		const uint32_t iconSheet =
+			*reinterpret_cast<const uint32_t*>(exeBase + kReputationIconSheetValueRva);
+		if (iconSheet == 0)
+		{
+			*currentImageId = originalImageId;
+			return false;
+		}
+
+		setupLoadedIconSheet(exeBase, iconObject, iconSheet);
+
+		const int16_t centerX = static_cast<int16_t>(
+			static_cast<int>(layoutWidth) / 2 -
+			(static_cast<int>(layoutWidth) + kExtraLeftNameplateIconGapPixels));
+		const int16_t centerY = static_cast<int16_t>(static_cast<int>(layoutHeight) / 2);
+		const uint32_t packedPoint = packWorldOverlayPoint(exeBase, centerX, centerY);
+
+		const IconDimensions* const dimensions = getLoadedIconDimensions(iconObject);
+		if (dimensions == nullptr || dimensions->width == 0 || dimensions->height == 0)
+		{
+			*currentImageId = originalImageId;
+			return false;
+		}
+
+		const float scaleX =
+			static_cast<float>(layoutWidth) / static_cast<float>(dimensions->width);
+		const float scaleY =
+			static_cast<float>(layoutHeight) / static_cast<float>(dimensions->height);
+		drawLoadedNameplateIconScaled(
+			exeBase,
+			iconObject,
+			packedPoint,
+			scaleX,
+			scaleY);
+
+		*currentImageId = originalImageId;
+		return true;
+	}
+
+	uint16_t tryResolveReputationIconId(
+		const uintptr_t exeBase,
+		const uint32_t playerObject) noexcept
+	{
+		if (playerObject == 0)
+			return 0;
+
+		const int32_t reputationRank =
+			*reinterpret_cast<const int32_t*>(playerObject + kPlayerReputationRankOffset);
+		return tryResolveReputationIconIdForRank(exeBase, reputationRank);
+	}
+
 	void __stdcall drawExtraLeftReputationIcon(
-		const uint32_t layoutPointer) noexcept
+		const uint32_t layoutPointer,
+		const uint32_t playerObject) noexcept
 	{
 		if (layoutPointer == 0)
 			return;
+
+		if (shouldUseArkRankIcon(playerObject))
+		{
+			tryDrawArkRankIcon(layoutPointer, playerObject);
+			return;
+		}
 
 		const uintptr_t exeBase = reinterpret_cast<uintptr_t>(getExeModuleHandle());
 		if (exeBase == 0)
@@ -949,13 +1137,28 @@ namespace
 		__asm
 		{
 			// Trampoline layout on entry:
-			// [esp + 0x0C] = original ESI
-			mov eax, [esp + 0x0C]
+			// [esp + 0x0C] = original ESI (layout)
+			// [esp + 0x18] = original EBX (player object)
+			mov eax, [esp + 0x18]
+			push eax
+			mov eax, [esp + 0x10]
 			push eax
 			call drawExtraLeftReputationIcon
 			ret
 		}
 	}
+}
+
+void RoleColorManager::SetArkRank(int rank) noexcept
+{
+	gArkRankNumber.store(rank, std::memory_order_relaxed);
+	Logger::Log("Ark icon rank set to %d", rank);
+}
+
+void RoleColorManager::ClearArkRank() noexcept
+{
+	gArkRankNumber.store(-1, std::memory_order_relaxed);
+	Logger::Log("Ark icon rank cleared");
 }
 
 RoleColorManager::RoleColorManager(const RoleColorManagerConfig& Config) noexcept
