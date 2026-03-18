@@ -23,13 +23,9 @@ namespace
 	constexpr uintptr_t kPlayerReputationIconDrawSetupRva = 0x00179970u;
 	constexpr int kRoleColorConfigResourceId = 102;
 	constexpr uintptr_t kPlayerVisualRoleOffset = 0x20Cu;
-	constexpr uintptr_t kPlayerReputationRankOffset = 0x210u;
 	constexpr uintptr_t kPlayerNameAnsiOffset = 0x1F8u;
 	constexpr uintptr_t kVisibleReputationIconRendererPtrRva = 0x0038B290u;
-	constexpr uintptr_t kReputationIconTablePtrRva = 0x0038A010u;
-	constexpr uintptr_t kNegativeReputationBasePtrRva = 0x003881E0u;
 	constexpr uintptr_t kReputationIconSheetValueRva = 0x00386710u;
-	constexpr uintptr_t kNativeExtraLeftIconTablePtrRva = 0x00389B20u;
 	constexpr intptr_t kDrawColorLocalOffset = -0x10;
 	constexpr intptr_t kDrawTextLocalOffset = -0x0C;
 	constexpr uintptr_t kFnPackPointRva = 0x0005B5D8u;
@@ -67,7 +63,7 @@ namespace
 	RolePrefixMap gRolePrefixOverrides;
 	std::unordered_set<uint16_t> gLoggedAppliedColorRoles;
 	std::unordered_set<uint16_t> gLoggedAppliedPrefixRoles;
-	std::atomic<int32_t> gArkRankNumber{ -1 };
+	std::atomic<int32_t> gArkImageId{ -1 };
 	bool gLoggedExtraReputationIconDraw = false;
 
 	constexpr uint32_t packTextColorArgb(
@@ -776,117 +772,18 @@ namespace
 			static_cast<uintptr_t>(playerObject);
 	}
 
-	bool shouldUseArkRankIcon(const uint32_t playerObject) noexcept
+	bool shouldUseArkPacketIcon(const uint32_t playerObject) noexcept
 	{
-		return gArkRankNumber.load(std::memory_order_relaxed) >= 0 &&
+		return gArkImageId.load(std::memory_order_relaxed) >= 0 &&
 			isLocalPlayerObject(playerObject);
 	}
 
-	uint16_t tryResolveReputationIconIdForRank(
-		const uintptr_t exeBase,
-		const int32_t reputationRank) noexcept
-	{
-		const uintptr_t tablePtr =
-			*reinterpret_cast<const uintptr_t*>(exeBase + kReputationIconTablePtrRva);
-		if (tablePtr == 0)
-			return 0;
-
-		int32_t index = reputationRank;
-		if (reputationRank < 0)
-		{
-			const uintptr_t negativeBasePtr =
-				*reinterpret_cast<const uintptr_t*>(exeBase + kNegativeReputationBasePtrRva);
-			if (negativeBasePtr == 0)
-				return 0;
-
-			const int32_t negativeBase = *reinterpret_cast<const int32_t*>(negativeBasePtr);
-			index = negativeBase - reputationRank;
-		}
-
-		if (index < 0)
-			return 0;
-
-		return *reinterpret_cast<const uint16_t*>(
-			tablePtr + static_cast<uint32_t>(index) * 4u);
-	}
-
-	uint16_t tryResolveRuntimeTableIconId(
-		const uintptr_t exeBase,
-		const uintptr_t tablePtrRva,
-		const uint32_t oneBasedIndex) noexcept
-	{
-		if (oneBasedIndex == 0)
-			return 0;
-
-		const uintptr_t tablePtr =
-			*reinterpret_cast<const uintptr_t*>(exeBase + tablePtrRva);
-		if (tablePtr == 0)
-			return 0;
-
-		return *reinterpret_cast<const uint16_t*>(
-			tablePtr + (oneBasedIndex - 1u) * 4u);
-	}
-
-	uint16_t tryResolveArkRankIconId(
-		const uintptr_t exeBase,
-		const int32_t rank) noexcept
-	{
-		// Fill this switch with your packet-rank -> imageId mapping.
-		// Returning 0 hides the ark icon for that rank.
-		// Ghidra shows this hook site normally uses 4 stock icon ids from
-		// PTR_DAT_00789B20, so those are safe examples if you need a real image.
-		switch (rank)
-		{
-		case 1:  // BEGINNER_1
-		case 2:  // BEGINNER_2
-		case 3:  // BEGINNER_3
-		case 4:  // GREEN_TRAINEE
-		case 5:  // BLUE_TRAINEE
-		case 6:  // RED_TRAINEE
-		case 7:  // GREEN_EXPERIENCED
-		case 8:  // BLUE_EXPERIENCED
-		case 9:  // RED_EXPERIENCED
-		case 10: // GREEN_BATTLE_SOLDIER
-		case 11: // BLUE_BATTLE_SOLDIER
-		case 12: // RED_BATTLE_SOLDIER
-		case 13: // GREEN_EXPERT
-		case 15: // RED_EXPERT
-		case 16: // GREEN_LEADER
-		case 17: // BLUE_LEADER
-		case 18: // RED_LEADER
-		case 19: // GREEN_MASTER
-		case 20: // BLUE_MASTER
-		case 21: // RED_MASTER
-		case 22: // GREEN_NOS
-		case 23: // BLUE_NOS
-		case 24: // RED_NOS
-		case 25: // GREEN_ELITE
-		case 26: // BLUE_ELITE
-		case 27: // RED_ELITE
-		case 28: // SECOND_LEGEND
-		case 29: // FIRST_LEGEND
-		case 30: // ANCIENT_HERO
-		case 31: // MYSTERIOUS_HERO
-		case 32: // LEGENDARY_HERO
-			break;
-		case 14: // BLUE_EXPERT
-			return tryResolveRuntimeTableIconId(
-				exeBase,
-				kNativeExtraLeftIconTablePtrRva,
-				1);
-		default:
-			break;
-		}
-
-		return 0;
-	}
-
-	bool tryDrawArkRankIcon(
+	bool tryDrawArkPacketIcon(
 		const uint32_t layoutPointer,
 		const uint32_t playerObject) noexcept
 	{
-		const int32_t rank = gArkRankNumber.load(std::memory_order_relaxed);
-		if (rank < 0 || !isLocalPlayerObject(playerObject))
+		const int32_t imageId = gArkImageId.load(std::memory_order_relaxed);
+		if (imageId < 0 || !isLocalPlayerObject(playerObject))
 			return false;
 
 		if (layoutPointer == 0)
@@ -896,8 +793,10 @@ namespace
 		if (exeBase == 0)
 			return false;
 
-		const uint16_t customIconId = tryResolveArkRankIconId(exeBase, rank);
-		if (customIconId == 0)
+		// Ghidra shows the stock nameplate branch writes a raw 16-bit image id to
+		// renderer+0xC8, then rebinds DAT_00786710 via FUN_00491C18. That means
+		// ark_ico can carry a direct NSIP image id as long as the id itself is valid.
+		if (imageId == 0)
 			return false;
 
 		const uint16_t layoutWidth =
@@ -920,7 +819,7 @@ namespace
 		auto* const currentImageId = reinterpret_cast<uint16_t*>(
 			reinterpret_cast<uintptr_t>(iconObject) + kLoadedIconImageIdOffset);
 		const uint16_t originalImageId = *currentImageId;
-		*currentImageId = customIconId;
+		*currentImageId = static_cast<uint16_t>(imageId);
 
 		const uint32_t iconSheet =
 			*reinterpret_cast<const uint32_t*>(exeBase + kReputationIconSheetValueRva);
@@ -960,18 +859,6 @@ namespace
 		return true;
 	}
 
-	uint16_t tryResolveReputationIconId(
-		const uintptr_t exeBase,
-		const uint32_t playerObject) noexcept
-	{
-		if (playerObject == 0)
-			return 0;
-
-		const int32_t reputationRank =
-			*reinterpret_cast<const int32_t*>(playerObject + kPlayerReputationRankOffset);
-		return tryResolveReputationIconIdForRank(exeBase, reputationRank);
-	}
-
 	void __stdcall drawExtraLeftReputationIcon(
 		const uint32_t layoutPointer,
 		const uint32_t playerObject) noexcept
@@ -979,9 +866,9 @@ namespace
 		if (layoutPointer == 0)
 			return;
 
-		if (shouldUseArkRankIcon(playerObject))
+		if (shouldUseArkPacketIcon(playerObject))
 		{
-			tryDrawArkRankIcon(layoutPointer, playerObject);
+			tryDrawArkPacketIcon(layoutPointer, playerObject);
 			return;
 		}
 
@@ -1149,16 +1036,16 @@ namespace
 	}
 }
 
-void RoleColorManager::SetArkRank(int rank) noexcept
+void RoleColorManager::SetArkImageId(uint16_t imageId) noexcept
 {
-	gArkRankNumber.store(rank, std::memory_order_relaxed);
-	Logger::Log("Ark icon rank set to %d", rank);
+	gArkImageId.store(imageId, std::memory_order_relaxed);
+	Logger::Log("Ark icon image id set to %u", static_cast<unsigned int>(imageId));
 }
 
-void RoleColorManager::ClearArkRank() noexcept
+void RoleColorManager::ClearArkImageId() noexcept
 {
-	gArkRankNumber.store(-1, std::memory_order_relaxed);
-	Logger::Log("Ark icon rank cleared");
+	gArkImageId.store(-1, std::memory_order_relaxed);
+	Logger::Log("Ark icon image id cleared");
 }
 
 RoleColorManager::RoleColorManager(const RoleColorManagerConfig& Config) noexcept

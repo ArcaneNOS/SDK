@@ -60,14 +60,14 @@ bool Example::beforeRun() noexcept
 		if (parts.size() < 2)
 			return;
 
-		int rank = -1;
-		try { rank = std::stoi(parts[1]); }
+		long imageId = -1;
+		try { imageId = std::stol(parts[1]); }
 		catch (...) { return; }
 
-		if (rank < 0)
-			RoleColorManager::ClearArkRank();
-		else
-			RoleColorManager::SetArkRank(rank);
+		if (imageId < 0)
+			RoleColorManager::ClearArkImageId();
+		else if (imageId <= 0xFFFF)
+			RoleColorManager::SetArkImageId(static_cast<uint16_t>(imageId));
 	};
 	packetMng.Subscribe(PacketType::RCVD, "ark_ico", onArkIcoPacket);
 
