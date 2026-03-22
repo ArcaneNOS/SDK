@@ -35,6 +35,9 @@ bool Example::beforeRun() noexcept
 	if (!missionWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget(), &packetMng))
 		return false;
 
+	if (!rankedWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget()))
+		return false;
+
 	// ark_wdg <type>
 	// e.g.: ark_wdg 0 (upgrade), ark_wdg 1 (dismantle)
 	auto onArkWdgPacket = [this](std::string& packet) {
@@ -76,11 +79,17 @@ bool Example::beforeRun() noexcept
 	};
 	packetMng.Subscribe(PacketType::RCVD, "rbr4", onRbr4Packet);
 
-	auto onMapOutPacket = [this](std::string& packet) {
-		if (!arkWidget.IsVisible())
-			return;
+	auto onArkRankedPacket = [this](std::string& packet) {
+		rankedWidget.EnqueueCustomPacket(packet);
+	};
+	packetMng.Subscribe(PacketType::RCVD, "ark_rkd", onArkRankedPacket);
 
-		arkWidget.Hide();
+	auto onMapOutPacket = [this](std::string& packet) {
+		(void)packet;
+		if (arkWidget.IsVisible())
+			arkWidget.Hide();
+		if (rankedWidget.IsVisible())
+			rankedWidget.Hide();
 	};
 	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
 
@@ -149,9 +158,11 @@ void Example::tick() noexcept
 	// Example: refreshing the clock if you have one, etc.
 	arkWidget.Tick();
 	missionWidget.Tick();
+	rankedWidget.Tick();
 
 	bool isArkVisible = arkWidget.IsVisible();
 	const bool isMissionVisible = missionWidget.IsVisible();
+	const bool isRankedVisible = rankedWidget.IsVisible();
 
 	const bool isEscapeDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 	if (isEscapeDown && !wasEscapeDown)
@@ -159,6 +170,10 @@ void Example::tick() noexcept
 		if (isMissionVisible && missionWidget.ShouldCloseOnEscape())
 		{
 			missionWidget.Hide();
+		}
+		else if (isRankedVisible)
+		{
+			rankedWidget.Hide();
 		}
 		else if (isArkVisible)
 		{

@@ -159,6 +159,7 @@
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="MissionWidget.h" />
+    <ClInclude Include="RankedWidget.h" />
     <ClInclude Include="MemoryHelper\HwndGetter.h" />
     <ClInclude Include="MemoryHelper\Patch.h" />
     <ClInclude Include="MemoryHelper\PatternScan.h" />
@@ -265,6 +266,7 @@
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="MissionWidget.cpp" />
+    <ClCompile Include="RankedWidget.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp" />
     <ClCompile Include="Api\Managers\MapManager\MapManager.cpp" />
