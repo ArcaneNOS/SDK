@@ -30,8 +30,9 @@ namespace
 			pushad;
 			pushfd;
 
+			// New client ABI at the hook point: EBX=aura fx, ECX=level.
 			push ecx;
-			push esi;
+			push ebx;
 
 			call aurasDisplay;
 

@@ -42,4 +42,4 @@ You will also need to copy `C:\code\discordsdk\lib\x86\discord_game_sdk.dll` int
 ### 3) You should rename the built DLL to EWSF.EWS and add it to NosTale folder
 
 ## Notes
-Patterns are designed for the client version 3248.
+Patterns are designed for the client version 3250.
