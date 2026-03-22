@@ -226,6 +226,52 @@ namespace
 		}
 	}
 
+	std::wstring formatRemainingTimeText(int remainingSeconds)
+	{
+		remainingSeconds = (std::max)(0, remainingSeconds);
+
+		const int days = remainingSeconds / 86400;
+		remainingSeconds %= 86400;
+		const int hours = remainingSeconds / 3600;
+		remainingSeconds %= 3600;
+		const int minutes = remainingSeconds / 60;
+		const int seconds = remainingSeconds % 60;
+
+		std::wstring text = L"Time remaining: ";
+		if (days > 0)
+		{
+			text.append(std::to_wstring(days));
+			text.append(L"d ");
+			text.append(std::to_wstring(hours));
+			text.append(L"h ");
+			text.append(std::to_wstring(minutes));
+			text.append(L"min");
+			return text;
+		}
+
+		if (hours > 0)
+		{
+			text.append(std::to_wstring(hours));
+			text.append(L"h ");
+			text.append(std::to_wstring(minutes));
+			text.append(L"min");
+			return text;
+		}
+
+		if (minutes > 0)
+		{
+			text.append(std::to_wstring(minutes));
+			text.append(L"min ");
+			text.append(std::to_wstring(seconds));
+			text.append(L"s");
+			return text;
+		}
+
+		text.append(std::to_wstring(seconds));
+		text.append(L"s");
+		return text;
+	}
+
 	bool tryParseClassId(std::string_view token, int& outValue)
 	{
 		if (tryParseInt(token, outValue))
@@ -473,13 +519,19 @@ void RankedWidget::Tick()
 	std::vector<PendingUpdate> updates;
 	{
 		std::lock_guard<std::mutex> lock(pendingMutex_);
-		if (pendingUpdates_.empty())
-			return;
-		updates.swap(pendingUpdates_);
+		if (!pendingUpdates_.empty())
+			updates.swap(pendingUpdates_);
 	}
 
 	for (const PendingUpdate& update : updates)
 		applyUpdate(update);
+
+	if (hasRemainingTime_)
+	{
+		const int remainingSeconds = getCurrentRemainingSeconds();
+		if (remainingSeconds != lastRenderedRemainingSeconds_)
+			updateSummary();
+	}
 }
 
 void RankedWidget::Hide()
@@ -651,9 +703,9 @@ bool RankedWidget::createWidgetTree()
 
 	summaryLabel_ = new TEWLabel(
 		widget_,
-		Border(18, 344, 180, 16),
+		Border(18, 344, 250, 16),
 		TextStyle(1, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(255, 246, 226), makeBgraRgb(42, 26, 10), TextAlignment::CenteredLeft),
-		TextPosition(0, 0, 178, 14, new WString(L"Players: 0"), true));
+		TextPosition(0, 0, 248, 14, new WString(L"Time remaining: --"), true));
 	widget_->addWidget(summaryLabel_);
 	summaryLabel_->setVisible(true);
 
@@ -674,6 +726,11 @@ bool RankedWidget::createWidgetTree()
 void RankedWidget::applyUpdate(const PendingUpdate& update)
 {
 	entries_ = update.entries;
+	hasRemainingTime_ = update.remainingSeconds >= 0;
+	remainingTimeDeadlineMs_ = hasRemainingTime_
+		? GetTickCount64() + (static_cast<uint64_t>(update.remainingSeconds) * 1000ULL)
+		: 0;
+	lastRenderedRemainingSeconds_ = -1;
 	scrollIndex_ = 0;
 
 	if (scrollBar_ != nullptr)
@@ -731,9 +788,12 @@ void RankedWidget::updateSummary()
 	if (summaryLabel_ == nullptr)
 		return;
 
-	summaryLabel_->setText(
-		storeDelphiWideText(summaryTextStorage_, std::wstring(L"Players: ") + std::to_wstring(entries_.size())));
+	const int remainingSeconds = getCurrentRemainingSeconds();
+	summaryLabel_->setText(storeDelphiWideText(
+		summaryTextStorage_,
+		hasRemainingTime_ ? formatRemainingTimeText(remainingSeconds) : std::wstring(L"Time remaining: --")));
 	summaryLabel_->setVisible(true);
+	lastRenderedRemainingSeconds_ = hasRemainingTime_ ? remainingSeconds : -1;
 }
 
 void RankedWidget::setRowVisible(RowWidgets& row, bool visible)
@@ -895,8 +955,22 @@ void RankedWidget::bringToFront() const
 	widgetParent_->addWidget(widget_);
 }
 
+int RankedWidget::getCurrentRemainingSeconds() const noexcept
+{
+	if (!hasRemainingTime_)
+		return -1;
+
+	const uint64_t nowMs = GetTickCount64();
+	if (nowMs >= remainingTimeDeadlineMs_)
+		return 0;
+
+	const uint64_t remainingMs = remainingTimeDeadlineMs_ - nowMs;
+	return static_cast<int>((remainingMs + 999ULL) / 1000ULL);
+}
+
 bool RankedWidget::TryParseCustomPacket(const std::string& packet, PendingUpdate& outUpdate)
 {
+	outUpdate.remainingSeconds = -1;
 	outUpdate.entries.clear();
 
 	const std::string_view packetView(packet);
@@ -913,29 +987,54 @@ bool RankedWidget::TryParseCustomPacket(const std::string& packet, PendingUpdate
 	if (payload.empty())
 		return true;
 
-	size_t rowStart = 0;
-	while (rowStart <= payload.size())
+	const auto parseRows = [](std::string_view payloadText, std::vector<RankedEntry>& outEntries) -> bool
 	{
-		const size_t rowEnd = payload.find('|', rowStart);
-		const std::string_view rowText = rowEnd == std::string_view::npos
-			? payload.substr(rowStart)
-			: payload.substr(rowStart, rowEnd - rowStart);
+		outEntries.clear();
 
-		RankedEntry entry;
-		const std::string_view trimmedRow = trimAsciiView(rowText);
-		if (!trimmedRow.empty())
+		size_t rowStart = 0;
+		while (rowStart <= payloadText.size())
 		{
-			if (!tryParseRow(trimmedRow, entry))
-				return false;
-			outUpdate.entries.push_back(std::move(entry));
+			const size_t rowEnd = payloadText.find('|', rowStart);
+			const std::string_view rowText = rowEnd == std::string_view::npos
+				? payloadText.substr(rowStart)
+				: payloadText.substr(rowStart, rowEnd - rowStart);
+
+			RankedEntry entry;
+			const std::string_view trimmedRow = trimAsciiView(rowText);
+			if (!trimmedRow.empty())
+			{
+				if (!tryParseRow(trimmedRow, entry))
+					return false;
+				outEntries.push_back(std::move(entry));
+			}
+
+			if (rowEnd == std::string_view::npos)
+				break;
+			rowStart = rowEnd + 1;
 		}
 
-		if (rowEnd == std::string_view::npos)
-			break;
-		rowStart = rowEnd + 1;
+		return true;
+	};
+
+	size_t timerCursor = cursor;
+	std::string_view timerField;
+	if (readField(packetView, timerCursor, timerField))
+	{
+		int remainingSeconds = 0;
+		if (tryParseInt(timerField, remainingSeconds))
+		{
+			std::vector<RankedEntry> timedEntries;
+			std::string_view timedPayload = trimAsciiView(packetView.substr(timerCursor));
+			if (timedPayload.empty() || parseRows(timedPayload, timedEntries))
+			{
+				outUpdate.remainingSeconds = (std::max)(0, remainingSeconds);
+				outUpdate.entries = std::move(timedEntries);
+				return true;
+			}
+		}
 	}
 
-	return true;
+	return parseRows(payload, outUpdate.entries);
 }
 
 bool RankedWidget::tryParseRow(std::string_view rowText, RankedEntry& outEntry)

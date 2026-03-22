@@ -43,6 +43,7 @@ private:
 
 	struct PendingUpdate
 	{
+		int remainingSeconds{ -1 };
 		std::vector<RankedEntry> entries;
 	};
 
@@ -74,6 +75,7 @@ private:
 	void onScrollChanged(int16_t index) noexcept;
 	void centerInParent();
 	void bringToFront() const;
+	[[nodiscard]] int getCurrentRemainingSeconds() const noexcept;
 
 	[[nodiscard]] static bool TryParseCustomPacket(const std::string& packet, PendingUpdate& outUpdate);
 	[[nodiscard]] static bool tryParseRow(std::string_view rowText, RankedEntry& outEntry);
@@ -94,6 +96,9 @@ private:
 	std::vector<uint8_t> emptyTextStorage_;
 	std::mutex pendingMutex_;
 	std::vector<PendingUpdate> pendingUpdates_;
+	uint64_t remainingTimeDeadlineMs_{ 0 };
 	int16_t scrollIndex_{ 0 };
+	int lastRenderedRemainingSeconds_{ -1 };
 	bool iconVisualStyleCopied_{ false };
+	bool hasRemainingTime_{ false };
 };
