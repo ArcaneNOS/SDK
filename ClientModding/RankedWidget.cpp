@@ -562,10 +562,11 @@ bool RankedWidget::createWidgetTree()
 	tablePanel_ = new TEWCustomPanelWidget(
 		widget_,
 		Border(16, 72, kTablePanelWidth, kTablePanelHeight),
-		makePanelImageData(kTableSkin),
-		buildNineSlicePadding(Border(0, 0, kTablePanelWidth, kTablePanelHeight), kTableSkin.margins));
+		ImageData(),
+		ImagePadding());
 	widget_->addWidget(tablePanel_);
 	suppressPanelBackground(tablePanel_);
+	tablePanel_->setHandlingClick(false);
 	tablePanel_->setVisible(true);
 
 	auto createHeaderLabel = [this](int16_t x, int16_t width, const wchar_t* text, TextAlignment alignment)
