@@ -40,6 +40,7 @@ namespace
 
 	constexpr std::string_view kArkRkdHeader = "ark_rkd";
 	constexpr int32_t kPanelImageName = 0x5F000035;
+	constexpr int32_t kWindowImageName = 0x5F000039;
 	constexpr int32_t kTextureSize = 512;
 	constexpr int16_t kWindowWidth = 520;
 	constexpr int16_t kWindowHeight = 380;
@@ -66,7 +67,7 @@ namespace
 	constexpr int16_t kRecordX = 404;
 	constexpr int16_t kRecordWidth = 36;
 
-	const PanelSkin kWindowSkin{ PictureView(432, 480, 45, 31), Margins{ 14, 8, 12, 11 } };
+	const PanelSkin kWindowSkin{ PictureView(1, 1, 112, 121), Margins{ 58, 58, 14, 48 } };
 	const PanelSkin kHeaderSkin{ PictureView(479, 418, 27, 15), Margins{ 7, 6, 7, 5 } };
 	const PanelSkin kTableSkin{ PictureView(434, 343, 34, 24), Margins{ 10, 9, 9, 7 } };
 	const PanelSkin kRowSkin{ PictureView(432, 456, 45, 22), Margins{ 14, 8, 12, 8 } };
@@ -135,9 +136,9 @@ namespace
 			margins.bottom);
 	}
 
-	ImageData makePanelImageData(const PanelSkin& skin)
+	ImageData makePanelImageData(const PanelSkin& skin, int32_t imageName = kPanelImageName)
 	{
-		return ImageData(kPanelImageName, kTextureSize, kTextureSize, new PictureDisplayer(buildNineSliceViews(skin.source, skin.margins)));
+		return ImageData(imageName, kTextureSize, kTextureSize, new PictureDisplayer(buildNineSliceViews(skin.source, skin.margins)));
 	}
 
 	void suppressPanelBackground(TEWCustomPanelWidget* panel) noexcept
@@ -511,7 +512,7 @@ bool RankedWidget::createWidgetTree()
 	widget_ = new TEWCustomFormWidget(
 		widgetParent_,
 		Border(0, 0, kWindowWidth, kWindowHeight),
-		makePanelImageData(kWindowSkin),
+		makePanelImageData(kWindowSkin, kWindowImageName),
 		buildNineSlicePadding(Border(0, 0, kWindowWidth, kWindowHeight), kWindowSkin.margins));
 	if (widget_ == nullptr)
 		return false;
@@ -525,19 +526,19 @@ bool RankedWidget::createWidgetTree()
 
 	captionBar_ = new TEWCaptionBar(
 		widget_,
-		Border(8, 8, kWindowWidth - 40, 24),
+		Border(2, 2, static_cast<int16_t>(kWindowWidth - 4), 33),
 		Bgra(0, 0, 0, 0),
-		TextStyle(2, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(252, 237, 194), makeBgraRgb(48, 30, 12), TextAlignment::CenteredLeft),
-		TextPosition(6, 1, kWindowWidth - 60, 20, new WString(L"Ranked Table"), true));
+		TextStyle(2),
+		TextPosition(8, 7, static_cast<int16_t>(kWindowWidth - 31), 21, new WString(L"Ranked Table"), true));
 	widget_->addWidget(captionBar_);
 	captionBar_->setWidgetBgra(Bgra(0, 0, 0, 0));
 	captionBar_->setVisible(true);
 
 	closeButton_ = new TEWGraphicButtonWidget(
 		widget_,
-		Border(kWindowWidth - 30, 8, 20, 21),
+		Border(static_cast<int16_t>(kWindowWidth - 25), 7, 20, 21),
 		Bgra(255, 255, 255, 255),
-		ImageData(kPanelImageName + 4, kTextureSize, kTextureSize, new PictureDisplayer({
+		ImageData(kWindowImageName, kTextureSize, kTextureSize, new PictureDisplayer({
 			kCloseButtonViews[0],
 			kCloseButtonViews[1],
 			kCloseButtonViews[2],
