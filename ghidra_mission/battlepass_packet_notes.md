@@ -195,15 +195,42 @@ For every other mission type:
 - else if `current_value < target_value` -> `row_state = 1`
 - else -> `row_state = 0`
 
+Priority rule:
+
+- the `raw_status_value` sentinels are checked first
+- only if `raw_status_value` is not `-999`, `-998`, or `-997` does the parser fall back to `current_value` vs `target_value`
+- `bpt` can later overwrite an already-built mission row with `0`, `3`, or `4`, but it never writes `1` or `2`
+
+### Mission row-state reference
+
+This is the practical row-state matrix for battlepass mission rows.
+
+| `row_state` | How `bpm` / `bpm2` reach it | How `bpt` reaches it | Visible in mission list | Claim button | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `0` | `raw_status_value == -998`, or `current_value >= target_value` with no overriding sentinel | `row_raw_status == -998` | Yes | Yes | Normal completed/neutral branch. This is the only branch that shows the mission claim button. |
+| `1` | `current_value < target_value`, `current_value != -1`, and `raw_status_value` is not `-999/-998/-997` | Not directly reachable from verified `bpt` writes | Yes | No | Normal in-progress branch. |
+| `2` | `current_value == -1`, `current_value < target_value`, and `raw_status_value` is not `-999/-998/-997` | Not directly reachable from verified `bpt` writes | Yes | No | Special visible non-claimable branch. If your `actualAchievement` field is the packet's `current_value`, then `actualAchievement = -1` is the real packet-level trigger for this state. |
+| `3` | `raw_status_value == -997` | `row_raw_status == -997` | No in the normal filtered mission list | No | Expired/failed branch. The renderer has a case for it, but the mission-list filter excludes rows with state `3`. |
+| `4` | `raw_status_value == -999` | `row_raw_status == -999` | No in the normal filtered mission list | No | Locked/disabled branch. The renderer has a case for it, but the mission-list filter excludes rows with state `4`. |
+| `5` | Not reachable from verified `bpm` / `bpm2` logic | Not reachable from verified `bpt` logic | Potentially yes if some other writer sets it | No | The renderer has a `5` case and treats it like `4`, but no verified battlepass packet writer in this note sets it. |
+
+Additional `row_state 0` nuance:
+
+- `row_state 0` has two sub-branches in the renderer
+- if `raw_status_value >= 0`, the row uses the normal completed status-text path
+- if `raw_status_value < 0` and is not one of `-999`, `-998`, or `-997`, the row still stays in `state 0`, still shows the claim button, but reuses the same fixed localized label used by the expired path
+- this is why a broken reversed packet can show expired-looking text while still behaving like a `state 0` mission row
+
 Observed UI meaning:
 
-- `0`: default/completed/neutral state
+- `0`: completed / neutral / claimable
 - `1`: in progress
-- `2`: special unavailable/uninitialized state
-- `3`: failed/expired style
-- `4`: locked/disabled style
+- `2`: special visible non-claimable state
+- `3`: expired / failed style
+- `4`: locked / disabled style
+- `5`: same visual family as `4`, but not reached by the verified packet writers here
 
-Only the numeric codes are confirmed. The human names above are strong inference from the row colors and text branches.
+Only the numeric transitions are confirmed. The human-facing names above are the most defensible interpretation of the UI branches.
 
 ## `bpm2`
 
