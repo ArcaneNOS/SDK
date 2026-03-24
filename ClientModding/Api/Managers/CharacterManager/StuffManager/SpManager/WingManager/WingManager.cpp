@@ -3,34 +3,78 @@
 #include "../../../../../../MemoryHelper/Patch.h"
 #include "../../../../../../Resolver/AddressBook.h"
 #include "../../../../../DelphiClasses/TNTSpecialWingFx.h"
+#include <unordered_map>
 
 namespace
 {
 	uintptr_t jmpback;
 	wingsMap wings = defaultWings;
+	std::unordered_map<wingId, wingId> wingOverridesByDefaultId;
 
-	void __stdcall wingsDisplay(TNTSpecialWingFx* wing, wingStyleId style, wingLevel level)
+	[[nodiscard]] wingId readWingStyle(const TNTSpecialWingFx* wing) noexcept
 	{
-		//Logger::Log("wing: %x style: %d level:%d", wing, style, level);
-		if (level == ARENA_WINNER_SKELETON_LEVEL)
-		{
-			wing->setWingStyle(ARENA_WINNER_SKELETON_ID);
+		return *reinterpret_cast<const wingId*>(reinterpret_cast<const char*>(wing) + 0x10);
+	}
+
+	void registerWingOverride(wingId baseId, wingId desiredId) noexcept
+	{
+		if (baseId == desiredId)
 			return;
-		}
-		else if (level == ARENA_WINNER_WINGS_LEVEL)
+
+		auto [it, inserted] = wingOverridesByDefaultId.insert({ baseId, desiredId });
+		if (!inserted && it->second != desiredId)
+			it->second = desiredId;
+	}
+
+	void rebuildWingOverrides() noexcept
+	{
+		wingOverridesByDefaultId.clear();
+
+		for (auto const& [style, defaultLevels] : defaultWings)
 		{
-			wing->setWingStyle(ARENA_WINNER_WINGS_ID);
-			return;
+			auto desiredStyleIt = wings.find(style);
+			for (auto const& [level, baseId] : defaultLevels)
+			{
+				wingId desiredId = baseId;
+				if (desiredStyleIt != wings.end())
+				{
+					auto desiredLevelIt = desiredStyleIt->second.find(level);
+					if (desiredLevelIt != desiredStyleIt->second.end())
+						desiredId = desiredLevelIt->second;
+				}
+
+				registerWingOverride(baseId, desiredId);
+			}
 		}
 
-		if (wings.count(style) == 0 || wings[style].count(level) == 0)
+		for (auto const& [style, desiredLevels] : wings)
 		{
-			wing->setWingStyle(-1);
+			(void)style;
+
+			auto skeletonIt = desiredLevels.find(ARENA_WINNER_SKELETON_LEVEL);
+			if (skeletonIt != desiredLevels.end())
+				registerWingOverride(ARENA_WINNER_SKELETON_ID, skeletonIt->second);
+
+			auto wingsIt = desiredLevels.find(ARENA_WINNER_WINGS_LEVEL);
+			if (wingsIt != desiredLevels.end())
+				registerWingOverride(ARENA_WINNER_WINGS_ID, wingsIt->second);
+		}
+	}
+
+	void __stdcall wingsDisplay(TNTSpecialWingFx* wing)
+	{
+		if (wing == nullptr)
+			return;
+
+		// The updated client already resolved the current wing display id into +0x10
+		// before we gain control, so remap the computed id instead of the old style/level ABI.
+		auto it = wingOverridesByDefaultId.find(readWingStyle(wing));
+		if (it == wingOverridesByDefaultId.end())
+			return;
+
+		wing->setWingStyle(it->second);
+		if (it->second == -1)
 			wing->setWeirdCounter(-1);
-			return;
-		}
-
-		wing->setWingStyle(wings[style][level]);
 	}
 
 	void __declspec(naked) hk_wingsDisplay() noexcept
@@ -40,8 +84,6 @@ namespace
 			pushad;
 			pushfd;
 
-			push ecx;
-			push eax;
 			push ebx;
 
 			call wingsDisplay;
@@ -72,6 +114,8 @@ WingManager::WingManager(const WingManagerConfig& Config) noexcept
 			}
 		}
 	}
+
+	rebuildWingOverrides();
 }
 
 bool WingManager::initialize() noexcept

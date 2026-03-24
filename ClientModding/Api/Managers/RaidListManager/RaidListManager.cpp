@@ -21,13 +21,13 @@ namespace
 	constexpr uintptr_t kRaidPublishListStateGlobalRva = 0x38b318u;
 	constexpr uintptr_t kRaidPublishListWindowGlobalRva = 0x38b4dcu;
 	constexpr uintptr_t kRaidPublishTitleCopyFunctionRva = 0x38d4u;
-	constexpr uintptr_t kRaidPublishTitleCopyExistingCallsiteRva = 0x1c1cc3u;
-	constexpr uintptr_t kRaidPublishTitleCopyAppendCallsiteRva = 0x1c1df4u;
+	constexpr uintptr_t kRaidPublishTitleCopyExistingCallsiteRva = 0x1b1e5bu;
+	constexpr uintptr_t kRaidPublishTitleCopyAppendCallsiteRva = 0x1b1f8cu;
 	constexpr uintptr_t kRaidPublishSetTextFunctionRva = 0x5ae8u;
 	constexpr uintptr_t kRaidPublishAnsiSetTextFunctionRva = 0x5af4u;
 	constexpr uintptr_t kRaidPublishSetTextTailFunctionRva = 0x59acu;
-	constexpr uintptr_t kRaidPublishRenderVisibleCallsiteRva = 0x27fb67u;
-	constexpr uintptr_t kRaidPublishRenderSelectedCallsiteRva = 0x27fc9fu;
+	constexpr uintptr_t kRaidPublishRenderVisibleCallsiteRva = 0x1b20a1u;
+	constexpr uintptr_t kRaidPublishRenderSelectedCallsiteRva = 0x1b2337u;
 	constexpr uintptr_t kRaidPublishTitleOffset = 0x10cu;
 	constexpr uintptr_t kRaidPublishEntryKeyOffset = 0x140u;
 	constexpr uintptr_t kRaidPublishEntryStride = 0x48u;
@@ -65,6 +65,7 @@ namespace
 
 	[[nodiscard]] uintptr_t GetExeBase() noexcept;
 	[[nodiscard]] uintptr_t ResolveRaidPublishState() noexcept;
+	[[nodiscard]] bool IsReadableRange(const void* Address, std::size_t Size) noexcept;
 
 	[[nodiscard]] std::string ToEntryToken(const RaidListEntry& Entry)
 	{
@@ -519,17 +520,51 @@ namespace
 		return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
 	}
 
+	[[nodiscard]] bool IsReadableRange(const void* Address, std::size_t Size) noexcept
+	{
+		if (Address == nullptr || Size == 0)
+			return false;
+
+		MEMORY_BASIC_INFORMATION mbi{};
+		if (VirtualQuery(Address, &mbi, sizeof(mbi)) == 0)
+			return false;
+
+		if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0)
+			return false;
+
+		const DWORD protection = mbi.Protect & 0xff;
+		switch (protection)
+		{
+		case PAGE_NOACCESS:
+		case PAGE_EXECUTE:
+			return false;
+		default:
+			break;
+		}
+
+		const auto start = reinterpret_cast<uintptr_t>(Address);
+		const auto end = start + Size;
+		const auto regionStart = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+		const auto regionEnd = regionStart + mbi.RegionSize;
+		return start >= regionStart && end >= start && end <= regionEnd;
+	}
+
 	[[nodiscard]] uintptr_t ResolveRaidPublishState() noexcept
 	{
 		const uintptr_t exeBase = GetExeBase();
 		if (exeBase == 0)
 			return 0;
 
-		const uintptr_t stateStorage = *reinterpret_cast<const uintptr_t*>(exeBase + kRaidPublishListStateGlobalRva);
-		if (stateStorage == 0)
+		const auto* stateStorage =
+			reinterpret_cast<const uintptr_t*>(exeBase + kRaidPublishListStateGlobalRva);
+		if (!IsReadableRange(stateStorage, sizeof(uintptr_t)))
 			return 0;
 
-		return *reinterpret_cast<const uintptr_t*>(stateStorage);
+		const uintptr_t publishState = *stateStorage;
+		if (!IsReadableRange(reinterpret_cast<const void*>(publishState), kRaidPublishTitleOffset + kRaidPublishEntryStride))
+			return 0;
+
+		return publishState;
 	}
 
 	[[nodiscard]] RaidListUiBinding GetUiBinding(RaidListHeader Header) noexcept
@@ -1601,17 +1636,19 @@ void RaidListManager::applyDisplayedPageMetadata(const PageKey& Key)
 
 void RaidListManager::applyDisplayedPublishTitles(int Type)
 {
-	const uintptr_t exeBase = GetExeBase();
-	if (exeBase == 0)
+	if (Type < 0)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		Type = activePublishPageType;
+	}
+
+	if (Type < 0)
 		return;
 
 	const uintptr_t publishState = ResolveRaidPublishState();
-	const uintptr_t publishWindow = *reinterpret_cast<const uintptr_t*>(exeBase + kRaidPublishListWindowGlobalRva);
-	if (publishState == 0 && publishWindow == 0)
+	if (publishState == 0)
 		return;
 
-	std::vector<std::pair<std::size_t, std::wstring>> visibleTitles;
-	visibleTitles.reserve(kRaidPublishVisibleRowCount);
 	RaidPublishPage displayedPage;
 	{
 		std::lock_guard<std::mutex> lock(mutex);
@@ -1648,27 +1685,6 @@ void RaidListManager::applyDisplayedPublishTitles(int Type)
 
 		if (currentTitle != desiredNarrowTitle.value())
 			WriteShortAnsiText(titleBuffer, kRaidPublishTitleCapacity, desiredNarrowTitle.value());
-
-		if (i < kRaidPublishVisibleRowCount)
-			visibleTitles.emplace_back(i, desiredTitle.value());
-	}
-
-	if (publishWindow == 0 || visibleTitles.empty())
-		return;
-
-	std::lock_guard<std::mutex> lock(mutex);
-	auto& storage = publishRowLabelStorage[Type];
-	if (storage.size() < kRaidPublishVisibleRowCount)
-		storage.resize(kRaidPublishVisibleRowCount);
-
-	for (const auto& [rowIndex, title] : visibleTitles)
-	{
-		auto** labelSlot = reinterpret_cast<TEWLabel**>(
-			publishWindow + kRaidPublishRowTitleLabelOffset + rowIndex * kRaidPublishRowLabelStride);
-		if (labelSlot == nullptr || *labelSlot == nullptr)
-			continue;
-
-		(*labelSlot)->setText(StoreDelphiWideText(storage[rowIndex], title));
 	}
 }
 
