@@ -3,6 +3,7 @@
 #include "Api/DelphiClasses/ClassSearcher.h"
 #include "Api/DelphiClasses/Helpers/ScrollBar.h"
 #include "Api/DelphiClasses/TEWCaptionBar.h"
+#include "Api/DelphiClasses/TEWControlWidgetEX.h"
 #include "Api/DelphiClasses/TEWCustomFormWidget.h"
 #include "Api/DelphiClasses/TEWCustomPanelWidget.h"
 #include "Api/DelphiClasses/TEWGraphicButtonWidget.h"
@@ -38,6 +39,12 @@ namespace
 		Margins margins;
 	};
 
+	struct RankedClassGlyph
+	{
+		int32_t imageName;
+		PictureView view;
+	};
+
 	constexpr std::string_view kArkRkdHeader = "ark_rkd";
 	constexpr int32_t kPanelImageName = 0x5F000035;
 	constexpr int32_t kWindowImageName = 0x5F000039;
@@ -45,10 +52,10 @@ namespace
 	constexpr int16_t kWindowWidth = 520;
 	constexpr int16_t kWindowHeight = 380;
 	constexpr int16_t kTablePanelWidth = 488;
-	constexpr int16_t kTablePanelHeight = 264;
+	constexpr int16_t kTablePanelHeight = 290;
 	constexpr int16_t kRowPanelWidth = 448;
-	constexpr int16_t kRowPanelHeight = 30;
-	constexpr int16_t kRowPanelGap = 1;
+	constexpr int16_t kRowPanelHeight = 24;
+	constexpr int16_t kRowPanelGap = 2;
 	constexpr int16_t kScrollBarWidth = 17;
 	constexpr int16_t kRowContentOffsetX = -8;
 	constexpr int16_t kRankX = 8;
@@ -61,16 +68,13 @@ namespace
 	constexpr int16_t kLevelWidth = 74;
 	constexpr int16_t kClassX = 276;
 	constexpr int16_t kClassWidth = 72;
-	constexpr int16_t kClassIconSize = 20;
+	constexpr int16_t kClassIconSize = 18;
 	constexpr int16_t kRatingX = 352;
 	constexpr int16_t kRatingWidth = 48;
 	constexpr int16_t kRecordX = 404;
 	constexpr int16_t kRecordWidth = 36;
 
 	const PanelSkin kWindowSkin{ PictureView(1, 1, 112, 121), Margins{ 58, 58, 14, 48 } };
-	const PanelSkin kHeaderSkin{ PictureView(479, 418, 27, 15), Margins{ 7, 6, 7, 5 } };
-	const PanelSkin kTableSkin{ PictureView(434, 343, 34, 24), Margins{ 10, 9, 9, 7 } };
-	const PanelSkin kRowSkin{ PictureView(432, 456, 45, 22), Margins{ 14, 8, 12, 8 } };
 
 	const std::array<PictureView, 3> kCloseButtonViews{
 		PictureView(279, 1, 20, 21),
@@ -139,6 +143,11 @@ namespace
 	ImageData makePanelImageData(const PanelSkin& skin, int32_t imageName = kPanelImageName)
 	{
 		return ImageData(imageName, kTextureSize, kTextureSize, new PictureDisplayer(buildNineSliceViews(skin.source, skin.margins)));
+	}
+
+	ImageData makeSingleViewImageData(int32_t imageName, const PictureView& view)
+	{
+		return ImageData(imageName, kTextureSize, kTextureSize, new PictureDisplayer({ view }));
 	}
 
 	void suppressPanelBackground(TEWCustomPanelWidget* panel) noexcept
@@ -312,18 +321,25 @@ namespace
 		return false;
 	}
 
-	int getRankedClassIconImageId(int classId) noexcept
+	const RankedClassGlyph* getRankedClassGlyph(int classId) noexcept
 	{
-		switch (classId)
-		{
-		case 0: return 15006; // Shield-like glyph for adventurer/general.
-		case 1: return 10416; // Sword.
-		case 2: return 10420; // Bow-like weapon glyph.
-		case 3: return 10410; // Wand/staff-like glyph.
-		case 4: return 10408; // Fist.
-		case 5: return 31201; // Question mark for unknown classes.
-		default: return 31201;
-		}
+		// Ghidra: the family-management job renderer switches on the native job kind
+		// and assigns TEW image data directly through FUN_004a4d44. The five job glyphs
+		// come from NStpu atlases, not NSip icon ids:
+		//   0x5F000030 + tables 0x78bb78 / 0x78e640 / 0x78e838 / 0x78d3a0
+		//   0x5F000108 + table 0x78c454
+		// For the ranked widget we mirror the visible first-state slices.
+		static const RankedClassGlyph kGlyphs[]{
+			{ 1593835568, PictureView(200, 241, 18, 18) }, // adventurer
+			{ 1593835568, PictureView(164, 223, 18, 18) }, // swordsman
+			{ 1593835568, PictureView(146, 241, 18, 18) }, // archer
+			{ 1593835568, PictureView(146, 223, 18, 18) }, // magician
+			{ 1593835784, PictureView(385, 0, 18, 18) },   // martial artist
+		};
+
+		if (classId < 0 || classId >= static_cast<int>(std::size(kGlyphs)))
+			return nullptr;
+		return &kGlyphs[classId];
 	}
 
 	bool readField(std::string_view packet, size_t& cursor, std::string_view& outField)
@@ -602,47 +618,64 @@ bool RankedWidget::createWidgetTree()
 	widget_->addWidget(closeButton_);
 	closeButton_->setVisible(true);
 
-	headerPanel_ = new TEWCustomPanelWidget(
-		widget_,
-		Border(16, 42, kTablePanelWidth, 24),
-		makePanelImageData(kHeaderSkin),
-		buildNineSlicePadding(Border(0, 0, kTablePanelWidth, 24), kHeaderSkin.margins));
-	widget_->addWidget(headerPanel_);
-	suppressPanelBackground(headerPanel_);
-	headerPanel_->setVisible(true);
-
 	tablePanel_ = new TEWCustomPanelWidget(
 		widget_,
-		Border(16, 72, kTablePanelWidth, kTablePanelHeight),
+		Border(16, 42, kTablePanelWidth, kTablePanelHeight),
 		ImageData(),
 		ImagePadding());
 	widget_->addWidget(tablePanel_);
-	suppressPanelBackground(tablePanel_);
+	tablePanel_->setWidgetBgra(makeBgraRgb(255, 255, 255, 255));
+	tablePanel_->setPanelFillColor(makeBgraRgb(36, 43, 47, 228));
+	tablePanel_->setPanelBorderColor(makeBgraRgb(108, 116, 122, 228));
 	tablePanel_->setHandlingClick(false);
 	tablePanel_->setVisible(true);
 
+	headerPanel_ = new TEWCustomPanelWidget(
+		tablePanel_,
+		Border(0, 0, kTablePanelWidth, 26),
+		ImageData(),
+		ImagePadding());
+	tablePanel_->addWidget(headerPanel_);
+	suppressPanelBackground(headerPanel_);
+	headerPanel_->setHandlingClick(false);
+	headerPanel_->setVisible(true);
+
 	auto createHeaderLabel = [this](int16_t x, int16_t width, const wchar_t* text, TextAlignment alignment)
 	{
+		const int16_t leftInset = alignment == TextAlignment::CenteredLeft ? 0 : 6;
+		const int16_t textWidth = static_cast<int16_t>((std::max)(0, width - (leftInset * 2)));
 		auto* label = new TEWLabel(
 			headerPanel_,
-			Border(x, 4, width, 16),
-			TextStyle(2, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(248, 236, 204), makeBgraRgb(60, 40, 20), alignment),
-			TextPosition(0, 0, width, 14, new WString(text), true));
+			Border(static_cast<int16_t>(x + leftInset), 5, textWidth, 14),
+			TextStyle(1, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(245, 245, 245), makeBgraRgb(18, 18, 18), alignment),
+			TextPosition(0, 0, textWidth, 13, new WString(text), true));
 		headerPanel_->addWidget(label);
 		label->setVisible(true);
 		return label;
 	};
 
+	auto* headerDivider = new TEWCustomPanelWidget(
+		tablePanel_,
+		Border(8, 25, 472, 1),
+		ImageData(),
+		ImagePadding());
+	tablePanel_->addWidget(headerDivider);
+	headerDivider->setHandlingClick(false);
+	headerDivider->setWidgetBgra(makeBgraRgb(120, 120, 120, 200));
+	headerDivider->setPanelFillColor(makeBgraRgb(110, 110, 110, 200));
+	headerDivider->setPanelBorderColor(makeBgraRgb(110, 110, 110, 200));
+	headerDivider->setVisible(true);
+
 	(void)createHeaderLabel(kRankX, kRankWidth, L"#", TextAlignment::CenteredCentered);
 	(void)createHeaderLabel(kNameX, kNameWidth, L"Name", TextAlignment::CenteredLeft);
 	(void)createHeaderLabel(kLevelX, kLevelWidth, L"Level", TextAlignment::CenteredCentered);
-	(void)createHeaderLabel(kClassX, kClassWidth, L"Class", TextAlignment::CenteredCentered);
+	(void)createHeaderLabel(kClassX, kClassWidth, L"Job", TextAlignment::CenteredCentered);
 	(void)createHeaderLabel(kRatingX, kRatingWidth, L"Rate", TextAlignment::CenteredCentered);
 	(void)createHeaderLabel(kRecordX, kRecordWidth, L"W/L", TextAlignment::CenteredCentered);
 
 	scrollBar_ = new ScrollBar(
 		tablePanel_,
-		Border(464, 8, kScrollBarWidth, 248),
+		Border(464, 24, kScrollBarWidth, 258),
 		[this](int16_t index) { onScrollChanged(index); },
 		static_cast<int16_t>(kVisibleRowCount));
 	scrollBar_->SetCurrentItemsNumber(0);
@@ -652,8 +685,8 @@ bool RankedWidget::createWidgetTree()
 	{
 		auto* label = new TEWLabel(
 			parent,
-			Border(x, 6, width, 18),
-			TextStyle(1, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(255, 246, 226), makeBgraRgb(42, 26, 10), alignment),
+			Border(x, 3, width, 18),
+			TextStyle(1, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(248, 248, 248), makeBgraRgb(16, 16, 16), alignment),
 			TextPosition(0, 0, width, 16, new WString(L""), true));
 		parent->addWidget(label);
 		label->setVisible(false);
@@ -665,15 +698,16 @@ bool RankedWidget::createWidgetTree()
 		RowWidgets& row = rows_[i];
 		row.panel = new TEWCustomPanelWidget(
 			tablePanel_,
-			Border(8, static_cast<int16_t>(8 + i * (kRowPanelHeight + kRowPanelGap)), kRowPanelWidth, kRowPanelHeight),
-			makePanelImageData(kRowSkin),
-			buildNineSlicePadding(Border(0, 0, kRowPanelWidth, kRowPanelHeight), kRowSkin.margins));
+			Border(8, static_cast<int16_t>(31 + i * (kRowPanelHeight + kRowPanelGap)), kRowPanelWidth, kRowPanelHeight),
+			ImageData(),
+			ImagePadding());
 		tablePanel_->addWidget(row.panel);
 		suppressPanelBackground(row.panel);
+		row.panel->setHandlingClick(false);
 		row.panel->setVisible(false);
 
 		row.rankLabel = createRowLabel(row.panel, static_cast<int16_t>(kRankX + kRowContentOffsetX), kRankWidth, TextAlignment::CenteredCentered);
-		row.icon = new TNTIconWidget(row.panel, Border(static_cast<int16_t>(kIconX + kRowContentOffsetX), 4, kIconSize, kIconSize), 1, 0);
+		row.icon = new TNTIconWidget(row.panel, Border(static_cast<int16_t>(kIconX + kRowContentOffsetX), 1, kIconSize, kIconSize), 1, 0);
 		row.panel->addWidget(row.icon);
 		row.icon->setIconProperties(nullptr);
 		row.icon->setHandlingClick(false);
@@ -682,21 +716,18 @@ bool RankedWidget::createWidgetTree()
 		std::memset(row.iconProperties, 0, sizeof(IconProperties));
 		row.nameLabel = createRowLabel(row.panel, static_cast<int16_t>(kNameX + kRowContentOffsetX), kNameWidth, TextAlignment::CenteredLeft);
 		row.levelLabel = createRowLabel(row.panel, static_cast<int16_t>(kLevelX + kRowContentOffsetX), kLevelWidth, TextAlignment::CenteredCentered);
-		row.classIcon = new TNTIconWidget(
+		row.classIcon = new TEWControlWidgetEX(
 			row.panel,
 			Border(
 				static_cast<int16_t>(kClassX + kRowContentOffsetX + ((kClassWidth - kClassIconSize) / 2)),
-				5,
+				3,
 				kClassIconSize,
 				kClassIconSize),
-			1,
-			0);
+			makeBgraRgb(255, 255, 255),
+			ImageData());
 		row.panel->addWidget(row.classIcon);
-		row.classIcon->setIconProperties(nullptr);
 		row.classIcon->setHandlingClick(false);
 		row.classIcon->setVisible(false);
-		row.classIconProperties = new IconProperties();
-		std::memset(row.classIconProperties, 0, sizeof(IconProperties));
 		row.ratingLabel = createRowLabel(row.panel, static_cast<int16_t>(kRatingX + kRowContentOffsetX), kRatingWidth, TextAlignment::CenteredCentered);
 		row.recordLabel = createRowLabel(row.panel, static_cast<int16_t>(kRecordX + kRowContentOffsetX), kRecordWidth, TextAlignment::CenteredCentered);
 	}
@@ -711,7 +742,7 @@ bool RankedWidget::createWidgetTree()
 
 	emptyStateLabel_ = new TEWLabel(
 		tablePanel_,
-		Border(24, 116, 420, 18),
+		Border(24, 132, 420, 18),
 		TextStyle(2, TextShadowOrientation::ShadowBottomRight, makeBgraRgb(244, 229, 188), makeBgraRgb(60, 40, 20), TextAlignment::CenteredCentered),
 		TextPosition(0, 0, 418, 16, new WString(L"No ranked entries received."), true));
 	tablePanel_->addWidget(emptyStateLabel_);
@@ -809,7 +840,7 @@ void RankedWidget::setRowVisible(RowWidgets& row, bool visible)
 	if (row.levelLabel != nullptr)
 		row.levelLabel->setVisible(visible);
 	if (row.classIcon != nullptr)
-		row.classIcon->setVisible(visible && row.classIcon->getIconProperties() != nullptr);
+		row.classIcon->setVisible(visible && row.classIcon->getImageData() != ImageData());
 	if (row.ratingLabel != nullptr)
 		row.ratingLabel->setVisible(visible);
 	if (row.recordLabel != nullptr)
@@ -835,7 +866,7 @@ void RankedWidget::clearRow(RowWidgets& row)
 	}
 	if (row.classIcon != nullptr)
 	{
-		row.classIcon->setIconProperties(nullptr);
+		row.classIcon->setImageData(ImageData());
 		row.classIcon->setVisible(false);
 	}
 	setRowVisible(row, false);
@@ -864,22 +895,19 @@ void RankedWidget::setRowIcon(RowWidgets& row, int iconId)
 
 void RankedWidget::setRowClassIcon(RowWidgets& row, int classId)
 {
-	if (row.classIcon == nullptr || row.classIconProperties == nullptr)
+	if (row.classIcon == nullptr)
 		return;
 
-	const int iconId = getRankedClassIconImageId(classId);
-	if (iconId <= 0)
+	const RankedClassGlyph* glyph = getRankedClassGlyph(classId);
+	if (glyph == nullptr)
 	{
-		row.classIcon->setIconProperties(nullptr);
+		row.classIcon->setImageData(ImageData());
 		row.classIcon->setVisible(false);
 		return;
 	}
 
-	std::memset(row.classIconProperties, 0, sizeof(IconProperties));
-	row.classIconProperties->setImageId(static_cast<int16_t>((std::min)(iconId, 0x7FFF)));
-	row.classIcon->setIconProperties(row.classIconProperties);
+	row.classIcon->setImageData(makeSingleViewImageData(glyph->imageName, glyph->view));
 	row.classIcon->setWidgetBgra(makeBgraRgb(255, 255, 255));
-	row.classIcon->setResized(true);
 	row.classIcon->setHandlingClick(false);
 	row.classIcon->setVisible(true);
 }
@@ -895,11 +923,6 @@ void RankedWidget::bootstrapRowIconVisualStyle() noexcept
 		if (row.icon != nullptr)
 		{
 			templateTarget = row.icon;
-			break;
-		}
-		if (row.classIcon != nullptr)
-		{
-			templateTarget = row.classIcon;
 			break;
 		}
 	}
@@ -924,7 +947,6 @@ void RankedWidget::bootstrapRowIconVisualStyle() noexcept
 	for (RowWidgets& row : rows_)
 	{
 		applyTemplateStyle(row.icon);
-		applyTemplateStyle(row.classIcon);
 	}
 
 	iconVisualStyleCopied_ = true;

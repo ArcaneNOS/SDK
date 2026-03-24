@@ -9,6 +9,7 @@
 
 class TLBSWidget;
 class TEWCaptionBar;
+class TEWControlWidgetEX;
 class TEWCustomFormWidget;
 class TEWCustomPanelWidget;
 class TEWGraphicButtonWidget;
@@ -54,11 +55,10 @@ private:
 		TNTIconWidget* icon{ nullptr };
 		TEWLabel* nameLabel{ nullptr };
 		TEWLabel* levelLabel{ nullptr };
-		TNTIconWidget* classIcon{ nullptr };
+		TEWControlWidgetEX* classIcon{ nullptr };
 		TEWLabel* ratingLabel{ nullptr };
 		TEWLabel* recordLabel{ nullptr };
 		IconProperties* iconProperties{ nullptr };
-		IconProperties* classIconProperties{ nullptr };
 		std::array<std::vector<uint8_t>, kTextColumnCount> textStorage{};
 	};
 
