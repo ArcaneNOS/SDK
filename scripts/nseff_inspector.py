@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import struct
 import sys
@@ -64,6 +65,13 @@ def _hex_preview(blob: bytes, limit: int = 32) -> str:
     if len(blob) > limit:
         preview += " ..."
     return preview
+
+
+def _hex_full(blob: bytes) -> str:
+    """Like _hex_preview but never truncates — needed for lossless export."""
+    if not blob:
+        return ""
+    return blob.hex(" ", 1)
 
 
 def _json_default(obj: Any) -> Any:
@@ -156,11 +164,12 @@ class CcInfEntry:
 
 
 class NtDataArchive:
-    def __init__(self, path: Path, data: bytes, entries: list[NtDataEntry], direct_index_flag: int) -> None:
+    def __init__(self, path: Path, data: bytes, entries: list[NtDataEntry], direct_index_flag: int, raw_file_header: bytes) -> None:
         self.path = path
         self.data = data
         self.entries = entries
         self.direct_index_flag = direct_index_flag
+        self.raw_file_header = raw_file_header
         self._id_to_entry = {entry.id: entry for entry in entries}
 
     @classmethod
@@ -185,7 +194,7 @@ class NtDataArchive:
             entries.append(NtDataEntry(id=entry_id, offset=entry_offset, index=index))
             cursor += NT_DATA_ENTRY_SIZE
 
-        return cls(path=path, data=data, entries=entries, direct_index_flag=direct_index_flag)
+        return cls(path=path, data=data, entries=entries, direct_index_flag=direct_index_flag, raw_file_header=data[:NT_DATA_HEADER_SIZE])
 
     def get_entry(self, entry_id: int) -> NtDataEntry:
         try:
@@ -425,6 +434,7 @@ def _consume_fixup_segment(
     *,
     data_item_size: int,
     label: str,
+    export: bool = False,
 ) -> tuple[dict[str, Any], int]:
     if count == 0:
         return {
@@ -438,6 +448,7 @@ def _consume_fixup_segment(
             "data_bytes_hex": "",
         }, cursor
 
+    hex_fn = _hex_full if export else _hex_preview
     index_size = count * 2
     data_size = count * data_item_size
     index_offset = cursor
@@ -451,50 +462,53 @@ def _consume_fixup_segment(
         "count": count,
         "index_offset": index_offset,
         "index_item_size": 2,
-        "index_bytes_hex": _hex_preview(payload[index_offset:data_offset]),
+        "index_bytes_hex": hex_fn(payload[index_offset:data_offset]),
         "data_offset": data_offset,
         "data_item_size": data_item_size,
-        "data_bytes_hex": _hex_preview(payload[data_offset:end]),
+        "data_bytes_hex": hex_fn(payload[data_offset:end]),
     }
     return segment, end
 
 
-def _decode_fixup_triple(payload: bytes, child: bytes, cursor: int, base: int, label: str) -> tuple[dict[str, Any], int]:
+def _decode_fixup_triple(payload: bytes, child: bytes, cursor: int, base: int, label: str, *, export: bool = False) -> tuple[dict[str, Any], int]:
     header_bytes = child[base:base + 0x24]
     counts = (
         _u8(child, base + 0x00),
         _u8(child, base + 0x0C),
         _u8(child, base + 0x18),
     )
-    seg0, cursor = _consume_fixup_segment(payload, cursor, counts[0], data_item_size=0x10, label=f"{label}.part0")
-    seg1, cursor = _consume_fixup_segment(payload, cursor, counts[1], data_item_size=0x0C, label=f"{label}.part1")
-    seg2, cursor = _consume_fixup_segment(payload, cursor, counts[2], data_item_size=0x0C, label=f"{label}.part2")
+    seg0, cursor = _consume_fixup_segment(payload, cursor, counts[0], data_item_size=0x10, label=f"{label}.part0", export=export)
+    seg1, cursor = _consume_fixup_segment(payload, cursor, counts[1], data_item_size=0x0C, label=f"{label}.part1", export=export)
+    seg2, cursor = _consume_fixup_segment(payload, cursor, counts[2], data_item_size=0x0C, label=f"{label}.part2", export=export)
+    hex_fn = _hex_full if export else _hex_preview
     return {
         "label": label,
-        "raw_header_hex": _hex_preview(header_bytes, limit=0x24),
+        "raw_header_hex": hex_fn(header_bytes),
         "counts": list(counts),
         "segments": [seg0, seg1, seg2],
     }, cursor
 
 
-def _decode_fixup_single(payload: bytes, child: bytes, cursor: int, base: int, label: str) -> tuple[dict[str, Any], int]:
+def _decode_fixup_single(payload: bytes, child: bytes, cursor: int, base: int, label: str, *, export: bool = False) -> tuple[dict[str, Any], int]:
     header_bytes = child[base:base + 0x0C]
     count = _u8(child, base + 0x00)
-    segment, cursor = _consume_fixup_segment(payload, cursor, count, data_item_size=0x04, label=f"{label}.part0")
+    segment, cursor = _consume_fixup_segment(payload, cursor, count, data_item_size=0x04, label=f"{label}.part0", export=export)
+    hex_fn = _hex_full if export else _hex_preview
     return {
         "label": label,
-        "raw_header_hex": _hex_preview(header_bytes, limit=0x0C),
+        "raw_header_hex": hex_fn(header_bytes),
         "count": count,
         "segments": [segment],
     }, cursor
 
 
-def _decode_nseff_child(payload: bytes, raw_child: bytes, cursor: int, index: int) -> tuple[dict[str, Any], int]:
-    fixup_60, cursor = _decode_fixup_triple(payload, raw_child, cursor, 0x60, "fixup_60")
-    fixup_84, cursor = _decode_fixup_single(payload, raw_child, cursor, 0x84, "fixup_84")
-    fixup_90, cursor = _decode_fixup_single(payload, raw_child, cursor, 0x90, "fixup_90")
-    fixup_9C, cursor = _decode_fixup_triple(payload, raw_child, cursor, 0x9C, "fixup_9c")
+def _decode_nseff_child(payload: bytes, raw_child: bytes, cursor: int, index: int, *, export: bool = False) -> tuple[dict[str, Any], int]:
+    fixup_60, cursor = _decode_fixup_triple(payload, raw_child, cursor, 0x60, "fixup_60", export=export)
+    fixup_84, cursor = _decode_fixup_single(payload, raw_child, cursor, 0x84, "fixup_84", export=export)
+    fixup_90, cursor = _decode_fixup_single(payload, raw_child, cursor, 0x90, "fixup_90", export=export)
+    fixup_9C, cursor = _decode_fixup_triple(payload, raw_child, cursor, 0x9C, "fixup_9c", export=export)
 
+    hex_fn = _hex_full if export else _hex_preview
     child = {
         "index": index,
         "raw_u32_00": _u32(raw_child, 0x00),
@@ -529,7 +543,7 @@ def _decode_nseff_child(payload: bytes, raw_child: bytes, cursor: int, index: in
         "logic_u8_5b": _u8(raw_child, 0x5B),
         "logic_u8_5c": _u8(raw_child, 0x5C),
         "logic_u8_5d": _u8(raw_child, 0x5D),
-        "raw_prefix_hex": _hex_preview(raw_child[:0x60], limit=0x60),
+        "raw_prefix_hex": hex_fn(raw_child[:0x60]),
         "fixup_60": fixup_60,
         "fixup_84": fixup_84,
         "fixup_90": fixup_90,
@@ -538,7 +552,7 @@ def _decode_nseff_child(payload: bytes, raw_child: bytes, cursor: int, index: in
     return child, cursor
 
 
-def decode_nseff_effect(record: NtDataRecord) -> dict[str, Any]:
+def decode_nseff_effect(record: NtDataRecord, *, export: bool = False) -> dict[str, Any]:
     payload = record.payload
     if len(payload) < NSEFF_EFFECT_HEADER_SIZE:
         raise ArchiveParseError(f"NSeff effect {record.entry.id} is smaller than 0x18 bytes")
@@ -557,11 +571,11 @@ def decode_nseff_effect(record: NtDataRecord) -> dict[str, Any]:
     for index in range(child_count):
         raw_child_offset = children_offset + index * NSEFF_CHILD_SIZE
         raw_child = payload[raw_child_offset:raw_child_offset + NSEFF_CHILD_SIZE]
-        child, cursor = _decode_nseff_child(payload, raw_child, cursor, index)
+        child, cursor = _decode_nseff_child(payload, raw_child, cursor, index, export=export)
         child["raw_child_offset"] = raw_child_offset
         children.append(child)
 
-    return {
+    result = {
         "effect_id": record.entry.id,
         "entry_offset": record.entry.offset,
         "record_header": {
@@ -592,6 +606,134 @@ def decode_nseff_effect(record: NtDataRecord) -> dict[str, Any]:
         },
         "children": children,
     }
+    if export and cursor < len(payload):
+        result["tail_remainder_hex"] = _hex_full(payload[cursor:])
+    return result
+
+
+def _decode_hex_field(hex_str: str, field_name: str, expected_size: Optional[int] = None) -> bytes:
+    """Decode a hex string from JSON back to bytes, with validation."""
+    if not hex_str:
+        return b""
+    if "..." in hex_str:
+        raise ArchiveParseError(
+            f"Field '{field_name}' contains truncated hex (has '...'). "
+            f"Use 'export-effect' instead of 'show-effect --json' to get full data."
+        )
+    data = bytes.fromhex(hex_str.replace(" ", ""))
+    if expected_size is not None and len(data) != expected_size:
+        raise ArchiveParseError(
+            f"Field '{field_name}' decoded to {len(data)} bytes, expected {expected_size}"
+        )
+    return data
+
+
+def encode_nseff_effect(effect: dict[str, Any], *, target_id: Optional[int] = None) -> bytes:
+    """Encode a JSON effect dict back to the raw NSeff binary payload."""
+    raw_hdr = effect["raw_header"]
+    children = effect["children"]
+    child_count = len(children)
+
+    # Build the 0x18-byte effect header
+    eff_id = target_id if target_id is not None else raw_hdr["effect_id_u32_00"]
+    header = bytearray(NSEFF_EFFECT_HEADER_SIZE)
+    struct.pack_into("<I", header, 0x00, eff_id)
+    struct.pack_into("<I", header, 0x04, raw_hdr["raw_u32_04"])
+    struct.pack_into("<I", header, 0x08, raw_hdr["raw_u32_08"])
+    struct.pack_into("<H", header, 0x0C, child_count)
+    header[0x0E:0x18] = _decode_hex_field(raw_hdr["raw_0e_17_hex"], "raw_0e_17_hex", 10)
+
+    # Build child array and tail blob
+    child_array = bytearray()
+    tail_blob = bytearray()
+
+    for ci, ch in enumerate(children):
+        # Reconstruct 0xC0 child record from prefix + fixup headers
+        prefix = _decode_hex_field(ch["raw_prefix_hex"], f"children[{ci}].raw_prefix_hex", 0x60)
+        f60_hdr = _decode_hex_field(ch["fixup_60"]["raw_header_hex"], f"children[{ci}].fixup_60.raw_header_hex", 0x24)
+        f84_hdr = _decode_hex_field(ch["fixup_84"]["raw_header_hex"], f"children[{ci}].fixup_84.raw_header_hex", 0x0C)
+        f90_hdr = _decode_hex_field(ch["fixup_90"]["raw_header_hex"], f"children[{ci}].fixup_90.raw_header_hex", 0x0C)
+        f9c_hdr = _decode_hex_field(ch["fixup_9c"]["raw_header_hex"], f"children[{ci}].fixup_9c.raw_header_hex", 0x24)
+        child_record = prefix + f60_hdr + f84_hdr + f90_hdr + f9c_hdr
+        assert len(child_record) == NSEFF_CHILD_SIZE
+        child_array.extend(child_record)
+
+        # Append fixup tail segments in order: 60, 84, 90, 9c
+        for fixup_key in ("fixup_60", "fixup_84", "fixup_90", "fixup_9c"):
+            for seg in ch[fixup_key]["segments"]:
+                if seg["count"] == 0:
+                    continue
+                idx_bytes = _decode_hex_field(seg["index_bytes_hex"], f"children[{ci}].{fixup_key}.{seg['label']}.index_bytes_hex")
+                dat_bytes = _decode_hex_field(seg["data_bytes_hex"], f"children[{ci}].{fixup_key}.{seg['label']}.data_bytes_hex")
+                expected_idx = seg["count"] * 2
+                expected_dat = seg["count"] * seg["data_item_size"]
+                if len(idx_bytes) != expected_idx:
+                    raise ArchiveParseError(f"children[{ci}].{seg['label']} index_bytes: got {len(idx_bytes)}, expected {expected_idx}")
+                if len(dat_bytes) != expected_dat:
+                    raise ArchiveParseError(f"children[{ci}].{seg['label']} data_bytes: got {len(dat_bytes)}, expected {expected_dat}")
+                tail_blob.extend(idx_bytes)
+                tail_blob.extend(dat_bytes)
+
+    # Append tail remainder if present
+    remainder_hex = effect.get("tail_remainder_hex", "")
+    if remainder_hex:
+        tail_blob.extend(_decode_hex_field(remainder_hex, "tail_remainder_hex"))
+
+    return bytes(header) + bytes(child_array) + bytes(tail_blob)
+
+
+def build_nt_data_archive(
+    source: Optional["NtDataArchive"],
+    replacements: dict[int, bytes],
+    *,
+    type_tag: int = 0x20051104,
+) -> bytes:
+    """Build a complete NT Data archive with entries added/replaced."""
+    # Collect all entries: original records + replacements
+    all_records: dict[int, tuple[int, bytes]] = {}  # id -> (type_tag, payload)
+
+    if source is not None:
+        for entry in source.entries:
+            record = source.get_record(entry.id)
+            all_records[entry.id] = (record.header.type_tag, record.payload)
+
+    for entry_id, payload in replacements.items():
+        tag = type_tag
+        if entry_id in all_records:
+            tag = all_records[entry_id][0]  # preserve original type_tag
+        all_records[entry_id] = (tag, payload)
+
+    sorted_ids = sorted(all_records.keys())
+    entry_count = len(sorted_ids)
+
+    # Build file header (preserve source header bytes if available)
+    if source is not None:
+        file_header = bytearray(source.raw_file_header)
+    else:
+        file_header = bytearray(NT_DATA_HEADER_SIZE)
+        file_header[0:7] = b"NT Data"
+    struct.pack_into("<I", file_header, 0x10, entry_count)
+
+    # Compute record data section start
+    entry_table_size = entry_count * NT_DATA_ENTRY_SIZE
+    data_start = NT_DATA_HEADER_SIZE + entry_table_size
+
+    # Build records and entry table simultaneously
+    entry_table = bytearray(entry_table_size)
+    records_blob = bytearray()
+    for i, eid in enumerate(sorted_ids):
+        tag, payload = all_records[eid]
+        record_offset = data_start + len(records_blob)
+
+        # Entry table: id + offset
+        struct.pack_into("<II", entry_table, i * NT_DATA_ENTRY_SIZE, eid, record_offset)
+
+        # Record header: type_tag, unpacked_size, stored_size, compression_flag=0
+        rec_header = struct.pack("<IIIb", tag, len(payload), len(payload), 0)
+        records_blob.extend(rec_header)
+        records_blob.extend(payload)
+
+    return bytes(file_header) + bytes(entry_table) + bytes(records_blob)
 
 
 def decode_bank_record(record: NtDataRecord, label: str) -> BankRecord:
@@ -713,23 +855,41 @@ def _frame_to_ppm(frame: BankFrame, mode: str) -> bytes:
     return header + pixels
 
 
-def _nstpe_to_ppm(raw_pixels: bytes, width: int, height: int) -> bytes:
-    """Decode an NStpe/NStp texture record (ARGB4444, 16bpp) to PPM."""
+def _nstpe_to_ppm(raw_pixels: bytes, width: int, height: int, pixel_format: str = "argb4444") -> bytes:
+    """Decode an NStpe/NStp texture record to PPM.
+
+    pixel_format: 'argb4444' for NStpeData (effect textures with alpha, little-endian),
+                  'rgb565be' for NStpData (map tiles, no alpha, big-endian).
+    """
     pixel_count = width * height
     expected = pixel_count * 2
     if len(raw_pixels) < expected:
         raise ArchiveParseError(
             f"NStpe pixel data too short: have {len(raw_pixels)}, need {expected} for {width}x{height}"
         )
+    if pixel_format == "argb4444":
+        decode_fn = _decode_pixel_argb4444
+        values = struct.unpack(f"<{pixel_count}H", raw_pixels[:expected])
+    else:
+        decode_fn = _decode_pixel_rgb565
+        values = struct.unpack(f">{pixel_count}H", raw_pixels[:expected])  # big-endian for NStpData
     header = f"P6\n{width} {height}\n255\n".encode("ascii")
     pixels = bytearray()
-    values = struct.unpack(f"<{pixel_count}H", raw_pixels[:expected])
     for y_pos in range(height):
         row_base = y_pos * width
         for x_pos in range(width):
-            rgba = _decode_pixel_argb4444(values[row_base + x_pos])
+            rgba = decode_fn(values[row_base + x_pos])
             pixels.extend(_composite_on_checker(rgba, x_pos, y_pos))
     return header + pixels
+
+
+def _pixel_format_for_archive(filename: str) -> str:
+    """Determine pixel format from archive filename."""
+    # NStpeData = effect textures (ARGB4444, little-endian)
+    # NStpData = map tiles (RGB565, big-endian)
+    if "NStpe" in filename:
+        return "argb4444"
+    return "rgb565be"
 
 
 def _combine_bank_frames_ppm(nsmp_frame: BankFrame, nspp_frame: BankFrame) -> Optional[bytes]:
@@ -998,11 +1158,51 @@ class NSeffBrowser:
         elif self._visible_entry_ids:
             self._select_effect_id(self._visible_entry_ids[0])
 
+    def _load_template_child(self) -> Optional[dict[str, Any]]:
+        """Load a template child from effect 812 for the composer to clone."""
+        try:
+            rec = self.archive.get_record(812)
+            eff = decode_nseff_effect(rec, export=True)
+            if eff["children"]:
+                return eff["children"][2]  # particle child — simple fixups
+        except (KeyError, ArchiveParseError):
+            pass
+        # Fallback: try any effect
+        for entry in self.archive.entries[:10]:
+            try:
+                rec = self.archive.get_record(entry.id)
+                eff = decode_nseff_effect(rec, export=True)
+                if eff["children"]:
+                    return eff["children"][0]
+            except (KeyError, ArchiveParseError):
+                continue
+        return None
+
     def _build_ui(self) -> None:
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(0, weight=1)
 
-        toolbar = ttk.Frame(self.root, padding=8)
+        # Top-level notebook: Browser + Composer
+        self.mode_tabs = ttk.Notebook(self.root)
+        self.mode_tabs.grid(row=0, column=0, sticky="nsew")
+
+        browser_frame = ttk.Frame(self.mode_tabs)
+        self.mode_tabs.add(browser_frame, text="Browser")
+
+        composer_frame = ttk.Frame(self.mode_tabs)
+        self.mode_tabs.add(composer_frame, text="Composer")
+
+        self._build_browser_ui(browser_frame)
+        self._build_composer_ui(composer_frame)
+
+        status = ttk.Label(self.root, textvariable=self._status_var, anchor="w", padding=(8, 4))
+        status.grid(row=1, column=0, sticky="ew")
+
+    def _build_browser_ui(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(parent, padding=8)
         toolbar.grid(row=0, column=0, sticky="ew")
         toolbar.columnconfigure(3, weight=1)
 
@@ -1020,7 +1220,7 @@ class NSeffBrowser:
             ),
         ).grid(row=0, column=3, sticky="e")
 
-        main_pane = ttk.Panedwindow(self.root, orient="horizontal")
+        main_pane = ttk.Panedwindow(parent, orient="horizontal")
         main_pane.grid(row=1, column=0, sticky="nsew")
 
         left_frame = ttk.Frame(main_pane, padding=(8, 0, 4, 8))
@@ -1188,8 +1388,551 @@ class NSeffBrowser:
 
         self._bind_right_scroll_events(right_frame)
 
-        status = ttk.Label(self.root, textvariable=self._status_var, anchor="w", padding=(8, 4))
-        status.grid(row=2, column=0, sticky="ew")
+    def _build_composer_ui(self, parent: ttk.Frame) -> None:
+        """Build the effect composer tab."""
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=2)
+        parent.rowconfigure(0, weight=1)
+
+        self._composer_children: list[dict[str, Any]] = []
+        self._composer_template = self._load_template_child()
+        self._composer_texture_cache: dict[int, tk.PhotoImage] = {}
+
+        # --- Left: Texture Picker ---
+        picker_frame = ttk.LabelFrame(parent, text="Texture Picker (NStpe)", padding=8)
+        picker_frame.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=8)
+        picker_frame.columnconfigure(0, weight=1)
+        picker_frame.rowconfigure(2, weight=1)
+        picker_frame.rowconfigure(4, weight=1)
+
+        # Search + filter row
+        search_row = ttk.Frame(picker_frame)
+        search_row.grid(row=0, column=0, sticky="ew")
+        search_row.columnconfigure(1, weight=1)
+        ttk.Label(search_row, text="Search ID:").grid(row=0, column=0, sticky="w")
+        self._picker_search_var = tk.StringVar()
+        picker_search = ttk.Entry(search_row, textvariable=self._picker_search_var, width=16)
+        picker_search.grid(row=0, column=1, sticky="ew", padx=(4, 4))
+        picker_search.bind("<KeyRelease>", self._on_picker_search_changed)
+
+        # Archive filter dropdown
+        filter_row = ttk.Frame(picker_frame)
+        filter_row.grid(row=1, column=0, sticky="ew", pady=(4, 4))
+        filter_row.columnconfigure(1, weight=1)
+        ttk.Label(filter_row, text="Archive:").grid(row=0, column=0, sticky="w")
+        archive_names = ["All"] + [p.name for p in self.nstpe_resolver.paths] + [p.name for p in self.nstp_resolver.paths]
+        self._picker_archive_var = tk.StringVar(value="All")
+        archive_combo = ttk.Combobox(filter_row, textvariable=self._picker_archive_var, values=archive_names, state="readonly")
+        archive_combo.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        archive_combo.bind("<<ComboboxSelected>>", self._on_picker_search_changed)
+
+        # Texture list
+        self._picker_tree = ttk.Treeview(
+            picker_frame,
+            columns=("id", "file", "size"),
+            show="headings",
+            selectmode="browse",
+        )
+        self._picker_tree.heading("id", text="ID")
+        self._picker_tree.heading("file", text="Archive")
+        self._picker_tree.heading("size", text="Dimensions")
+        self._picker_tree.column("id", width=110, anchor="e")
+        self._picker_tree.column("file", width=130, anchor="w")
+        self._picker_tree.column("size", width=80, anchor="center")
+        self._picker_tree.grid(row=2, column=0, sticky="nsew")
+        self._picker_tree.bind("<<TreeviewSelect>>", self._on_picker_texture_selected)
+
+        picker_scroll = ttk.Scrollbar(picker_frame, orient="vertical", command=self._picker_tree.yview)
+        picker_scroll.grid(row=2, column=1, sticky="ns")
+        self._picker_tree.configure(yscrollcommand=picker_scroll.set)
+
+        ttk.Button(picker_frame, text="Assign to selected child", command=self._composer_assign_texture).grid(
+            row=3, column=0, sticky="ew", pady=(4, 4)
+        )
+
+        # Texture preview canvas
+        self._picker_preview_canvas = tk.Canvas(picker_frame, background="#0d0f12", height=200, highlightthickness=0)
+        self._picker_preview_canvas.grid(row=4, column=0, columnspan=2, sticky="nsew")
+
+        # --- Right: Effect Editor ---
+        editor_frame = ttk.LabelFrame(parent, text="Effect Editor", padding=8)
+        editor_frame.grid(row=0, column=1, sticky="nsew", padx=(4, 8), pady=8)
+        editor_frame.columnconfigure(0, weight=1)
+        editor_frame.rowconfigure(3, weight=1)
+        editor_frame.rowconfigure(6, weight=1)
+
+        # Effect ID row
+        id_row = ttk.Frame(editor_frame)
+        id_row.grid(row=0, column=0, sticky="ew")
+        id_row.columnconfigure(1, weight=1)
+        ttk.Label(id_row, text="Effect ID:").grid(row=0, column=0, sticky="w")
+        self._composer_id_var = tk.StringVar(value="9999")
+        ttk.Entry(id_row, textvariable=self._composer_id_var, width=10).grid(row=0, column=1, sticky="w", padx=(4, 0))
+
+        # Children treeview
+        ttk.Label(editor_frame, text="Children:").grid(row=1, column=0, sticky="w", pady=(8, 2))
+
+        child_frame = ttk.Frame(editor_frame)
+        child_frame.grid(row=3, column=0, sticky="nsew")
+        child_frame.columnconfigure(0, weight=1)
+        child_frame.rowconfigure(0, weight=1)
+
+        self._composer_tree = ttk.Treeview(
+            child_frame,
+            columns=("index", "render_key", "dims", "delay", "scale"),
+            show="headings",
+            selectmode="browse",
+        )
+        self._composer_tree.heading("index", text="#")
+        self._composer_tree.heading("render_key", text="Render Key")
+        self._composer_tree.heading("dims", text="Texture")
+        self._composer_tree.heading("delay", text="Delay (ms)")
+        self._composer_tree.heading("scale", text="Scale")
+        self._composer_tree.column("index", width=30, anchor="e")
+        self._composer_tree.column("render_key", width=120, anchor="e")
+        self._composer_tree.column("dims", width=70, anchor="center")
+        self._composer_tree.column("delay", width=80, anchor="e")
+        self._composer_tree.column("scale", width=60, anchor="e")
+        self._composer_tree.grid(row=0, column=0, sticky="nsew")
+        self._composer_tree.bind("<<TreeviewSelect>>", self._on_composer_child_selected)
+
+        comp_scroll = ttk.Scrollbar(child_frame, orient="vertical", command=self._composer_tree.yview)
+        comp_scroll.grid(row=0, column=1, sticky="ns")
+        self._composer_tree.configure(yscrollcommand=comp_scroll.set)
+
+        # Buttons row
+        btn_row = ttk.Frame(editor_frame)
+        btn_row.grid(row=4, column=0, sticky="ew", pady=(4, 4))
+        ttk.Button(btn_row, text="Add Child", command=self._composer_add_child).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Remove", command=self._composer_remove_child).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Move Up", command=lambda: self._composer_move_child(-1)).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Move Down", command=lambda: self._composer_move_child(1)).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Duplicate", command=self._composer_duplicate_child).pack(side="left", padx=2)
+
+        # Properties
+        props_frame = ttk.LabelFrame(editor_frame, text="Child Properties", padding=8)
+        props_frame.grid(row=5, column=0, sticky="ew", pady=(4, 4))
+        props_frame.columnconfigure(1, weight=1)
+
+        self._prop_vars: dict[str, tk.StringVar] = {}
+        prop_fields = [
+            ("render_key", "Render Key (hex):"),
+            ("start_delay_ms", "Start Delay (ms):"),
+            ("scale", "Scale:"),
+            ("family", "Family (u8_04):"),
+            ("kind", "Kind (u8_18):"),
+        ]
+        for row_idx, (key, label) in enumerate(prop_fields):
+            ttk.Label(props_frame, text=label).grid(row=row_idx, column=0, sticky="w", pady=1)
+            var = tk.StringVar()
+            self._prop_vars[key] = var
+            entry = ttk.Entry(props_frame, textvariable=var, width=20)
+            entry.grid(row=row_idx, column=1, sticky="w", padx=(4, 0), pady=1)
+            entry.bind("<FocusOut>", self._on_composer_prop_changed)
+            entry.bind("<Return>", self._on_composer_prop_changed)
+
+        # Child texture preview
+        self._composer_preview_canvas = tk.Canvas(editor_frame, background="#0d0f12", height=180, highlightthickness=0)
+        self._composer_preview_canvas.grid(row=6, column=0, sticky="nsew")
+
+        # Save buttons
+        save_row = ttk.Frame(editor_frame)
+        save_row.grid(row=7, column=0, sticky="ew", pady=(8, 0))
+        ttk.Button(save_row, text="Save to NSeffData.NOS...", command=self._composer_save).pack(side="left", padx=2)
+        ttk.Button(save_row, text="Export JSON...", command=self._composer_export_json).pack(side="left", padx=2)
+        ttk.Button(save_row, text="Import JSON...", command=self._composer_import_json).pack(side="left", padx=2)
+
+        # Populate texture picker
+        self._picker_all_entries: list[tuple[int, str, str]] = []  # (id, filename, dimensions)
+        self.root.after(100, self._populate_picker)
+
+    # --- Composer: Texture Picker ---
+
+    def _populate_picker(self) -> None:
+        self._status_var.set("Loading NStpe texture index...")
+        self.root.update_idletasks()
+        self._picker_all_entries = []
+        for resolver in (self.nstpe_resolver, self.nstp_resolver):
+            for path in resolver.paths:
+                ids = NtDataArchive.read_entry_ids(path)
+                for eid in sorted(ids):
+                    self._picker_all_entries.append((eid, path.name, ""))
+        self._picker_all_entries.sort(key=lambda x: x[0])
+        self._status_var.set(f"Loaded {len(self._picker_all_entries)} texture entries")
+        self._refresh_picker_tree()
+
+    def _refresh_picker_tree(self) -> None:
+        self._picker_tree.delete(*self._picker_tree.get_children())
+        search = self._picker_search_var.get().strip()
+        archive_filter = self._picker_archive_var.get()
+        count = 0
+        for eid, fname, dims in self._picker_all_entries:
+            if archive_filter != "All" and fname != archive_filter:
+                continue
+            if search and search not in str(eid):
+                continue
+            self._picker_tree.insert("", "end", iid=str(eid), values=(eid, fname, dims))
+            count += 1
+            if count >= 500:
+                break
+
+    def _on_picker_search_changed(self, _event: object = None) -> None:
+        self._refresh_picker_tree()
+
+    def _on_picker_texture_selected(self, _event: object = None) -> None:
+        selection = self._picker_tree.selection()
+        if not selection:
+            return
+        eid = int(selection[0])
+        self._render_picker_preview(eid)
+
+    def _render_picker_preview(self, entry_id: int) -> None:
+        canvas = self._picker_preview_canvas
+        canvas.delete("all")
+        self._image_refs["picker"] = []
+
+        found = self.nstpe_resolver.find_record(entry_id)
+        if found is None:
+            found = self.nstp_resolver.find_record(entry_id)
+        if found is None:
+            canvas.create_text(12, 12, anchor="nw", fill="#9aa4b2", text=f"No record for {entry_id}", font=("Consolas", 9))
+            return
+
+        path, record = found
+        payload = record.payload
+        if len(payload) < 8:
+            return
+        tex_w = _u16(payload, 0)
+        tex_h = _u16(payload, 2)
+
+        # Update the dims column in the tree
+        try:
+            self._picker_tree.set(str(entry_id), "size", f"{tex_w}x{tex_h}")
+        except tk.TclError:
+            pass
+
+        canvas.create_text(12, 6, anchor="nw", fill="#9aa4b2",
+            text=f"ID: {entry_id}  {tex_w}x{tex_h}  {path.name}", font=("Consolas", 9))
+
+        raw_pixels = payload[8:8 + tex_w * tex_h * 2]
+        if len(raw_pixels) < tex_w * tex_h * 2:
+            return
+        try:
+            fmt = _pixel_format_for_archive(path.name)
+            ppm = _nstpe_to_ppm(raw_pixels, tex_w, tex_h, fmt)
+            image = tk.PhotoImage(data=ppm, format="PPM")
+            zoom = max(1, min(180 // max(tex_w, 1), 180 // max(tex_h, 1)))
+            if zoom > 1:
+                image = image.zoom(zoom, zoom)
+            self._image_refs["picker"].append(image)
+            canvas.create_image(12, 24, anchor="nw", image=image)
+        except Exception:
+            pass
+
+    def _composer_assign_texture(self) -> None:
+        """Assign the selected picker texture to the selected composer child."""
+        picker_sel = self._picker_tree.selection()
+        comp_sel = self._composer_tree.selection()
+        if not picker_sel or not comp_sel:
+            return
+        tex_id = int(picker_sel[0])
+        child_idx = int(comp_sel[0])
+        if 0 <= child_idx < len(self._composer_children):
+            self._composer_children[child_idx]["render_key"] = tex_id
+            self._refresh_composer_tree()
+            self._composer_tree.selection_set(str(child_idx))
+            self._show_composer_child_props(child_idx)
+
+    # --- Composer: Effect Editor ---
+
+    def _composer_add_child(self) -> None:
+        child = {
+            "render_key": 0x4F010005,  # default: shared particle
+            "start_delay_ms": 0,
+            "scale": 0.6,
+            "family": 0,
+            "kind": 2,
+        }
+        self._composer_children.append(child)
+        self._refresh_composer_tree()
+        idx = len(self._composer_children) - 1
+        self._composer_tree.selection_set(str(idx))
+        self._show_composer_child_props(idx)
+
+    def _composer_remove_child(self) -> None:
+        sel = self._composer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._composer_children):
+            self._composer_children.pop(idx)
+            self._refresh_composer_tree()
+
+    def _composer_move_child(self, direction: int) -> None:
+        sel = self._composer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        new_idx = idx + direction
+        if 0 <= new_idx < len(self._composer_children):
+            self._composer_children[idx], self._composer_children[new_idx] = (
+                self._composer_children[new_idx], self._composer_children[idx]
+            )
+            self._refresh_composer_tree()
+            self._composer_tree.selection_set(str(new_idx))
+
+    def _composer_duplicate_child(self) -> None:
+        sel = self._composer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._composer_children):
+            self._composer_children.insert(idx + 1, copy.deepcopy(self._composer_children[idx]))
+            self._refresh_composer_tree()
+            self._composer_tree.selection_set(str(idx + 1))
+
+    def _refresh_composer_tree(self) -> None:
+        self._composer_tree.delete(*self._composer_tree.get_children())
+        for i, ch in enumerate(self._composer_children):
+            rk = ch["render_key"]
+            dims = self._get_texture_dims(rk)
+            self._composer_tree.insert("", "end", iid=str(i), values=(
+                i, f"0x{rk:08X}", dims, ch["start_delay_ms"], f"{ch['scale']:.2f}"
+            ))
+
+    def _get_texture_dims(self, render_key: int) -> str:
+        found = self.nstpe_resolver.find_record(render_key)
+        if found is None:
+            found = self.nstp_resolver.find_record(render_key)
+        if found is None:
+            return "?"
+        payload = found[1].payload
+        if len(payload) < 4:
+            return "?"
+        return f"{_u16(payload, 0)}x{_u16(payload, 2)}"
+
+    def _on_composer_child_selected(self, _event: object = None) -> None:
+        sel = self._composer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        self._show_composer_child_props(idx)
+
+    def _show_composer_child_props(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._composer_children):
+            return
+        ch = self._composer_children[idx]
+        self._prop_vars["render_key"].set(f"0x{ch['render_key']:08X}")
+        self._prop_vars["start_delay_ms"].set(str(ch["start_delay_ms"]))
+        self._prop_vars["scale"].set(f"{ch['scale']:.4f}")
+        self._prop_vars["family"].set(str(ch["family"]))
+        self._prop_vars["kind"].set(str(ch["kind"]))
+        # Render preview
+        self._render_composer_child_preview(ch["render_key"])
+
+    def _render_composer_child_preview(self, render_key: int) -> None:
+        canvas = self._composer_preview_canvas
+        canvas.delete("all")
+        self._image_refs["composer_child"] = []
+        if render_key <= 0:
+            return
+        found = self.nstpe_resolver.find_record(render_key)
+        if found is None:
+            found = self.nstp_resolver.find_record(render_key)
+        if found is None:
+            canvas.create_text(12, 12, anchor="nw", fill="#9aa4b2",
+                text=f"No texture for 0x{render_key:08X}", font=("Consolas", 9))
+            return
+        path, record = found
+        payload = record.payload
+        if len(payload) < 8:
+            return
+        tex_w = _u16(payload, 0)
+        tex_h = _u16(payload, 2)
+        raw_pixels = payload[8:8 + tex_w * tex_h * 2]
+        if len(raw_pixels) < tex_w * tex_h * 2:
+            return
+        try:
+            fmt = _pixel_format_for_archive(path.name)
+            ppm = _nstpe_to_ppm(raw_pixels, tex_w, tex_h, fmt)
+            image = tk.PhotoImage(data=ppm, format="PPM")
+            zoom = max(1, min(160 // max(tex_w, 1), 160 // max(tex_h, 1)))
+            if zoom > 1:
+                image = image.zoom(zoom, zoom)
+            self._image_refs["composer_child"].append(image)
+            canvas.create_text(12, 6, anchor="nw", fill="#9aa4b2",
+                text=f"0x{render_key:08X}  {tex_w}x{tex_h}  {path.name}", font=("Consolas", 9))
+            canvas.create_image(12, 24, anchor="nw", image=image)
+        except Exception:
+            pass
+
+    def _on_composer_prop_changed(self, _event: object = None) -> None:
+        sel = self._composer_tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if idx < 0 or idx >= len(self._composer_children):
+            return
+        ch = self._composer_children[idx]
+        try:
+            rk_str = self._prop_vars["render_key"].get().strip()
+            ch["render_key"] = int(rk_str, 16) if rk_str.startswith("0x") else int(rk_str)
+        except ValueError:
+            pass
+        try:
+            ch["start_delay_ms"] = int(self._prop_vars["start_delay_ms"].get())
+        except ValueError:
+            pass
+        try:
+            ch["scale"] = float(self._prop_vars["scale"].get())
+        except ValueError:
+            pass
+        try:
+            ch["family"] = int(self._prop_vars["family"].get())
+        except ValueError:
+            pass
+        try:
+            ch["kind"] = int(self._prop_vars["kind"].get())
+        except ValueError:
+            pass
+        self._refresh_composer_tree()
+        self._composer_tree.selection_set(str(idx))
+        self._render_composer_child_preview(ch["render_key"])
+
+    # --- Composer: Save / Export / Import ---
+
+    def _composer_build_effect_dict(self) -> dict[str, Any]:
+        """Build an effect dict in the export JSON format from composer data."""
+        template = self._composer_template
+        if template is None:
+            raise ArchiveParseError("No template child available — cannot build effect")
+
+        try:
+            effect_id = int(self._composer_id_var.get())
+        except ValueError:
+            raise ArchiveParseError("Invalid effect ID")
+
+        children = []
+        for i, ch in enumerate(self._composer_children):
+            # Clone the template child and patch editable fields
+            child = json.loads(json.dumps(template))  # deep copy
+            child["index"] = i
+
+            # Patch raw_prefix_hex at specific byte offsets
+            prefix = bytearray(bytes.fromhex(child["raw_prefix_hex"].replace(" ", "")))
+            prefix[0x04] = ch["family"]
+            struct.pack_into("<I", prefix, 0x10, ch["render_key"])
+            prefix[0x18] = ch["kind"]
+            struct.pack_into("<f", prefix, 0x29, ch["scale"])
+            struct.pack_into("<I", prefix, 0x50, ch["start_delay_ms"])
+            child["raw_prefix_hex"] = _hex_full(bytes(prefix))
+
+            # Update the decoded fields to match
+            child["raw_u32_10"] = ch["render_key"]
+            child["u8_04"] = ch["family"]
+            child["kind_u8_18"] = ch["kind"]
+            child["f32_29"] = ch["scale"]
+            child["start_tick_offset_50"] = ch["start_delay_ms"]
+            child["selector_u16_10"] = ch["render_key"] & 0xFFFF
+
+            children.append(child)
+
+        # Build raw_header
+        try:
+            src_rec = self.archive.get_record(812)
+            src_eff = decode_nseff_effect(src_rec, export=True)
+            raw_header = src_eff["raw_header"].copy()
+        except (KeyError, ArchiveParseError):
+            raw_header = {
+                "effect_id_u32_00": effect_id,
+                "raw_u32_04": 0,
+                "raw_u32_08": 0,
+                "child_count_u16_0c": len(children),
+                "raw_0e_17_hex": "00 00 00 00 00 00 00 00 00 00",
+            }
+
+        raw_header["effect_id_u32_00"] = effect_id
+        raw_header["child_count_u16_0c"] = len(children)
+
+        return {
+            "effect_id": effect_id,
+            "entry_offset": 0,
+            "record_header": {
+                "type_tag": 0x20051104,
+                "unpacked_size": 0,
+                "stored_size": 0,
+                "compression_flag": 0,
+                "is_compressed": False,
+            },
+            "raw_header": raw_header,
+            "runtime_layout": {},
+            "children": children,
+        }
+
+    def _composer_save(self) -> None:
+        try:
+            effect = self._composer_build_effect_dict()
+            target_id = effect["effect_id"]
+            payload = encode_nseff_effect(effect, target_id=target_id)
+            archive_bytes = build_nt_data_archive(self.archive, {target_id: payload})
+
+            from tkinter import filedialog
+            out_path = filedialog.asksaveasfilename(
+                title="Save NSeffData.NOS",
+                defaultextension=".NOS",
+                filetypes=[("NOS archive", "*.NOS"), ("All files", "*.*")],
+                initialfile="NSeffData.NOS",
+            )
+            if not out_path:
+                return
+            Path(out_path).write_bytes(archive_bytes)
+            self._status_var.set(f"Saved effect {target_id} ({len(self._composer_children)} children) to {out_path}")
+        except Exception as exc:
+            if messagebox:
+                messagebox.showerror("Save Error", str(exc))
+
+    def _composer_export_json(self) -> None:
+        try:
+            effect = self._composer_build_effect_dict()
+            from tkinter import filedialog
+            out_path = filedialog.asksaveasfilename(
+                title="Export Effect JSON",
+                defaultextension=".json",
+                filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            )
+            if not out_path:
+                return
+            Path(out_path).write_text(json.dumps(effect, indent=2, default=_json_default), encoding="utf-8")
+            self._status_var.set(f"Exported effect JSON to {out_path}")
+        except Exception as exc:
+            if messagebox:
+                messagebox.showerror("Export Error", str(exc))
+
+    def _composer_import_json(self) -> None:
+        from tkinter import filedialog
+        in_path = filedialog.askopenfilename(
+            title="Import Effect JSON",
+            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+        )
+        if not in_path:
+            return
+        try:
+            data = json.loads(Path(in_path).read_text(encoding="utf-8"))
+            self._composer_id_var.set(str(data.get("effect_id", 9999)))
+            self._composer_children.clear()
+            for ch in data.get("children", []):
+                self._composer_children.append({
+                    "render_key": ch.get("raw_u32_10", 0),
+                    "start_delay_ms": ch.get("start_tick_offset_50", 0),
+                    "scale": ch.get("f32_29", 0.6),
+                    "family": ch.get("u8_04", 0),
+                    "kind": ch.get("kind_u8_18", 2),
+                })
+            self._refresh_composer_tree()
+            self._status_var.set(f"Imported {len(self._composer_children)} children from {in_path}")
+        except Exception as exc:
+            if messagebox:
+                messagebox.showerror("Import Error", str(exc))
 
     def _iter_effect_rows(self) -> Iterable[dict[str, Any]]:
         for entry in self.archive.iter_entries():
@@ -1752,9 +2495,10 @@ class NSeffBrowser:
 
         raw_pixels = payload[pixel_start:pixel_start + tex_w * tex_h * 2]
 
-        # Build PPM image from RGB565 pixels
+        # Build PPM image
         try:
-            ppm = _nstpe_to_ppm(raw_pixels, tex_w, tex_h)
+            fmt = _pixel_format_for_archive(path.name)
+            ppm = _nstpe_to_ppm(raw_pixels, tex_w, tex_h, fmt)
             image = tk.PhotoImage(data=ppm, format="PPM")
             # Zoom small textures for visibility
             zoom = max(1, min(400 // max(tex_w, 1), 400 // max(tex_h, 1)))
@@ -2216,6 +2960,46 @@ def _run_browse(archive: NtDataArchive, args: argparse.Namespace) -> int:
     return browser.run()
 
 
+def _run_export_effect(archive: NtDataArchive, args: argparse.Namespace) -> int:
+    record = archive.get_record(args.entry_id)
+    effect = decode_nseff_effect(record, export=True)
+    json_text = json.dumps(effect, indent=2, default=_json_default)
+    args.output.write_text(json_text, encoding="utf-8")
+    child_count = len(effect["children"])
+    print(f"Exported effect {args.entry_id} ({child_count} children) to {args.output}")
+    return 0
+
+
+def _run_import_effect(archive: NtDataArchive, args: argparse.Namespace) -> int:
+    json_text = args.json_file.read_text(encoding="utf-8")
+    effect = json.loads(json_text)
+
+    target_id = args.target_id if args.target_id is not None else effect["effect_id"]
+    payload = encode_nseff_effect(effect, target_id=target_id)
+
+    type_tag = effect.get("record_header", {}).get("type_tag", 0x20051104)
+    archive_bytes = build_nt_data_archive(archive, {target_id: payload}, type_tag=type_tag)
+    args.output.write_bytes(archive_bytes)
+
+    child_count = len(effect["children"])
+    print(f"Imported effect {target_id} ({child_count} children, {len(payload)} bytes payload)")
+    print(f"Archive written to {args.output} ({len(archive_bytes)} bytes, {len(archive.entries) + (0 if target_id in archive._id_to_entry else 1)} entries)")
+
+    if args.verify:
+        verify_archive = NtDataArchive.from_path(args.output)
+        verify_record = verify_archive.get_record(target_id)
+        if verify_record.payload != payload:
+            print("VERIFY FAILED: re-read payload does not match encoded payload", file=sys.stderr)
+            return 1
+        verify_effect = decode_nseff_effect(verify_record, export=True)
+        if len(verify_effect["children"]) != child_count:
+            print(f"VERIFY FAILED: child count mismatch ({len(verify_effect['children'])} vs {child_count})", file=sys.stderr)
+            return 1
+        print("Verify OK: round-trip payload matches")
+
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Inspect NSeffData.NOS and related NT Data archives using the layout reversed from NostaleClientX.exe.",
@@ -2259,6 +3043,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Directory containing NSmpData*.NOS and NSppData*.NOS. Defaults to the NSeff archive directory.",
     )
 
+    export_parser = subparsers.add_parser("export-effect", help="Export one NSeff effect to a JSON file for editing")
+    export_parser.add_argument("archive", type=Path, help="Path to NSeffData.NOS")
+    export_parser.add_argument("entry_id", type=int, help="Effect id to export")
+    export_parser.add_argument("-o", "--output", type=Path, required=True, help="Output JSON file path")
+
+    import_parser = subparsers.add_parser("import-effect", help="Import a JSON effect file into an NT Data archive")
+    import_parser.add_argument("archive", type=Path, help="Path to NSeffData.NOS (source archive)")
+    import_parser.add_argument("json_file", type=Path, help="Path to the JSON effect file")
+    import_parser.add_argument("--target-id", type=int, default=None, help="Override the effect id (for creating new entries)")
+    import_parser.add_argument("-o", "--output", type=Path, required=True, help="Output archive path")
+    import_parser.add_argument("--verify", action="store_true", help="Decode the produced payload and verify round-trip")
+
     return parser
 
 
@@ -2278,6 +3074,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             return _print_show_effect(archive, args.entry_id, args)
         if args.command == "browse":
             return _run_browse(archive, args)
+        if args.command == "export-effect":
+            return _run_export_effect(archive, args)
+        if args.command == "import-effect":
+            return _run_import_effect(archive, args)
     except (ArchiveParseError, FileNotFoundError, KeyError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
