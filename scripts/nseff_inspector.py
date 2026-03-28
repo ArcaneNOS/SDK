@@ -713,6 +713,25 @@ def _frame_to_ppm(frame: BankFrame, mode: str) -> bytes:
     return header + pixels
 
 
+def _nstpe_to_ppm(raw_pixels: bytes, width: int, height: int) -> bytes:
+    """Decode an NStpe/NStp texture record (RGB565, 16bpp) to PPM."""
+    pixel_count = width * height
+    expected = pixel_count * 2
+    if len(raw_pixels) < expected:
+        raise ArchiveParseError(
+            f"NStpe pixel data too short: have {len(raw_pixels)}, need {expected} for {width}x{height}"
+        )
+    header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    pixels = bytearray()
+    values = struct.unpack(f"<{pixel_count}H", raw_pixels[:expected])
+    for y_pos in range(height):
+        row_base = y_pos * width
+        for x_pos in range(width):
+            rgba = _decode_pixel_rgb565(values[row_base + x_pos])
+            pixels.extend(_composite_on_checker(rgba, x_pos, y_pos))
+    return header + pixels
+
+
 def _combine_bank_frames_ppm(nsmp_frame: BankFrame, nspp_frame: BankFrame) -> Optional[bytes]:
     if nsmp_frame.width != nspp_frame.width or nsmp_frame.height != nspp_frame.height:
         return None
@@ -946,6 +965,8 @@ class NSeffBrowser:
         self.nspp_resolver = ArchiveResolver.discover("NSpp", self.data_dir, "NSppData*.NOS")
         self.nstg_resolver = ArchiveResolver.discover("NStg", self.data_dir, "NStgData*.NOS")
         self.nstge_resolver = ArchiveResolver.discover("NStge", self.data_dir, "NStgeData*.NOS")
+        self.nstpe_resolver = ArchiveResolver.discover("NStpe", self.data_dir, "NStpeData*.NOS")
+        self.nstp_resolver = ArchiveResolver.discover("NStp", self.data_dir, "NStpData*.NOS")
         nsmn_path = self.data_dir / "NSmnData.NOS"
         nspn_path = self.data_dir / "NSpnData.NOS"
         self.nsmn_meta = CcInfArchive.from_path(nsmn_path) if nsmn_path.exists() else None
@@ -1136,10 +1157,10 @@ class NSeffBrowser:
         self.preview_tabs.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
         self.preview_tabs.bind("<<NotebookTabChanged>>", self._on_notebook_changed)
 
-        nsmp_tab = ttk.Frame(self.preview_tabs, padding=4)
-        nsmp_tab.columnconfigure(0, weight=1)
-        nsmp_tab.rowconfigure(0, weight=1)
-        self.preview_tabs.add(nsmp_tab, text="NSmp")
+        nstpe_tab = ttk.Frame(self.preview_tabs, padding=4)
+        nstpe_tab.columnconfigure(0, weight=1)
+        nstpe_tab.rowconfigure(0, weight=1)
+        self.preview_tabs.add(nstpe_tab, text="NStpe")
 
         nspp_tab = ttk.Frame(self.preview_tabs, padding=4)
         nspp_tab.columnconfigure(0, weight=1)
@@ -1151,8 +1172,8 @@ class NSeffBrowser:
         combined_tab.rowconfigure(0, weight=1)
         self.preview_tabs.add(combined_tab, text="Combined Guess")
 
-        self.nsmp_canvas = tk.Canvas(nsmp_tab, background="#0d0f12", height=260, highlightthickness=0)
-        self.nsmp_canvas.grid(row=0, column=0, sticky="nsew")
+        self.nstpe_canvas = tk.Canvas(nstpe_tab, background="#0d0f12", height=260, highlightthickness=0)
+        self.nstpe_canvas.grid(row=0, column=0, sticky="nsew")
 
         self.nspp_canvas = tk.Canvas(nspp_tab, background="#0d0f12", height=260, highlightthickness=0)
         self.nspp_canvas.grid(row=0, column=0, sticky="nsew")
@@ -1458,6 +1479,13 @@ class NSeffBrowser:
             lines.extend(f"  {line}" for line in render_hits)
         else:
             lines.append("  No NStg/NStge archive record was resolved for this render key in the current data directory.")
+
+        pixel_hit = self._resolve_nstpe_pixel_hit(child["raw_u32_10"])
+        if pixel_hit:
+            lines.append(f"  {pixel_hit}")
+        else:
+            lines.append("  No NStpe/NStp pixel record was resolved for this render key.")
+
         lines.append("  The old direct NSmp/NSpp preview was wrong because raw_u32_08/raw_u32_0c are not the loader key used by 0x00498C14.")
         lines.append("")
         lines.append("Separate sprite-bank system")
@@ -1480,6 +1508,23 @@ class NSeffBrowser:
                 f"(tag=0x{record.header.type_tag:08X} size=0x{record.header.unpacked_size:X})"
             )
         return hits
+
+    def _resolve_nstpe_pixel_hit(self, render_key: int) -> Optional[str]:
+        for resolver in (self.nstpe_resolver, self.nstp_resolver):
+            found = resolver.find_record(render_key)
+            if found is None:
+                continue
+            path, record = found
+            payload = record.payload
+            if len(payload) >= 8:
+                tex_w = _u16(payload, 0)
+                tex_h = _u16(payload, 2)
+                return (
+                    f"{resolver.label}: {path.name} contains pixel id 0x{render_key:08X} ({render_key}) "
+                    f"texture={tex_w}x{tex_h} payload={record.header.unpacked_size} bytes"
+                )
+            return f"{resolver.label}: {path.name} contains id 0x{render_key:08X} (payload too small)"
+        return None
 
     def _describe_resolved_record(self, resolver: ArchiveResolver, entry_id: int) -> str:
         found = resolver.find_record(entry_id)
@@ -1574,13 +1619,8 @@ class NSeffBrowser:
         self._schedule_right_scroll_refresh()
 
     def _render_linked_previews(self, child: dict[str, Any], preview_tab: str) -> None:
-        if preview_tab == "NSmp":
-            self._draw_nseff_preview_disabled(
-                self.nsmp_canvas,
-                child,
-                "NSmp preview disabled",
-                "NSeff child records are not proven to map directly to NSmp ids. The old preview used a wrong direct-id guess.",
-            )
+        if preview_tab == "NStpe":
+            self._render_nstpe_preview(child)
             return
         if preview_tab == "NSpp":
             self._draw_nseff_preview_disabled(
@@ -1624,6 +1664,95 @@ class NSeffBrowser:
             "Use `show-bank` separately if you want to inspect raw NSmpData*.NOS or NSppData*.NOS entries."
         )
         self._draw_canvas_message(canvas, message)
+
+    def _render_nstpe_preview(self, child: dict[str, Any]) -> None:
+        canvas = self.nstpe_canvas
+        canvas.delete("all")
+        self._image_refs["nstpe"] = []
+
+        render_key = child["raw_u32_10"]
+        # Try NStpe first, then NStp for 0x01xxxxxx keys
+        found = self.nstpe_resolver.find_record(render_key)
+        resolver_label = "NStpe"
+        if found is None:
+            found = self.nstp_resolver.find_record(render_key)
+            resolver_label = "NStp"
+        if found is None:
+            self._draw_canvas_message(
+                canvas,
+                f"No NStpe/NStp pixel record found for render key 0x{render_key:08X} ({render_key})",
+            )
+            return
+
+        path, record = found
+        payload = record.payload
+        if len(payload) < 8:
+            self._draw_canvas_message(canvas, f"NStpe record payload too small ({len(payload)} bytes)")
+            return
+
+        tex_w = _u16(payload, 0)
+        tex_h = _u16(payload, 2)
+        fmt_byte = _u8(payload, 4)
+        pixel_data_size = tex_w * tex_h * 2
+        pixel_start = 8
+
+        width = max(canvas.winfo_width(), 800)
+        y = 12
+        canvas.create_text(
+            12, y, anchor="w", fill="#d7dce2",
+            text=f"{resolver_label} texture preview — {path.name}",
+            font=("Segoe UI", 10, "bold"),
+        )
+        y += 22
+        canvas.create_text(
+            12, y, anchor="w", fill="#9aa4b2",
+            text=f"render_key=0x{render_key:08X} ({render_key})  size={tex_w}x{tex_h}  fmt_byte={fmt_byte}  payload={len(payload)} bytes",
+            font=("Consolas", 9),
+        )
+        y += 22
+
+        if pixel_start + pixel_data_size > len(payload):
+            # Multi-plane or large texture — try rendering just the first plane
+            available = len(payload) - pixel_start
+            if available >= pixel_data_size:
+                pass  # we have enough
+            else:
+                canvas.create_text(
+                    12, y, anchor="w", fill="#ff8c69",
+                    text=f"Payload has {available} pixel bytes but {tex_w}x{tex_h}x2={pixel_data_size} expected. Rendering what's available.",
+                    font=("Consolas", 9), width=width - 24,
+                )
+                y += 22
+                # Adjust to render partial
+                pixel_data_size = available
+                tex_h = pixel_data_size // (tex_w * 2) if tex_w > 0 else 0
+
+        if tex_w == 0 or tex_h == 0:
+            self._draw_canvas_message(canvas, "Texture dimensions are zero")
+            return
+
+        raw_pixels = payload[pixel_start:pixel_start + tex_w * tex_h * 2]
+
+        # Build PPM image from RGB565 pixels
+        try:
+            ppm = _nstpe_to_ppm(raw_pixels, tex_w, tex_h)
+            image = tk.PhotoImage(data=ppm, format="PPM")
+            # Zoom small textures for visibility
+            zoom = max(1, min(400 // max(tex_w, 1), 400 // max(tex_h, 1)))
+            if zoom > 1:
+                image = image.zoom(zoom, zoom)
+            self._image_refs["nstpe"].append(image)
+            canvas.create_image(12, y, anchor="nw", image=image)
+            y += (tex_h * zoom) + 12
+        except Exception as exc:
+            canvas.create_text(
+                12, y, anchor="nw", fill="#ff8c69",
+                text=f"Failed to render texture: {exc}",
+                font=("Consolas", 9), width=width - 24,
+            )
+            y += 22
+
+        canvas.configure(scrollregion=(0, 0, width, y + 12))
 
     def _render_nspp_preview(self, child: dict[str, Any]) -> None:
         preview_sources: list[dict[str, Any]] = []
