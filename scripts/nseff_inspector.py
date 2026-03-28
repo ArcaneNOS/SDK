@@ -714,7 +714,7 @@ def _frame_to_ppm(frame: BankFrame, mode: str) -> bytes:
 
 
 def _nstpe_to_ppm(raw_pixels: bytes, width: int, height: int) -> bytes:
-    """Decode an NStpe/NStp texture record (RGB565, 16bpp) to PPM."""
+    """Decode an NStpe/NStp texture record (ARGB4444, 16bpp) to PPM."""
     pixel_count = width * height
     expected = pixel_count * 2
     if len(raw_pixels) < expected:
@@ -727,7 +727,7 @@ def _nstpe_to_ppm(raw_pixels: bytes, width: int, height: int) -> bytes:
     for y_pos in range(height):
         row_base = y_pos * width
         for x_pos in range(width):
-            rgba = _decode_pixel_rgb565(values[row_base + x_pos])
+            rgba = _decode_pixel_argb4444(values[row_base + x_pos])
             pixels.extend(_composite_on_checker(rgba, x_pos, y_pos))
     return header + pixels
 
