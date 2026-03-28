@@ -1161,6 +1161,7 @@ class NSeffBrowser:
         nstpe_tab.columnconfigure(0, weight=1)
         nstpe_tab.rowconfigure(0, weight=1)
         self.preview_tabs.add(nstpe_tab, text="NStpe")
+        self._nstpe_tab = nstpe_tab
 
         nspp_tab = ttk.Frame(self.preview_tabs, padding=4)
         nspp_tab.columnconfigure(0, weight=1)
@@ -1172,8 +1173,12 @@ class NSeffBrowser:
         combined_tab.rowconfigure(0, weight=1)
         self.preview_tabs.add(combined_tab, text="Combined Guess")
 
-        self.nstpe_canvas = tk.Canvas(nstpe_tab, background="#0d0f12", height=260, highlightthickness=0)
+        self.nstpe_canvas = tk.Canvas(nstpe_tab, background="#0d0f12", highlightthickness=0)
         self.nstpe_canvas.grid(row=0, column=0, sticky="nsew")
+        nstpe_scrollbar = ttk.Scrollbar(nstpe_tab, orient="vertical", command=self.nstpe_canvas.yview)
+        nstpe_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.nstpe_canvas.configure(yscrollcommand=nstpe_scrollbar.set)
+        self.nstpe_canvas.bind("<MouseWheel>", self._on_nstpe_mousewheel)
 
         self.nspp_canvas = tk.Canvas(nspp_tab, background="#0d0f12", height=260, highlightthickness=0)
         self.nspp_canvas.grid(row=0, column=0, sticky="nsew")
@@ -1281,6 +1286,20 @@ class NSeffBrowser:
             self.right_scroll_canvas.yview_scroll(units, "units")
         return "break"
 
+    def _on_nstpe_mousewheel(self, event: object) -> str:
+        if hasattr(event, "delta") and event.delta:
+            units = -int(event.delta / 120)
+        elif getattr(event, "num", None) == 4:
+            units = -1
+        elif getattr(event, "num", None) == 5:
+            units = 1
+        else:
+            units = 0
+
+        if units != 0:
+            self.nstpe_canvas.yview_scroll(units, "units")
+        return "break"
+
     def _schedule_right_scroll_refresh(self) -> None:
         if self._right_scroll_refresh_job is not None:
             self.root.after_cancel(self._right_scroll_refresh_job)
@@ -1360,7 +1379,7 @@ class NSeffBrowser:
         else:
             self._set_text(self.detail_text, "")
             self._set_text(self.linked_text, "")
-            self._draw_canvas_message(self.nsmp_canvas, "No child selected")
+            self._draw_canvas_message(self.nstpe_canvas, "No child selected")
             self._draw_canvas_message(self.nspp_canvas, "No child selected")
             self._draw_canvas_message(self.combined_canvas, "No child selected")
             self._current_child = None
