@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import struct
 import sys
 import zlib
@@ -13,10 +14,11 @@ from typing import Any, Iterable, Optional
 
 try:
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import filedialog, messagebox, ttk
 except ImportError:
     tk = None
     ttk = None
+    filedialog = None
     messagebox = None
 
 
@@ -36,6 +38,15 @@ CCINF_ENTRY_COUNT_OFFSET = 0x19
 CCINF_ENTRY_START = 0x1D
 CCINF_ENTRY_HEADER_DWORDS = 4
 CCINF_ENTRY_TABLE_COUNT = 7
+
+NSGTD_DECODE_XOR_KEY = 0x33
+# Recovered from NSgtdData.NOS loader path in NostaleClientX.exe:
+# FUN_004ce324 iterates the archive, and FUN_004af198 expands flag=1 payloads
+# using a 16-symbol nibble alphabet plus XOR 0x33 for literal runs.
+# The archive is mostly numeric/token text. The packed nibble symbols actually
+# decode to "+0123456789", not to raw bytes from a mis-typed pointer table.
+NSGTD_NIBBLE_TABLE = bytes((0x00, 0x00, ord("+"), 0x00, ord("0"), ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6"), ord("7"), ord("8"), ord("9"), 0x00, 0x00))
+NSGTD_NIBBLE_REVERSE_TABLE = {value: index for index, value in enumerate(NSGTD_NIBBLE_TABLE) if value != 0}
 
 
 def _u8(blob: bytes, offset: int) -> int:
@@ -78,6 +89,15 @@ def _json_default(obj: Any) -> Any:
     if isinstance(obj, Path):
         return str(obj)
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _write_bytes_with_backup(path: Path, data: bytes) -> Optional[Path]:
+    backup_path: Optional[Path] = None
+    if path.exists():
+        backup_path = path.with_name(path.name + ".bak")
+        shutil.copy2(path, backup_path)
+    path.write_bytes(data)
+    return backup_path
 
 
 def _prune_oldest(mapping: dict[Any, Any], limit: int) -> None:
@@ -161,6 +181,20 @@ class CcInfEntry:
     index: int
     header_words: tuple[int, int, int, int]
     tables: tuple[tuple[CcInfSubEntry, ...], ...]
+
+
+@dataclass(frozen=True)
+class NsgtdEntry:
+    entry_id: int
+    name: str
+    encoding_flag: int
+    stored_size: int
+    payload_offset: int
+    index: int
+
+    @property
+    def is_encoded(self) -> bool:
+        return self.encoding_flag != 0
 
 
 class NtDataArchive:
@@ -267,6 +301,370 @@ class NtDataArchive:
             ids.add(_u32(table, cursor))
             cursor += NT_DATA_ENTRY_SIZE
         return ids
+
+
+class NsgtdArchive:
+    def __init__(self, path: Path, data: bytes, entries: list[NsgtdEntry], trailing_bytes: bytes) -> None:
+        self.path = path
+        self.data = data
+        self.entries = entries
+        self.trailing_bytes = trailing_bytes
+        self._id_to_entry = {entry.entry_id: entry for entry in entries}
+        self._name_to_entry = {entry.name.lower(): entry for entry in entries}
+
+    @classmethod
+    def from_path(cls, path: Path) -> "NsgtdArchive":
+        data = path.read_bytes()
+        if len(data) < 4:
+            raise ArchiveParseError(f"{path} is too small to be an NSgtd archive")
+
+        entry_count = _u32(data, 0)
+        cursor = 4
+        entries: list[NsgtdEntry] = []
+        for index in range(entry_count):
+            if cursor + 8 > len(data):
+                raise ArchiveParseError(f"{path} entry {index} header exceeds file size")
+
+            entry_id = _u32(data, cursor)
+            name_len = _u32(data, cursor + 4)
+            cursor += 8
+            if cursor + name_len > len(data):
+                raise ArchiveParseError(f"{path} entry {index} name exceeds file size")
+
+            try:
+                name = data[cursor:cursor + name_len].decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise ArchiveParseError(f"{path} entry {index} name is not ASCII") from exc
+            cursor += name_len
+
+            if cursor + 8 > len(data):
+                raise ArchiveParseError(f"{path} entry {index} payload header exceeds file size")
+
+            encoding_flag = _u32(data, cursor)
+            stored_size = _u32(data, cursor + 4)
+            cursor += 8
+            payload_offset = cursor
+            payload_end = payload_offset + stored_size
+            if payload_end > len(data):
+                raise ArchiveParseError(f"{path} entry {index} payload exceeds file size")
+
+            entries.append(
+                NsgtdEntry(
+                    entry_id=entry_id,
+                    name=name,
+                    encoding_flag=encoding_flag,
+                    stored_size=stored_size,
+                    payload_offset=payload_offset,
+                    index=index,
+                )
+            )
+            cursor = payload_end
+
+        return cls(path=path, data=data, entries=entries, trailing_bytes=data[cursor:])
+
+    def get_entry(self, selector: int | str) -> NsgtdEntry:
+        if isinstance(selector, int):
+            try:
+                return self._id_to_entry[selector]
+            except KeyError as exc:
+                raise KeyError(f"NSgtd entry id {selector} not found in {self.path.name}") from exc
+
+        text = selector.strip()
+        if text.isdigit():
+            try:
+                return self._id_to_entry[int(text)]
+            except KeyError:
+                pass
+
+        entry = self._name_to_entry.get(text.lower())
+        if entry is None:
+            raise KeyError(f"NSgtd entry '{selector}' not found in {self.path.name}")
+        return entry
+
+    def get_stored_payload(self, selector: int | str | NsgtdEntry) -> bytes:
+        entry = selector if isinstance(selector, NsgtdEntry) else self.get_entry(selector)
+        return self.data[entry.payload_offset:entry.payload_offset + entry.stored_size]
+
+    def get_decoded_payload(self, selector: int | str | NsgtdEntry) -> bytes:
+        entry = selector if isinstance(selector, NsgtdEntry) else self.get_entry(selector)
+        stored_payload = self.get_stored_payload(entry)
+        if not entry.is_encoded:
+            return stored_payload
+        return decode_nsgtd_payload(stored_payload)
+
+
+def _decode_nsgtd_block(payload: bytes, cursor: int, *, xor_key: int = NSGTD_DECODE_XOR_KEY) -> tuple[bytes, int]:
+    decoded = bytearray()
+    while True:
+        if cursor >= len(payload):
+            raise ArchiveParseError("NSgtd encoded payload ended before block terminator")
+
+        control = payload[cursor]
+        cursor += 1
+        if control == 0xFF:
+            return bytes(decoded), cursor
+
+        run_length = control & 0x7F
+        if (control & 0x80) == 0:
+            run_end = cursor + run_length
+            if run_end > len(payload):
+                raise ArchiveParseError("NSgtd literal run exceeds payload bounds")
+            while cursor < run_end:
+                decoded.append(payload[cursor] ^ xor_key)
+                cursor += 1
+            continue
+
+        remaining = run_length
+        while remaining > 0:
+            if cursor >= len(payload):
+                raise ArchiveParseError("NSgtd nibble run exceeds payload bounds")
+            packed = payload[cursor]
+            cursor += 1
+            decoded.append(NSGTD_NIBBLE_TABLE[packed >> 4])
+            remaining -= 1
+            if remaining == 0:
+                break
+            decoded.append(NSGTD_NIBBLE_TABLE[packed & 0x0F])
+            remaining -= 1
+
+
+def _read_nsgtd_block(
+    payload: bytes,
+    cursor: int,
+    *,
+    xor_key: int = NSGTD_DECODE_XOR_KEY,
+) -> tuple[bytes, bytes, list[tuple[bool, int]], int]:
+    decoded = bytearray()
+    encoded = bytearray()
+    layout: list[tuple[bool, int]] = []
+    while True:
+        if cursor >= len(payload):
+            raise ArchiveParseError("NSgtd encoded payload ended before block terminator")
+
+        control = payload[cursor]
+        cursor += 1
+        encoded.append(control)
+        if control == 0xFF:
+            return bytes(decoded), bytes(encoded), layout, cursor
+
+        run_length = control & 0x7F
+        is_nibble = (control & 0x80) != 0
+        layout.append((is_nibble, run_length))
+        if not is_nibble:
+            run_end = cursor + run_length
+            if run_end > len(payload):
+                raise ArchiveParseError("NSgtd literal run exceeds payload bounds")
+            encoded.extend(payload[cursor:run_end])
+            while cursor < run_end:
+                decoded.append(payload[cursor] ^ xor_key)
+                cursor += 1
+            continue
+
+        packed_size = (run_length + 1) // 2
+        run_end = cursor + packed_size
+        if run_end > len(payload):
+            raise ArchiveParseError("NSgtd nibble run exceeds payload bounds")
+        encoded.extend(payload[cursor:run_end])
+        remaining = run_length
+        while remaining > 0:
+            packed = payload[cursor]
+            cursor += 1
+            decoded.append(NSGTD_NIBBLE_TABLE[packed >> 4])
+            remaining -= 1
+            if remaining == 0:
+                break
+            decoded.append(NSGTD_NIBBLE_TABLE[packed & 0x0F])
+            remaining -= 1
+
+
+def _split_nsgtd_stored_payload(payload: bytes) -> list[tuple[bytes, bytes, list[tuple[bool, int]]]]:
+    cursor = 0
+    blocks: list[tuple[bytes, bytes, list[tuple[bool, int]]]] = []
+    while cursor < len(payload):
+        decoded, encoded, layout, cursor = _read_nsgtd_block(payload, cursor)
+        blocks.append((decoded, encoded, layout))
+    return blocks
+
+
+def decode_nsgtd_payload(payload: bytes) -> bytes:
+    cursor = 0
+    lines: list[bytes] = []
+    while cursor < len(payload):
+        line, cursor = _decode_nsgtd_block(payload, cursor)
+        lines.append(line)
+    return b"\r\n".join(lines)
+
+
+def _normalize_nsgtd_line_endings(payload: bytes) -> bytes:
+    return payload.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def _encode_nsgtd_line_with_layout(
+    line: bytes,
+    layout: list[tuple[bool, int]],
+    *,
+    xor_key: int = NSGTD_DECODE_XOR_KEY,
+) -> Optional[bytes]:
+    encoded = bytearray()
+    cursor = 0
+    for is_nibble, run_length in layout:
+        if cursor + run_length > len(line):
+            return None
+
+        chunk = line[cursor:cursor + run_length]
+        encoded.append((0x80 if is_nibble else 0x00) | run_length)
+        if not is_nibble:
+            encoded.extend(byte ^ xor_key for byte in chunk)
+            cursor += run_length
+            continue
+
+        if any(byte not in NSGTD_NIBBLE_REVERSE_TABLE for byte in chunk):
+            return None
+
+        nibble_cursor = 0
+        while nibble_cursor < len(chunk):
+            high = NSGTD_NIBBLE_REVERSE_TABLE[chunk[nibble_cursor]]
+            nibble_cursor += 1
+            low = 0
+            if nibble_cursor < len(chunk):
+                low = NSGTD_NIBBLE_REVERSE_TABLE[chunk[nibble_cursor]]
+                nibble_cursor += 1
+            encoded.append((high << 4) | low)
+        cursor += run_length
+
+    if cursor != len(line):
+        return None
+    encoded.append(0xFF)
+    return bytes(encoded)
+
+
+def _encode_nsgtd_line(line: bytes, *, xor_key: int = NSGTD_DECODE_XOR_KEY) -> bytes:
+    encoded = bytearray()
+    cursor = 0
+    while cursor < len(line):
+        nibble_run = 0
+        while cursor + nibble_run < len(line) and line[cursor + nibble_run] in NSGTD_NIBBLE_REVERSE_TABLE and nibble_run < 0x7F:
+            nibble_run += 1
+
+        if nibble_run >= 2:
+            encoded.append(0x80 | nibble_run)
+            nibble_cursor = cursor
+            while nibble_cursor < cursor + nibble_run:
+                high = NSGTD_NIBBLE_REVERSE_TABLE[line[nibble_cursor]]
+                nibble_cursor += 1
+                low = 0
+                if nibble_cursor < cursor + nibble_run:
+                    low = NSGTD_NIBBLE_REVERSE_TABLE[line[nibble_cursor]]
+                    nibble_cursor += 1
+                encoded.append((high << 4) | low)
+            cursor += nibble_run
+            continue
+
+        literal_end = cursor
+        while literal_end < len(line) and literal_end - cursor < 0x7F:
+            if line[literal_end] in NSGTD_NIBBLE_REVERSE_TABLE:
+                lookahead = 0
+                while literal_end + lookahead < len(line) and line[literal_end + lookahead] in NSGTD_NIBBLE_REVERSE_TABLE and lookahead < 0x7F:
+                    lookahead += 1
+                if lookahead >= 2:
+                    break
+            literal_end += 1
+
+        chunk = line[cursor:literal_end]
+        encoded.append(len(chunk))
+        encoded.extend(byte ^ xor_key for byte in chunk)
+        cursor = literal_end
+    encoded.append(0xFF)
+    return bytes(encoded)
+
+
+def encode_nsgtd_payload(
+    decoded_payload: bytes,
+    *,
+    original_stored_payload: Optional[bytes] = None,
+    xor_key: int = NSGTD_DECODE_XOR_KEY,
+    strict_layout: bool = False,
+) -> bytes:
+    if not decoded_payload:
+        return b""
+
+    normalized = _normalize_nsgtd_line_endings(decoded_payload)
+    lines = normalized.split(b"\n")
+    if original_stored_payload is not None:
+        original_blocks = _split_nsgtd_stored_payload(original_stored_payload)
+        if len(original_blocks) == len(lines):
+            encoded_parts: list[bytes] = []
+            for line, (original_line, original_encoded, layout) in zip(lines, original_blocks):
+                if line == original_line:
+                    encoded_parts.append(original_encoded)
+                    continue
+                templated = _encode_nsgtd_line_with_layout(line, layout, xor_key=xor_key)
+                if templated is None:
+                    if strict_layout:
+                        raise ArchiveParseError(
+                            "changed line cannot preserve the original NSgtd segment layout"
+                        )
+                    encoded_parts.append(_encode_nsgtd_line(line, xor_key=xor_key))
+                else:
+                    encoded_parts.append(templated)
+            return b"".join(encoded_parts)
+    return b"".join(_encode_nsgtd_line(line, xor_key=xor_key) for line in lines)
+
+
+def prepare_nsgtd_replacement(
+    entry: NsgtdEntry,
+    payload: bytes,
+    *,
+    input_is_stored: bool = False,
+    encoding_flag_override: Optional[int] = None,
+    original_stored_payload: Optional[bytes] = None,
+    strict_layout: bool = True,
+) -> tuple[bytes, int]:
+    if input_is_stored:
+        encoding_flag = entry.encoding_flag if encoding_flag_override is None else encoding_flag_override
+        return payload, encoding_flag
+
+    if encoding_flag_override is None:
+        encoding_flag = entry.encoding_flag
+    else:
+        encoding_flag = encoding_flag_override
+
+    if encoding_flag == 0:
+        return payload, 0
+    if strict_layout and original_stored_payload is not None:
+        original_line_count = len(_split_nsgtd_stored_payload(original_stored_payload))
+        new_line_count = len(_normalize_nsgtd_line_endings(payload).split(b"\n"))
+        if new_line_count != original_line_count:
+            raise ArchiveParseError(
+                f"{entry.name} line-count changed ({original_line_count} -> {new_line_count}); "
+                "structural NSgtd edits are blocked by the safe repacker"
+            )
+    return encode_nsgtd_payload(
+        payload,
+        original_stored_payload=original_stored_payload,
+        strict_layout=strict_layout,
+    ), encoding_flag
+
+
+def build_nsgtd_archive(
+    archive: NsgtdArchive,
+    replacements: dict[int, tuple[bytes, int]],
+) -> bytes:
+    parts = [struct.pack("<I", len(archive.entries))]
+    for entry in archive.entries:
+        payload, encoding_flag = replacements.get(
+            entry.entry_id,
+            (archive.get_stored_payload(entry), entry.encoding_flag),
+        )
+        name_bytes = entry.name.encode("ascii")
+        parts.append(struct.pack("<I", entry.entry_id))
+        parts.append(struct.pack("<I", len(name_bytes)))
+        parts.append(name_bytes)
+        parts.append(struct.pack("<I", encoding_flag))
+        parts.append(struct.pack("<I", len(payload)))
+        parts.append(payload)
+    parts.append(archive.trailing_bytes)
+    return b"".join(parts)
 
 
 class ArchiveResolver:
@@ -2946,6 +3344,519 @@ class NSeffBrowser:
         return 0
 
 
+class NsgtdBrowser:
+    def __init__(self, archive: NsgtdArchive, initial_selector: Optional[str] = None) -> None:
+        if tk is None or ttk is None or filedialog is None:
+            raise ArchiveParseError("Tkinter is not available in this Python installation")
+
+        self.archive = archive
+        self.root = tk.Tk()
+        self.root.title(f"NSgtdData Browser - {archive.path.name}")
+        self.root.geometry("1420x900")
+        self.root.minsize(980, 640)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self._filter_var = tk.StringVar()
+        self._status_var = tk.StringVar(value=f"Loaded {len(self.archive.entries)} entries from {self.archive.path.name}")
+        self._entry_info_var = tk.StringVar(value="Select an entry to inspect and edit it.")
+        self._strict_layout_var = tk.BooleanVar(value=True)
+        self._selected_entry_id: Optional[int] = None
+        self._visible_entry_ids: list[int] = []
+        self._decoded_cache: dict[int, bytes] = {}
+        self._modified_payloads: dict[int, bytes] = {}
+        self._non_strict_entry_ids: set[int] = set()
+        self._loading_editor = False
+        self._current_text_dirty = False
+
+        self._build_ui()
+        self._filter_var.trace_add("write", self._on_filter_changed)
+        self.root.bind("<Control-s>", self._on_ctrl_s, add="+")
+        self.root.bind("<Control-S>", self._on_ctrl_s, add="+")
+        self.root.bind("<Control-Return>", self._on_ctrl_enter, add="+")
+
+        self._populate_entry_list()
+        if initial_selector:
+            self._select_entry(initial_selector)
+        elif self.archive.entries:
+            self._select_entry(self.archive.entries[0].entry_id)
+
+    def _build_ui(self) -> None:
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(self.root, padding=8)
+        toolbar.grid(row=0, column=0, sticky="ew")
+        toolbar.columnconfigure(9, weight=1)
+
+        ttk.Label(toolbar, text="Filter").grid(row=0, column=0, sticky="w")
+        filter_entry = ttk.Entry(toolbar, textvariable=self._filter_var, width=22)
+        filter_entry.grid(row=0, column=1, sticky="w", padx=(6, 8))
+        filter_entry.focus_set()
+        ttk.Button(toolbar, text="Reload", command=self._reload_entries).grid(row=0, column=2, sticky="w", padx=2)
+        ttk.Button(toolbar, text="Apply Current", command=self._apply_current_entry).grid(row=0, column=3, sticky="w", padx=2)
+        ttk.Button(toolbar, text="Revert Current", command=self._revert_current_entry).grid(row=0, column=4, sticky="w", padx=2)
+        ttk.Button(toolbar, text="Export Entry...", command=self._export_current_entry).grid(row=0, column=5, sticky="w", padx=2)
+        ttk.Button(toolbar, text="Import File...", command=self._import_current_entry).grid(row=0, column=6, sticky="w", padx=2)
+        ttk.Checkbutton(toolbar, text="Strict Layout", variable=self._strict_layout_var).grid(row=0, column=7, sticky="w", padx=(12, 2))
+        ttk.Button(toolbar, text="Save .NOS...", command=self._save_archive).grid(row=0, column=8, sticky="w", padx=(8, 2))
+        ttk.Label(
+            toolbar,
+            text="Overwrite saves create .bak; blocked strict edits can be retried non-strict per entry.",
+            foreground="#5c6570",
+        ).grid(row=0, column=9, sticky="e")
+
+        main_pane = ttk.Panedwindow(self.root, orient="horizontal")
+        main_pane.grid(row=1, column=0, sticky="nsew")
+
+        left_frame = ttk.Frame(main_pane, padding=(8, 0, 4, 8))
+        right_frame = ttk.Frame(main_pane, padding=(4, 0, 8, 8))
+        main_pane.add(left_frame, weight=1)
+        main_pane.add(right_frame, weight=3)
+
+        left_frame.columnconfigure(0, weight=1)
+        left_frame.rowconfigure(1, weight=1)
+        right_frame.columnconfigure(0, weight=1)
+        right_frame.rowconfigure(1, weight=1)
+
+        ttk.Label(left_frame, text="Archive Entries").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.entry_tree = ttk.Treeview(
+            left_frame,
+            columns=("id", "name", "flag", "size", "state"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.entry_tree.heading("id", text="ID")
+        self.entry_tree.heading("name", text="Name")
+        self.entry_tree.heading("flag", text="Flag")
+        self.entry_tree.heading("size", text="Size")
+        self.entry_tree.heading("state", text="State")
+        self.entry_tree.column("id", width=54, anchor="e")
+        self.entry_tree.column("name", width=180, anchor="w")
+        self.entry_tree.column("flag", width=52, anchor="center")
+        self.entry_tree.column("size", width=88, anchor="e")
+        self.entry_tree.column("state", width=80, anchor="center")
+        self.entry_tree.grid(row=1, column=0, sticky="nsew")
+        self.entry_tree.bind("<<TreeviewSelect>>", self._on_entry_selected)
+        self.entry_tree.tag_configure("modified", foreground="#0b6aa2")
+
+        entry_scroll = ttk.Scrollbar(left_frame, orient="vertical", command=self.entry_tree.yview)
+        entry_scroll.grid(row=1, column=1, sticky="ns")
+        self.entry_tree.configure(yscrollcommand=entry_scroll.set)
+
+        info_frame = ttk.LabelFrame(right_frame, text="Entry Summary", padding=8)
+        info_frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        info_frame.columnconfigure(0, weight=1)
+        info_label = ttk.Label(info_frame, textvariable=self._entry_info_var, justify="left")
+        info_label.grid(row=0, column=0, sticky="ew")
+
+        editor_frame = ttk.LabelFrame(right_frame, text="Decoded Editor", padding=8)
+        editor_frame.grid(row=1, column=0, sticky="nsew")
+        editor_frame.columnconfigure(0, weight=1)
+        editor_frame.rowconfigure(0, weight=1)
+
+        self.editor_text = tk.Text(
+            editor_frame,
+            wrap="none",
+            undo=True,
+            font=("Consolas", 10),
+            tabs=("1.4c",),
+        )
+        self.editor_text.grid(row=0, column=0, sticky="nsew")
+        self.editor_text.bind("<<Modified>>", self._on_editor_modified)
+
+        editor_scroll_y = ttk.Scrollbar(editor_frame, orient="vertical", command=self.editor_text.yview)
+        editor_scroll_y.grid(row=0, column=1, sticky="ns")
+        editor_scroll_x = ttk.Scrollbar(editor_frame, orient="horizontal", command=self.editor_text.xview)
+        editor_scroll_x.grid(row=1, column=0, sticky="ew")
+        self.editor_text.configure(yscrollcommand=editor_scroll_y.set, xscrollcommand=editor_scroll_x.set)
+
+        status = ttk.Label(self.root, textvariable=self._status_var, anchor="w", padding=(8, 4))
+        status.grid(row=2, column=0, sticky="ew")
+
+    def _tree_row_values(self, entry: NsgtdEntry) -> tuple[int, str, int, str, str]:
+        if entry.entry_id in self._modified_payloads:
+            stored_payload, written_flag = prepare_nsgtd_replacement(
+                entry,
+                self._modified_payloads[entry.entry_id],
+                original_stored_payload=self.archive.get_stored_payload(entry),
+                strict_layout=False,
+            )
+            return entry.entry_id, entry.name, written_flag, str(len(stored_payload)), "modified"
+        return entry.entry_id, entry.name, entry.encoding_flag, str(entry.stored_size), ""
+
+    def _populate_entry_list(self) -> None:
+        query = self._filter_var.get().strip().lower()
+        previous = self._selected_entry_id
+        self.entry_tree.delete(*self.entry_tree.get_children())
+        self._visible_entry_ids.clear()
+
+        for entry in self.archive.entries:
+            if query and query not in entry.name.lower() and query not in str(entry.entry_id):
+                continue
+            self._visible_entry_ids.append(entry.entry_id)
+            tags = ("modified",) if entry.entry_id in self._modified_payloads else ()
+            self.entry_tree.insert(
+                "",
+                "end",
+                iid=str(entry.entry_id),
+                values=self._tree_row_values(entry),
+                tags=tags,
+            )
+
+        if previous is not None and previous in self._visible_entry_ids:
+            self._select_entry(previous)
+        elif self._visible_entry_ids:
+            self._select_entry(self._visible_entry_ids[0])
+        else:
+            self._selected_entry_id = None
+            self._set_editor_text("")
+            self._entry_info_var.set("No entries match the current filter.")
+
+        modified_count = len(self._modified_payloads)
+        self._status_var.set(
+            f"Showing {len(self._visible_entry_ids)} / {len(self.archive.entries)} entries"
+            + (f" ({modified_count} modified)" if modified_count else "")
+        )
+
+    def _reload_entries(self) -> None:
+        if not self._commit_current_if_dirty():
+            return
+        self._populate_entry_list()
+
+    def _select_entry(self, selector: int | str) -> None:
+        entry = self.archive.get_entry(selector)
+        iid = str(entry.entry_id)
+        if not self.entry_tree.exists(iid):
+            return
+        self.entry_tree.selection_set(iid)
+        self.entry_tree.focus(iid)
+        self.entry_tree.see(iid)
+        self._load_entry(entry.entry_id)
+
+    def _load_entry(self, entry_id: int) -> None:
+        entry = self.archive.get_entry(entry_id)
+        payload = self._current_payload(entry)
+        text = self._payload_to_editor_text(payload)
+
+        self._selected_entry_id = entry_id
+        self._set_editor_text(text)
+        self._entry_info_var.set(self._format_entry_summary(entry, payload))
+        self._status_var.set(f"Selected {entry.name} (id={entry.entry_id})")
+
+    def _format_entry_summary(self, entry: NsgtdEntry, payload: bytes) -> str:
+        original_payload = self._decoded_payload(entry)
+        stored_payload, written_flag = prepare_nsgtd_replacement(
+            entry,
+            payload,
+            original_stored_payload=self.archive.get_stored_payload(entry),
+            strict_layout=False,
+        )
+        if entry.entry_id in self._modified_payloads:
+            source = "modified editor buffer"
+        else:
+            source = "archive payload"
+
+        preview = payload[:120].decode("cp1252", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        preview = preview.replace("\n", " ")
+        return (
+            f"name: {entry.name}\n"
+            f"id: {entry.entry_id}    index: {entry.index}\n"
+            f"original flag: {entry.encoding_flag}    original stored size: {entry.stored_size}    decoded size: {len(original_payload)}\n"
+            f"current source: {source}    current written flag: {written_flag}    current stored bytes: {len(stored_payload)}\n"
+            f"preview: {preview}"
+        )
+
+    def _decoded_payload(self, entry: NsgtdEntry) -> bytes:
+        cached = self._decoded_cache.get(entry.entry_id)
+        if cached is not None:
+            return cached
+        payload = self.archive.get_decoded_payload(entry)
+        self._decoded_cache[entry.entry_id] = payload
+        return payload
+
+    def _current_payload(self, entry: NsgtdEntry) -> bytes:
+        return self._modified_payloads.get(entry.entry_id, self._decoded_payload(entry))
+
+    def _payload_to_editor_text(self, payload: bytes) -> str:
+        return payload.decode("cp1252", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+    def _editor_text_to_payload(self) -> bytes:
+        text = self.editor_text.get("1.0", "end-1c")
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+        return normalized.encode("cp1252")
+
+    def _set_editor_text(self, value: str) -> None:
+        self._loading_editor = True
+        self.editor_text.delete("1.0", "end")
+        self.editor_text.insert("1.0", value)
+        self.editor_text.edit_modified(False)
+        self._current_text_dirty = False
+        self._loading_editor = False
+
+    def _is_strict_layout_rejection(self, exc: ArchiveParseError) -> bool:
+        text = str(exc)
+        return (
+            "original NSgtd segment layout" in text
+            or "structural NSgtd edits are blocked by the safe repacker" in text
+        )
+
+    def _entry_uses_strict_layout(self, entry: NsgtdEntry) -> bool:
+        return self._strict_layout_var.get() and entry.entry_id not in self._non_strict_entry_ids
+
+    def _prepare_entry_replacement(
+        self,
+        entry: NsgtdEntry,
+        payload: bytes,
+        *,
+        action_label: str,
+    ) -> tuple[tuple[bytes, int], bool]:
+        use_strict_layout = self._entry_uses_strict_layout(entry)
+        try:
+            replacement = prepare_nsgtd_replacement(
+                entry,
+                payload,
+                original_stored_payload=self.archive.get_stored_payload(entry),
+                strict_layout=use_strict_layout,
+            )
+        except ArchiveParseError as exc:
+            if (
+                use_strict_layout
+                and messagebox is not None
+                and self._is_strict_layout_rejection(exc)
+                and messagebox.askyesno(
+                    "Strict Layout Blocked",
+                    (
+                        f"{entry.name} cannot be packed in Strict Layout mode:\n{exc}\n\n"
+                        f"Retry this {action_label.lower()} with non-strict repacking for this entry?"
+                    ),
+                )
+            ):
+                replacement = prepare_nsgtd_replacement(
+                    entry,
+                    payload,
+                    original_stored_payload=self.archive.get_stored_payload(entry),
+                    strict_layout=False,
+                )
+                self._non_strict_entry_ids.add(entry.entry_id)
+                return replacement, False
+            raise
+
+        if use_strict_layout:
+            self._non_strict_entry_ids.discard(entry.entry_id)
+        return replacement, use_strict_layout
+
+    def _commit_current_if_dirty(self) -> bool:
+        if self._selected_entry_id is None or not self._current_text_dirty:
+            return True
+
+        try:
+            payload = self._editor_text_to_payload()
+        except UnicodeEncodeError as exc:
+            if messagebox is not None:
+                messagebox.showerror("Encoding Error", f"Current text cannot be encoded as cp1252:\n{exc}")
+            return False
+
+        entry = self.archive.get_entry(self._selected_entry_id)
+        try:
+            _replacement, used_strict_layout = self._prepare_entry_replacement(
+                entry,
+                payload,
+                action_label="Edit",
+            )
+        except ArchiveParseError as exc:
+            if messagebox is not None:
+                messagebox.showerror("Edit Rejected", str(exc))
+            return False
+
+        if payload == self._decoded_payload(entry):
+            self._modified_payloads.pop(self._selected_entry_id, None)
+            self._non_strict_entry_ids.discard(entry.entry_id)
+        else:
+            self._modified_payloads[self._selected_entry_id] = payload
+
+        self.editor_text.edit_modified(False)
+        self._current_text_dirty = False
+        iid = str(entry.entry_id)
+        if self.entry_tree.exists(iid):
+            tags = ("modified",) if entry.entry_id in self._modified_payloads else ()
+            self.entry_tree.item(iid, values=self._tree_row_values(entry), tags=tags)
+        self._entry_info_var.set(self._format_entry_summary(entry, payload))
+        if entry.entry_id in self._modified_payloads:
+            repack_mode = "strict" if used_strict_layout else "non-strict"
+            self._status_var.set(f"Applied edits for {entry.name} ({len(payload)} bytes, {repack_mode} repack)")
+        else:
+            self._status_var.set(f"{entry.name} matches the original archive again")
+        return True
+
+    def _apply_current_entry(self) -> None:
+        self._commit_current_if_dirty()
+
+    def _revert_current_entry(self) -> None:
+        if self._selected_entry_id is None:
+            return
+        entry = self.archive.get_entry(self._selected_entry_id)
+        if entry.entry_id in self._modified_payloads:
+            self._modified_payloads.pop(entry.entry_id, None)
+            self._non_strict_entry_ids.discard(entry.entry_id)
+            iid = str(entry.entry_id)
+            if self.entry_tree.exists(iid):
+                self.entry_tree.item(iid, values=self._tree_row_values(entry), tags=())
+        self._load_entry(entry.entry_id)
+        self._status_var.set(f"Reverted {entry.name} to archive contents")
+
+    def _export_current_entry(self) -> None:
+        if self._selected_entry_id is None:
+            return
+        if not self._commit_current_if_dirty():
+            return
+
+        entry = self.archive.get_entry(self._selected_entry_id)
+        out_path = filedialog.asksaveasfilename(
+            title=f"Export {entry.name}",
+            initialfile=entry.name,
+            filetypes=[("Data files", "*.dat *.lst"), ("All files", "*.*")],
+        )
+        if not out_path:
+            return
+
+        Path(out_path).write_bytes(self._current_payload(entry))
+        self._status_var.set(f"Exported {entry.name} to {out_path}")
+
+    def _import_current_entry(self) -> None:
+        if self._selected_entry_id is None:
+            return
+
+        in_path = filedialog.askopenfilename(
+            title="Import replacement file",
+            filetypes=[("Data files", "*.dat *.lst *.txt"), ("All files", "*.*")],
+        )
+        if not in_path:
+            return
+
+        entry = self.archive.get_entry(self._selected_entry_id)
+        payload = Path(in_path).read_bytes()
+        try:
+            _replacement, used_strict_layout = self._prepare_entry_replacement(
+                entry,
+                payload,
+                action_label="Import",
+            )
+        except ArchiveParseError as exc:
+            if messagebox is not None:
+                messagebox.showerror("Import Rejected", str(exc))
+            return
+        if payload == self._decoded_payload(entry):
+            self._modified_payloads.pop(entry.entry_id, None)
+            self._non_strict_entry_ids.discard(entry.entry_id)
+        else:
+            self._modified_payloads[entry.entry_id] = payload
+        iid = str(entry.entry_id)
+        if self.entry_tree.exists(iid):
+            tags = ("modified",) if entry.entry_id in self._modified_payloads else ()
+            self.entry_tree.item(iid, values=self._tree_row_values(entry), tags=tags)
+        self._load_entry(entry.entry_id)
+        repack_mode = "strict" if used_strict_layout else "non-strict"
+        self._status_var.set(f"Imported replacement for {entry.name} from {in_path} ({repack_mode} repack)")
+
+    def _save_archive(self) -> bool:
+        try:
+            if not self._commit_current_if_dirty():
+                return False
+
+            out_path = filedialog.asksaveasfilename(
+                title="Save NSgtdData.NOS",
+                defaultextension=".NOS",
+                initialfile=self.archive.path.name,
+                filetypes=[("NOS archive", "*.NOS"), ("All files", "*.*")],
+            )
+            if not out_path:
+                return False
+
+            replacements = {}
+            non_strict_count = 0
+            for entry_id, payload in self._modified_payloads.items():
+                entry = self.archive.get_entry(entry_id)
+                replacements[entry_id], used_strict_layout = self._prepare_entry_replacement(
+                    entry,
+                    payload,
+                    action_label="Save",
+                )
+                if not used_strict_layout:
+                    non_strict_count += 1
+            archive_bytes = build_nsgtd_archive(self.archive, replacements)
+            backup_path = _write_bytes_with_backup(Path(out_path), archive_bytes)
+            status = (
+                f"Saved {Path(out_path).name} with {len(self._modified_payloads)} modified entr"
+                f"{'y' if len(self._modified_payloads) == 1 else 'ies'}"
+            )
+            if non_strict_count:
+                status += f"; {non_strict_count} used non-strict repack"
+            if backup_path is not None:
+                status += f" (.bak: {backup_path.name})"
+            self._status_var.set(status)
+            return True
+        except Exception as exc:
+            if messagebox is not None:
+                messagebox.showerror("Save Error", str(exc))
+            return False
+
+    def _on_filter_changed(self, *_args: object) -> None:
+        if not self._commit_current_if_dirty():
+            return
+        self._populate_entry_list()
+
+    def _on_entry_selected(self, _event: object = None) -> None:
+        selection = self.entry_tree.selection()
+        if not selection:
+            return
+        entry_id = int(selection[0])
+        if entry_id == self._selected_entry_id:
+            return
+        if not self._commit_current_if_dirty():
+            if self._selected_entry_id is not None:
+                self._select_entry(self._selected_entry_id)
+            return
+        self._load_entry(entry_id)
+
+    def _on_editor_modified(self, _event: object = None) -> None:
+        if self._loading_editor:
+            self.editor_text.edit_modified(False)
+            return
+        self._current_text_dirty = self.editor_text.edit_modified()
+        if self._current_text_dirty and self._selected_entry_id is not None:
+            entry = self.archive.get_entry(self._selected_entry_id)
+            self._status_var.set(f"Editing {entry.name} - press Ctrl+Enter or Apply Current to store the change")
+
+    def _on_ctrl_s(self, _event: object = None) -> str:
+        self._save_archive()
+        return "break"
+
+    def _on_ctrl_enter(self, _event: object = None) -> str:
+        self._apply_current_entry()
+        return "break"
+
+    def _on_close(self) -> None:
+        has_changes = self._current_text_dirty or bool(self._modified_payloads)
+        if not has_changes or messagebox is None:
+            self.root.destroy()
+            return
+
+        answer = messagebox.askyesnocancel(
+            "Unsaved Changes",
+            "Save the modified NSgtd archive before closing?",
+        )
+        if answer is None:
+            return
+        if answer:
+            if not self._save_archive():
+                return
+        self.root.destroy()
+
+    def run(self) -> int:
+        self.root.mainloop()
+        return 0
+
+
 def _run_browse(archive: NtDataArchive, args: argparse.Namespace) -> int:
     if tk is None or ttk is None:
         print("Error: Tkinter is not available in this Python installation", file=sys.stderr)
@@ -2953,6 +3864,20 @@ def _run_browse(archive: NtDataArchive, args: argparse.Namespace) -> int:
 
     try:
         browser = NSeffBrowser(archive, initial_effect_id=args.entry_id, data_dir=args.data_dir)
+    except ArchiveParseError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    return browser.run()
+
+
+def _run_browse_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    if tk is None or ttk is None:
+        print("Error: Tkinter is not available in this Python installation", file=sys.stderr)
+        return 1
+
+    try:
+        browser = NsgtdBrowser(archive, initial_selector=args.selector)
     except ArchiveParseError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -3000,9 +3925,177 @@ def _run_import_effect(archive: NtDataArchive, args: argparse.Namespace) -> int:
     return 0
 
 
+def _nsgtd_entry_to_dict(archive: NsgtdArchive, entry: NsgtdEntry, *, include_decoded: bool = False) -> dict[str, Any]:
+    record = {
+        "index": entry.index,
+        "entry_id": entry.entry_id,
+        "name": entry.name,
+        "encoding_flag": entry.encoding_flag,
+        "stored_size": entry.stored_size,
+        "payload_offset": entry.payload_offset,
+    }
+    if include_decoded:
+        decoded = archive.get_decoded_payload(entry)
+        record["decoded_size"] = len(decoded)
+        record["decoded_preview"] = decoded[:128].decode("cp1252", errors="replace")
+    return record
+
+
+def _print_gtd_list(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    rows = [_nsgtd_entry_to_dict(archive, entry) for entry in archive.entries[:args.limit]]
+    if args.json:
+        print(json.dumps({
+            "archive": str(archive.path),
+            "entry_count": len(archive.entries),
+            "trailing_bytes": len(archive.trailing_bytes),
+            "entries": rows,
+        }, indent=2))
+        return 0
+
+    print(f"{archive.path} ({len(archive.entries)} entries, trailing={len(archive.trailing_bytes)} bytes)")
+    for row in rows:
+        print(
+            f"[{row['index']:02d}] id={row['entry_id']:>2} "
+            f"flag={row['encoding_flag']} size={row['stored_size']:>8} "
+            f"off=0x{row['payload_offset']:X} {row['name']}"
+        )
+    if args.limit < len(archive.entries):
+        print(f"... truncated to first {args.limit} entries")
+    return 0
+
+
+def _print_show_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    stored = archive.get_stored_payload(entry)
+    decoded = archive.get_decoded_payload(entry)
+    payload = stored if args.stored else decoded
+
+    record = _nsgtd_entry_to_dict(archive, entry, include_decoded=True)
+    record["stored_preview_hex"] = _hex_preview(stored, args.preview)
+    record["selected_preview_hex"] = _hex_preview(payload, args.preview)
+    if not args.stored:
+        record["selected_preview_text"] = payload[:args.preview].decode("cp1252", errors="replace")
+
+    if args.json:
+        print(json.dumps(record, indent=2))
+        return 0
+
+    print(f"{archive.path.name}: {entry.name} (id={entry.entry_id}, index={entry.index})")
+    print(f"flag={entry.encoding_flag} stored_size={entry.stored_size} decoded_size={len(decoded)}")
+    print(f"stored preview:  {record['stored_preview_hex']}")
+    if args.stored:
+        print(f"stored text:     {stored[:args.preview].decode('cp1252', errors='replace')}")
+    else:
+        print(f"decoded preview: {record['selected_preview_hex']}")
+        print(payload[:args.preview].decode("cp1252", errors="replace"))
+    return 0
+
+
+def _run_export_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    payload = archive.get_stored_payload(entry) if args.stored else archive.get_decoded_payload(entry)
+    args.output.write_bytes(payload)
+    print(
+        f"Exported {entry.name} (id={entry.entry_id}, flag={entry.encoding_flag}, "
+        f"{'stored' if args.stored else 'decoded'} {len(payload)} bytes) to {args.output}"
+    )
+    return 0
+
+
+def _run_replace_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    input_bytes = args.input.read_bytes()
+    stored_payload, encoding_flag = prepare_nsgtd_replacement(
+        entry,
+        input_bytes,
+        input_is_stored=args.stored,
+        encoding_flag_override=args.encoding_flag,
+        original_stored_payload=archive.get_stored_payload(entry),
+        strict_layout=not args.no_strict_layout,
+    )
+    archive_bytes = build_nsgtd_archive(archive, {entry.entry_id: (stored_payload, encoding_flag)})
+    backup_path = _write_bytes_with_backup(args.output, archive_bytes)
+
+    print(
+        f"Replaced {entry.name} (id={entry.entry_id}) in {archive.path.name}: "
+        f"new flag={encoding_flag}, stored_size={len(stored_payload)}"
+    )
+    print(f"Archive written to {args.output} ({len(archive_bytes)} bytes)")
+    if backup_path is not None:
+        print(f"Backup written to {backup_path}")
+
+    if args.verify:
+        verify_archive = NsgtdArchive.from_path(args.output)
+        verify_entry = verify_archive.get_entry(entry.entry_id)
+        verify_payload = (
+            verify_archive.get_stored_payload(verify_entry)
+            if args.stored
+            else verify_archive.get_decoded_payload(verify_entry)
+        )
+        expected_payload = stored_payload if args.stored else input_bytes
+        if verify_payload != expected_payload:
+            print("VERIFY FAILED: re-read payload does not match replacement bytes", file=sys.stderr)
+            return 1
+        print("Verify OK: replacement round-trip matches")
+
+    return 0
+
+
+def _run_verify_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    results: list[dict[str, Any]] = []
+    failures = 0
+    for entry in archive.entries:
+        if args.only_dat and not (entry.name.lower().endswith(".dat") or entry.name.lower().endswith(".lst")):
+            continue
+
+        stored = archive.get_stored_payload(entry)
+        decoded = archive.get_decoded_payload(entry)
+        if entry.encoding_flag == 0:
+            reencoded = decoded
+            redecoded = reencoded
+        else:
+            reencoded = encode_nsgtd_payload(decoded, original_stored_payload=stored)
+            redecoded = decode_nsgtd_payload(reencoded)
+
+        row = {
+            "entry_id": entry.entry_id,
+            "name": entry.name,
+            "encoding_flag": entry.encoding_flag,
+            "stored_size": len(stored),
+            "reencoded_size": len(reencoded),
+            "stored_equal": stored == reencoded,
+            "decoded_equal": decoded == redecoded,
+        }
+        results.append(row)
+        if not row["stored_equal"] or not row["decoded_equal"]:
+            failures += 1
+
+    if args.json:
+        print(json.dumps({
+            "archive": str(archive.path),
+            "checked_entries": len(results),
+            "failures": failures,
+            "results": results if args.show_all else [row for row in results if not row["stored_equal"] or not row["decoded_equal"]],
+        }, indent=2))
+        return 0 if failures == 0 else 1
+
+    print(f"{archive.path} verify-gtd: checked {len(results)} entries, failures={failures}")
+    for row in results:
+        if not args.show_all and row["stored_equal"] and row["decoded_equal"]:
+            continue
+        status = "OK" if row["stored_equal"] and row["decoded_equal"] else "FAIL"
+        print(
+            f"[{status}] id={row['entry_id']:>2} {row['name']:<16} "
+            f"flag={row['encoding_flag']} stored={row['stored_size']} reenc={row['reencoded_size']} "
+            f"stored_equal={row['stored_equal']} decoded_equal={row['decoded_equal']}"
+        )
+
+    return 0 if failures == 0 else 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Inspect NSeffData.NOS and related NT Data archives using the layout reversed from NostaleClientX.exe.",
+        description="Inspect NSeffData.NOS, NSgtdData.NOS, and related archives using layouts reversed from NostaleClientX.exe.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -3055,6 +4148,44 @@ def _build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("-o", "--output", type=Path, required=True, help="Output archive path")
     import_parser.add_argument("--verify", action="store_true", help="Decode the produced payload and verify round-trip")
 
+    gtd_list_parser = subparsers.add_parser("list-gtd", help="List NSgtdData.NOS entries")
+    gtd_list_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_list_parser.add_argument("--limit", type=int, default=100, help="Maximum number of rows to print")
+    gtd_list_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+
+    gtd_verify_parser = subparsers.add_parser("verify-gtd", help="Verify that NSgtdData.NOS entries re-encode exactly")
+    gtd_verify_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_verify_parser.add_argument("--only-dat", action="store_true", help="Only verify .dat/.lst entries")
+    gtd_verify_parser.add_argument("--show-all", action="store_true", help="Print successful rows too")
+    gtd_verify_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+
+    gtd_browse_parser = subparsers.add_parser("browse-gtd", help="Open a Tkinter editor for NSgtdData.NOS")
+    gtd_browse_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_browse_parser.add_argument("selector", nargs="?", default=None, help="Optional entry id or name to select on startup")
+
+    gtd_show_parser = subparsers.add_parser("show-gtd", help="Inspect one NSgtdData.NOS entry")
+    gtd_show_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_show_parser.add_argument("selector", help="Entry id or entry name, for example 5 or Item.dat")
+    gtd_show_parser.add_argument("--stored", action="store_true", help="Preview the stored on-disk payload instead of the decoded payload")
+    gtd_show_parser.add_argument("--preview", type=int, default=128, help="Preview size in bytes")
+    gtd_show_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+
+    gtd_export_parser = subparsers.add_parser("export-gtd", help="Export one NSgtdData.NOS entry")
+    gtd_export_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_export_parser.add_argument("selector", help="Entry id or entry name, for example 5 or Item.dat")
+    gtd_export_parser.add_argument("-o", "--output", type=Path, required=True, help="Output file path")
+    gtd_export_parser.add_argument("--stored", action="store_true", help="Export the stored encoded/raw bytes instead of the decoded payload")
+
+    gtd_replace_parser = subparsers.add_parser("replace-gtd", help="Replace one NSgtdData.NOS entry and save a new archive")
+    gtd_replace_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_replace_parser.add_argument("selector", help="Entry id or entry name, for example 5 or Item.dat")
+    gtd_replace_parser.add_argument("input", type=Path, help="Replacement file path")
+    gtd_replace_parser.add_argument("-o", "--output", type=Path, required=True, help="Output NSgtdData.NOS path")
+    gtd_replace_parser.add_argument("--stored", action="store_true", help="Treat the replacement file as already-stored bytes")
+    gtd_replace_parser.add_argument("--encoding-flag", type=int, default=None, help="Override the written encoding flag")
+    gtd_replace_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
+    gtd_replace_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify the replacement payload")
+
     return parser
 
 
@@ -3063,6 +4194,25 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "list-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _print_gtd_list(archive, args)
+        if args.command == "verify-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _run_verify_gtd(archive, args)
+        if args.command == "browse-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _run_browse_gtd(archive, args)
+        if args.command == "show-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _print_show_gtd(archive, args)
+        if args.command == "export-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _run_export_gtd(archive, args)
+        if args.command == "replace-gtd":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _run_replace_gtd(archive, args)
+
         archive = NtDataArchive.from_path(args.archive)
         if args.command == "list":
             return _print_list(archive, args)
