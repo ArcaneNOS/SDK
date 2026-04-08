@@ -197,6 +197,19 @@ class NsgtdEntry:
         return self.encoding_flag != 0
 
 
+@dataclass(frozen=True)
+class NamedBlobEntry:
+    index: int
+    name: str
+    encoding_flag: int
+    stored_size: int
+    payload_offset: int
+
+    @property
+    def is_encoded(self) -> bool:
+        return self.encoding_flag != 0
+
+
 class NtDataArchive:
     def __init__(self, path: Path, data: bytes, entries: list[NtDataEntry], direct_index_flag: int, raw_file_header: bytes) -> None:
         self.path = path
@@ -391,6 +404,122 @@ class NsgtdArchive:
         if not entry.is_encoded:
             return stored_payload
         return decode_nsgtd_payload(stored_payload)
+
+
+class NamedBlobArchive:
+    def __init__(
+        self,
+        path: Path,
+        data: bytes,
+        format_version: int,
+        entries: list[NamedBlobEntry],
+        inter_entry_bytes: list[bytes],
+        trailing_bytes: bytes,
+    ) -> None:
+        self.path = path
+        self.data = data
+        self.format_version = format_version
+        self.entries = entries
+        self.inter_entry_bytes = inter_entry_bytes
+        self.trailing_bytes = trailing_bytes
+        self._name_to_entry = {entry.name.lower(): entry for entry in entries}
+
+    @classmethod
+    def from_path(cls, path: Path) -> "NamedBlobArchive":
+        data = path.read_bytes()
+        if len(data) < 8:
+            raise ArchiveParseError(f"{path} is too small to be a named-blob archive")
+
+        entry_count = _u32(data, 0x00)
+        format_version = _u32(data, 0x04)
+        cursor = 0x08
+        entries: list[NamedBlobEntry] = []
+        inter_entry_bytes: list[bytes] = []
+        for index in range(entry_count):
+            if cursor + 4 > len(data):
+                raise ArchiveParseError(f"{path} entry {index} name length exceeds file size")
+
+            name_len = _u32(data, cursor)
+            cursor += 4
+            if cursor + name_len + 8 > len(data):
+                raise ArchiveParseError(f"{path} entry {index} metadata exceeds file size")
+
+            name_bytes = data[cursor:cursor + name_len]
+            cursor += name_len
+            try:
+                name = name_bytes.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise ArchiveParseError(f"{path} entry {index} name is not ASCII") from exc
+
+            encoding_flag = _u32(data, cursor)
+            stored_size = _u32(data, cursor + 4)
+            cursor += 8
+            payload_offset = cursor
+            payload_end = payload_offset + stored_size
+            if payload_end > len(data):
+                raise ArchiveParseError(f"{path} entry {index} payload exceeds file size")
+
+            entries.append(
+                NamedBlobEntry(
+                    index=index,
+                    name=name,
+                    encoding_flag=encoding_flag,
+                    stored_size=stored_size,
+                    payload_offset=payload_offset,
+                )
+            )
+            cursor = payload_end
+
+            if index + 1 < entry_count and cursor + 8 <= len(data):
+                separator_dword = _u32(data, cursor)
+                next_name_len = _u32(data, cursor + 4)
+                next_name_end = cursor + 8 + next_name_len
+                if separator_dword == index + 2 and next_name_end <= len(data):
+                    next_name = data[cursor + 8:next_name_end]
+                    if next_name and all(0x20 <= byte <= 0x7E for byte in next_name):
+                        inter_entry_bytes.append(data[cursor:cursor + 4])
+                        cursor += 4
+                    else:
+                        inter_entry_bytes.append(b"")
+                else:
+                    inter_entry_bytes.append(b"")
+
+        return cls(
+            path=path,
+            data=data,
+            format_version=format_version,
+            entries=entries,
+            inter_entry_bytes=inter_entry_bytes,
+            trailing_bytes=data[cursor:],
+        )
+
+    def get_entry(self, selector: int | str) -> NamedBlobEntry:
+        if isinstance(selector, int):
+            if selector < 0 or selector >= len(self.entries):
+                raise KeyError(f"Named-blob entry index {selector} not found in {self.path.name}")
+            return self.entries[selector]
+
+        text = selector.strip()
+        if text.isdigit():
+            return self.get_entry(int(text))
+
+        entry = self._name_to_entry.get(text.lower())
+        if entry is None:
+            raise KeyError(f"Named-blob entry '{selector}' not found in {self.path.name}")
+        return entry
+
+    def get_stored_payload(self, selector: int | str | NamedBlobEntry) -> bytes:
+        entry = selector if isinstance(selector, NamedBlobEntry) else self.get_entry(selector)
+        return self.data[entry.payload_offset:entry.payload_offset + entry.stored_size]
+
+
+def try_decode_named_blob_payload(entry: NamedBlobEntry, stored_payload: bytes) -> Optional[bytes]:
+    if not entry.is_encoded:
+        return stored_payload
+    try:
+        return decode_nsgtd_payload(stored_payload)
+    except ArchiveParseError:
+        return None
 
 
 def _decode_nsgtd_block(payload: bytes, cursor: int, *, xor_key: int = NSGTD_DECODE_XOR_KEY) -> tuple[bytes, int]:
@@ -663,6 +792,76 @@ def build_nsgtd_archive(
         parts.append(struct.pack("<I", encoding_flag))
         parts.append(struct.pack("<I", len(payload)))
         parts.append(payload)
+    parts.append(archive.trailing_bytes)
+    return b"".join(parts)
+
+
+def prepare_named_blob_replacement(
+    entry: NamedBlobEntry,
+    payload: bytes,
+    *,
+    input_is_stored: bool = False,
+    encoding_flag_override: Optional[int] = None,
+    original_stored_payload: Optional[bytes] = None,
+    strict_layout: bool = True,
+) -> tuple[bytes, int]:
+    if input_is_stored:
+        encoding_flag = entry.encoding_flag if encoding_flag_override is None else encoding_flag_override
+        return payload, encoding_flag
+
+    if encoding_flag_override is None:
+        encoding_flag = entry.encoding_flag
+    else:
+        encoding_flag = encoding_flag_override
+
+    if encoding_flag == 0:
+        return payload, 0
+
+    if original_stored_payload is None:
+        raise ArchiveParseError(
+            f"{entry.name} uses encoding flag {encoding_flag}, but no original stored payload was provided"
+        )
+
+    decoded_original = try_decode_named_blob_payload(entry, original_stored_payload)
+    if decoded_original is None:
+        raise ArchiveParseError(
+            f"{entry.name} uses an unsupported encoded payload; use --stored to replace raw bytes"
+        )
+
+    if strict_layout:
+        original_line_count = len(_split_nsgtd_stored_payload(original_stored_payload))
+        new_line_count = len(_normalize_nsgtd_line_endings(payload).split(b"\n"))
+        if new_line_count != original_line_count:
+            raise ArchiveParseError(
+                f"{entry.name} line-count changed ({original_line_count} -> {new_line_count}); "
+                "structural NSlangData edits are blocked by the safe repacker"
+            )
+
+    return encode_nsgtd_payload(
+        payload,
+        original_stored_payload=original_stored_payload,
+        strict_layout=strict_layout,
+    ), encoding_flag
+
+
+def build_named_blob_archive(
+    archive: NamedBlobArchive,
+    replacements: dict[int, tuple[bytes, int]],
+) -> bytes:
+    parts = [struct.pack("<I", len(archive.entries)), struct.pack("<I", archive.format_version)]
+    for entry in archive.entries:
+        payload, encoding_flag = replacements.get(
+            entry.index,
+            (archive.get_stored_payload(entry), entry.encoding_flag),
+        )
+        name_bytes = entry.name.encode("ascii")
+        parts.append(struct.pack("<I", len(name_bytes)))
+        parts.append(name_bytes)
+        parts.append(struct.pack("<I", encoding_flag))
+        parts.append(struct.pack("<I", len(payload)))
+        parts.append(payload)
+        if entry.index < len(archive.inter_entry_bytes):
+            parts.append(archive.inter_entry_bytes[entry.index])
     parts.append(archive.trailing_bytes)
     return b"".join(parts)
 
@@ -3941,6 +4140,30 @@ def _nsgtd_entry_to_dict(archive: NsgtdArchive, entry: NsgtdEntry, *, include_de
     return record
 
 
+def _named_blob_entry_to_dict(
+    archive: NamedBlobArchive,
+    entry: NamedBlobEntry,
+    *,
+    include_decoded: bool = False,
+    preview_size: int = 128,
+) -> dict[str, Any]:
+    record = {
+        "index": entry.index,
+        "name": entry.name,
+        "encoding_flag": entry.encoding_flag,
+        "stored_size": entry.stored_size,
+        "payload_offset": entry.payload_offset,
+    }
+    if include_decoded:
+        stored = archive.get_stored_payload(entry)
+        decoded = try_decode_named_blob_payload(entry, stored)
+        record["decoded_supported"] = decoded is not None
+        if decoded is not None:
+            record["decoded_size"] = len(decoded)
+            record["decoded_preview"] = decoded[:preview_size].decode("cp1252", errors="replace")
+    return record
+
+
 def _print_gtd_list(archive: NsgtdArchive, args: argparse.Namespace) -> int:
     rows = [_nsgtd_entry_to_dict(archive, entry) for entry in archive.entries[:args.limit]]
     if args.json:
@@ -3957,6 +4180,32 @@ def _print_gtd_list(archive: NsgtdArchive, args: argparse.Namespace) -> int:
         print(
             f"[{row['index']:02d}] id={row['entry_id']:>2} "
             f"flag={row['encoding_flag']} size={row['stored_size']:>8} "
+            f"off=0x{row['payload_offset']:X} {row['name']}"
+        )
+    if args.limit < len(archive.entries):
+        print(f"... truncated to first {args.limit} entries")
+    return 0
+
+
+def _print_named_list(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
+    rows = [_named_blob_entry_to_dict(archive, entry) for entry in archive.entries[:args.limit]]
+    if args.json:
+        print(json.dumps({
+            "archive": str(archive.path),
+            "format_version": archive.format_version,
+            "entry_count": len(archive.entries),
+            "trailing_bytes": len(archive.trailing_bytes),
+            "entries": rows,
+        }, indent=2))
+        return 0
+
+    print(
+        f"{archive.path} ({len(archive.entries)} entries, version={archive.format_version}, "
+        f"trailing={len(archive.trailing_bytes)} bytes)"
+    )
+    for row in rows:
+        print(
+            f"[{row['index']:02d}] flag={row['encoding_flag']} size={row['stored_size']:>8} "
             f"off=0x{row['payload_offset']:X} {row['name']}"
         )
     if args.limit < len(archive.entries):
@@ -3991,12 +4240,66 @@ def _print_show_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_show_named(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    stored = archive.get_stored_payload(entry)
+    decoded = try_decode_named_blob_payload(entry, stored)
+    payload = stored if args.stored or decoded is None else decoded
+
+    record = _named_blob_entry_to_dict(archive, entry, include_decoded=True, preview_size=args.preview)
+    record["stored_preview_hex"] = _hex_preview(stored, args.preview)
+    record["selected_preview_hex"] = _hex_preview(payload, args.preview)
+    record["selected_mode"] = "stored" if args.stored or decoded is None else "decoded"
+    if decoded is None:
+        record["decode_error"] = "unsupported encoded payload"
+    else:
+        record["decoded_preview_text"] = decoded[:args.preview].decode("cp1252", errors="replace")
+
+    if args.json:
+        print(json.dumps(record, indent=2))
+        return 0
+
+    print(f"{archive.path.name}: {entry.name} (index={entry.index})")
+    print(
+        f"flag={entry.encoding_flag} stored_size={entry.stored_size} "
+        f"decoded_size={'unsupported' if decoded is None else len(decoded)}"
+    )
+    print(f"stored preview:  {record['stored_preview_hex']}")
+    if decoded is None:
+        print("decoded preview: unsupported for this payload; use --stored for raw extraction/replacement")
+    elif args.stored:
+        print(f"stored text:     {stored[:args.preview].decode('cp1252', errors='replace')}")
+    else:
+        print(f"decoded preview: {record['selected_preview_hex']}")
+        print(decoded[:args.preview].decode("cp1252", errors="replace"))
+    return 0
+
+
 def _run_export_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
     entry = archive.get_entry(args.selector)
     payload = archive.get_stored_payload(entry) if args.stored else archive.get_decoded_payload(entry)
     args.output.write_bytes(payload)
     print(
         f"Exported {entry.name} (id={entry.entry_id}, flag={entry.encoding_flag}, "
+        f"{'stored' if args.stored else 'decoded'} {len(payload)} bytes) to {args.output}"
+    )
+    return 0
+
+
+def _run_export_named(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    stored = archive.get_stored_payload(entry)
+    decoded = try_decode_named_blob_payload(entry, stored)
+    if not args.stored and decoded is None:
+        raise ArchiveParseError(
+            f"{entry.name} uses an unsupported encoded payload; use --stored to export raw bytes"
+        )
+
+    payload = stored if args.stored else decoded
+    assert payload is not None
+    args.output.write_bytes(payload)
+    print(
+        f"Exported {entry.name} (index={entry.index}, flag={entry.encoding_flag}, "
         f"{'stored' if args.stored else 'decoded'} {len(payload)} bytes) to {args.output}"
     )
     return 0
@@ -4033,6 +4336,49 @@ def _run_replace_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
             else verify_archive.get_decoded_payload(verify_entry)
         )
         expected_payload = stored_payload if args.stored else input_bytes
+        if verify_payload != expected_payload:
+            print("VERIFY FAILED: re-read payload does not match replacement bytes", file=sys.stderr)
+            return 1
+        print("Verify OK: replacement round-trip matches")
+
+    return 0
+
+
+def _run_replace_named(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
+    entry = archive.get_entry(args.selector)
+    input_bytes = args.input.read_bytes()
+    stored_payload, encoding_flag = prepare_named_blob_replacement(
+        entry,
+        input_bytes,
+        input_is_stored=args.stored,
+        encoding_flag_override=args.encoding_flag,
+        original_stored_payload=archive.get_stored_payload(entry),
+        strict_layout=not args.no_strict_layout,
+    )
+    archive_bytes = build_named_blob_archive(archive, {entry.index: (stored_payload, encoding_flag)})
+    backup_path = _write_bytes_with_backup(args.output, archive_bytes)
+
+    print(
+        f"Replaced {entry.name} (index={entry.index}) in {archive.path.name}: "
+        f"new flag={encoding_flag}, stored_size={len(stored_payload)}"
+    )
+    print(f"Archive written to {args.output} ({len(archive_bytes)} bytes)")
+    if backup_path is not None:
+        print(f"Backup written to {backup_path}")
+
+    if args.verify:
+        verify_archive = NamedBlobArchive.from_path(args.output)
+        verify_entry = verify_archive.get_entry(entry.index)
+        verify_stored = verify_archive.get_stored_payload(verify_entry)
+        if args.stored:
+            verify_payload = verify_stored
+            expected_payload = stored_payload
+        else:
+            verify_payload = try_decode_named_blob_payload(verify_entry, verify_stored)
+            expected_payload = input_bytes
+            if verify_payload is None:
+                print("VERIFY FAILED: re-read payload is still not decodable", file=sys.stderr)
+                return 1
         if verify_payload != expected_payload:
             print("VERIFY FAILED: re-read payload does not match replacement bytes", file=sys.stderr)
             return 1
@@ -4186,6 +4532,34 @@ def _build_parser() -> argparse.ArgumentParser:
     gtd_replace_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
     gtd_replace_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify the replacement payload")
 
+    named_list_parser = subparsers.add_parser("list-named", help="List NScliData.NOS or NSlangData*.NOS entries")
+    named_list_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
+    named_list_parser.add_argument("--limit", type=int, default=100, help="Maximum number of rows to print")
+    named_list_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+
+    named_show_parser = subparsers.add_parser("show-named", help="Inspect one NScliData/NSlangData entry")
+    named_show_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
+    named_show_parser.add_argument("selector", help="Entry index or entry name, for example 0 or conststring.dat")
+    named_show_parser.add_argument("--stored", action="store_true", help="Preview the stored on-disk payload instead of a decoded payload")
+    named_show_parser.add_argument("--preview", type=int, default=128, help="Preview size in bytes")
+    named_show_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+
+    named_export_parser = subparsers.add_parser("export-named", help="Export one NScliData/NSlangData entry")
+    named_export_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
+    named_export_parser.add_argument("selector", help="Entry index or entry name, for example 0 or _code_uk_item.txt")
+    named_export_parser.add_argument("-o", "--output", type=Path, required=True, help="Output file path")
+    named_export_parser.add_argument("--stored", action="store_true", help="Export the stored encoded/raw bytes instead of the decoded payload")
+
+    named_replace_parser = subparsers.add_parser("replace-named", help="Replace one NScliData/NSlangData entry and save a new archive")
+    named_replace_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
+    named_replace_parser.add_argument("selector", help="Entry index or entry name")
+    named_replace_parser.add_argument("input", type=Path, help="Replacement file path")
+    named_replace_parser.add_argument("-o", "--output", type=Path, required=True, help="Output archive path")
+    named_replace_parser.add_argument("--stored", action="store_true", help="Treat the replacement file as already-stored bytes")
+    named_replace_parser.add_argument("--encoding-flag", type=int, default=None, help="Override the written encoding flag")
+    named_replace_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
+    named_replace_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify the replacement payload")
+
     return parser
 
 
@@ -4212,6 +4586,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "replace-gtd":
             archive = NsgtdArchive.from_path(args.archive)
             return _run_replace_gtd(archive, args)
+        if args.command == "list-named":
+            archive = NamedBlobArchive.from_path(args.archive)
+            return _print_named_list(archive, args)
+        if args.command == "show-named":
+            archive = NamedBlobArchive.from_path(args.archive)
+            return _print_show_named(archive, args)
+        if args.command == "export-named":
+            archive = NamedBlobArchive.from_path(args.archive)
+            return _run_export_named(archive, args)
+        if args.command == "replace-named":
+            archive = NamedBlobArchive.from_path(args.archive)
+            return _run_replace_named(archive, args)
 
         archive = NtDataArchive.from_path(args.archive)
         if args.command == "list":
