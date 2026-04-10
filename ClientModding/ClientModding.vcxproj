@@ -120,6 +120,8 @@
     <ClInclude Include="Api\Managers\MapManager\ColorManager\ColorConfig.h" />
     <ClInclude Include="Api\Managers\MapManager\ColorManager\ColorManager.h" />
     <ClInclude Include="Api\Managers\MapManager\MapConfig.h" />
+    <ClInclude Include="Api\Managers\BattlePassManager\BattlePassConfig.h" />
+    <ClInclude Include="Api\Managers\BattlePassManager\BattlePassManager.h" />
     <ClInclude Include="Api\Managers\PacketManager\PacketConfig.h" />
     <ClInclude Include="Api\Managers\PacketManager\Packets\PacketSent.h" />
     <ClInclude Include="Api\Managers\PacketManager\Packets\Rcvd\PR_at.h" />
@@ -259,6 +261,7 @@
     <ClCompile Include="Api\Managers\UIManager\SpyHpMpManager\Spy.cpp" />
     <ClCompile Include="Api\Managers\UIManager\SpyHpMpManager\SpyHpMpManager.cpp" />
     <ClCompile Include="Api\Managers\UIManager\UIManager.cpp" />
+    <ClCompile Include="Api\Managers\BattlePassManager\BattlePassManager.cpp" />
     <ClCompile Include="Api\Managers\DiscordManager\DiscordManager.cpp" />
     <ClCompile Include="ClientModding.cpp" />
     <ClCompile Include="ArkWidget.cpp" />

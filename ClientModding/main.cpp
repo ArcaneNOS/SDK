@@ -113,6 +113,13 @@ ClientModdingConfig config =
 
         },
     },
+    .BattlePassConfig =
+    {
+        .MissionTextOverrides = battlePassMissionTextOverrideMap
+        {
+            { 100, { L"Test quest: open the Battle Pass {target} times." } },
+        },
+    },
     .PacketConfig =
     {
         // Encryption is handled internally by PacketCrypto (ChaCha20)

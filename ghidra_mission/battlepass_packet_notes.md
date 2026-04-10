@@ -533,3 +533,121 @@ The biggest pitfalls are:
 - `bpp` uses `999` as a special header value
   - this is not a row count
   - it means "progress-only refresh"
+
+## Adding or updating Battle Pass mission types
+
+What is client-locked:
+
+- `mission_type` is a client-owned numeric formatter key.
+- The server enum must keep the same numeric values the client expects.
+- Adding a brand-new numeric mission type is not a server-only change.
+- If the live client does not already format that `mission_type`, you must patch the client widget/parser/formatter first.
+
+What is currently proven from RE in this note:
+
+- the packet field mapped by the server enum is `bpm.mission_type`
+- mission type `44` is a confirmed overload where packet arg `5` is a raw string instead of an integer
+- mission groups are `0=daily`, `1=weekly`, `2=seasonal`
+
+What is not proven here:
+
+- a full formatter-label map for every possible numeric mission type in this client build
+- any justification for renumbering the existing server enum values
+
+Practical rule:
+
+- do not renumber `BattlePassMissionType`
+- only add or rename enum members when you can tie the numeric value back to the client formatter behavior
+
+### Client formatter switch in `FUN_005de0a4`
+
+The battlepass mission list is not using a fully data-driven formatter. The client redraw path in `FUN_005de0a4` branches directly on `mission_type`, so a truly new numeric mission type requires client work, not only a server enum update.
+
+What the redraw logic proves:
+
+- `mission_type` `1..28` is a table-driven family. The client indexes `PTR_DAT_00787774` with `mission_type`, so those numbers are fixed in this build and must not be renumbered on the server.
+- `29` has its own branch and formats a named target through `FUN_004d0d04(param)`. This is consistent with `CompleteSpecificRaid = 29`.
+- `30` has its own named-target branch instead of using the generic `1..28` template table. This is consistent with `DefeatMonster = 30`.
+- `31`, `33`, and `34` use a named-object lookup branch around `FUN_004d26e8(...)`, which is consistent with the server treating them as item- or object-based missions.
+- `32` has its own special formatter path and is not part of the generic template-table family.
+- `35` is a dedicated special-case branch, which fits the one-off timed Mother Cuby mission.
+- `36` and `37` are grouped together in a shared pet-progression formatter family.
+- `38`, `40`, `41`, `42`, and `43` are grouped into one numeric-threshold formatter family.
+- `39` has its own named-target branch through `FUN_004d0d04(param)`, which is consistent with `IncreaseMonsterTraining = 39`.
+- `44` is confirmed special. The parser reads packet arg `5` as raw text and the redraw path consumes that stored string directly. This strongly confirms `CompleteSpecificTimeSpace = 44`.
+- `45`, `46`, `48`, and `49` are grouped into another generic numeric formatter family. This is consistent with level/champion-level/minigame milestone missions.
+- `47` has its own quest-name lookup branch through `FUN_004d5398(..., questId, ...)`, which strongly confirms `CompleteQuest = 47`.
+- `50` and `51` are grouped together as a final pair, consistent with the Catacombs mission pair.
+
+Practical consequence:
+
+- If you only want to support an already-existing client mission type, keep the numeric id and add the missing server emitter.
+- If you want a brand-new numeric mission type that is not already handled by `FUN_005de0a4`, you must patch the client formatter and likely the packet-arg lookup path as well.
+- The current server enum range `1..51` matches the client switch shape well enough that there is no evidence here for renumbering any existing `BattlePassMissionType` value.
+
+### Delphi-side hook strategy for custom mission ids
+
+The stale redraw-callsite approach is not the correct long-term hook for the live client.
+
+2026-04-10 confirmed live-client path on `C:\Nostale\localhost.exe`:
+
+- the Battle Pass formatter entry is at raw file offset `0x001CD954`, which maps to RVA `0x001CE554` / VA `0x005CE554`
+- the per-row title write happens later in the same formatter, around RVA `0x001CEFA8`
+- each visible row title widget pointer lives at `battlepass + 0x168 + rowIndex * 4`
+- the actual text field inside that row-title object is at `+0x88`
+
+Critical string ownership detail from live RE:
+
+- `0x00405AF4` takes `LPCSTR` source text and forwards into `0x004059AC`
+- `0x004059AC` converts ANSI text into the destination BSTR field
+- `0x00405944` later frees that destination field with `SysFreeString`
+
+Practical consequence:
+
+- do not treat the row-title object as a `TEWLabel`
+- do not stuff a raw wide-pointer into the `+0x88` field
+- if you want to override a Battle Pass title safely, write it through the same ANSI-to-BSTR assignment path the stock formatter uses
+
+That is the strategy now implemented in the local client mod project:
+
+- hook the row-render phase at RVA `0x001CEFA8`
+- inspect the live `BattlePassMissionRow`
+- if `mission_type` is one of the custom registry entries, build replacement ANSI text
+- assign that text back through `0x00405AF4` into the row-title field at `titleWidget + 0x88`
+
+This avoids touching packet parsing while still allowing:
+
+- brand-new mission ids above `51`
+- text overrides for existing mission ids
+- template-driven client-side descriptions using row fields such as `current_value`, `target_value`, `param_value`, and `param_text`
+
+Current server implementation status:
+
+- the server only emits progress for a subset of the client mission types right now
+- implemented handlers exist for:
+  - `1 CommendPlayers`
+  - `2 CompleteRaids`
+  - `5 CompleteRainbowBattles`
+  - `18 KillPlayersGlacernon`
+  - `19 ReachReputation`
+  - `24 SpendGold`
+  - `29 CompleteSpecificRaid`
+  - `30 DefeatMonster`
+  - `45 ReachLevel`
+  - `46 ReachChampionLevel`
+  - `47 CompleteQuest`
+
+How to add support for an already-existing client mission type:
+
+1. Confirm the numeric `mission_type` from the client or RE notes.
+2. Add the enum member in `server/srcs/WingsAPI.Game/BattlePass/BattlePassEnums.cs` without changing existing numeric values.
+3. Add the gameplay emitter in `server/srcs/_plugins/Plugin.BattlePass/Integration/`.
+4. If the mission depends on a specific parameter match, update the server-side matcher in `CharacterBattlePass.RequiresExactTrackingParam(...)`.
+5. Add the season mission row in `server-files/battlepass/*.yaml` with the correct `mission_type`, `tracking_param`, `target_value`, and `param_display`.
+6. Rebuild and verify the client text matches the expected objective.
+
+How to update an existing mission type safely:
+
+- if only the gameplay trigger is wrong, fix the integration handler or progress mode on the server
+- if the description text is wrong but the numeric id is correct, the problem is in the client formatter or the parameter you send
+- if the mission needs a string parameter, only type `44` is currently confirmed to use the raw-string overload in packet arg `5`

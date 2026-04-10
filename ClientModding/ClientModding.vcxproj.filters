@@ -61,6 +61,9 @@
     <Filter Include="Api\Managers\RaidListManager">
       <UniqueIdentifier>{8e629679-e25d-4b6a-a680-25198dd93df8}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Api\Managers\BattlePassManager">
+      <UniqueIdentifier>{d7b8f6a9-3f4b-4d1a-a3cc-2451f0f66b94}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Api\Managers\UIManager">
       <UniqueIdentifier>{ba235d23-68c9-483c-806f-db7f81509c3b}</UniqueIdentifier>
     </Filter>
@@ -428,6 +431,12 @@
     <ClInclude Include="Api\Managers\RaidListManager\RaidListManager.h">
       <Filter>Api\Managers\RaidListManager</Filter>
     </ClInclude>
+    <ClInclude Include="Api\Managers\BattlePassManager\BattlePassConfig.h">
+      <Filter>Api\Managers\BattlePassManager</Filter>
+    </ClInclude>
+    <ClInclude Include="Api\Managers\BattlePassManager\BattlePassManager.h">
+      <Filter>Api\Managers\BattlePassManager</Filter>
+    </ClInclude>
     <ClInclude Include="Api\Managers\PacketManager\Packets\Rcvd\PR_aa_pst.h">
       <Filter>Api\Managers\PacketManager\Packets\Rcvd</Filter>
     </ClInclude>
@@ -755,6 +764,9 @@
     </ClCompile>
     <ClCompile Include="Api\Managers\RaidListManager\RaidListManager.cpp">
       <Filter>Api\Managers\RaidListManager</Filter>
+    </ClCompile>
+    <ClCompile Include="Api\Managers\BattlePassManager\BattlePassManager.cpp">
+      <Filter>Api\Managers\BattlePassManager</Filter>
     </ClCompile>
     <ClCompile Include="Api\Managers\UIManager\UIManager.cpp">
       <Filter>Api\Managers\UIManager</Filter>

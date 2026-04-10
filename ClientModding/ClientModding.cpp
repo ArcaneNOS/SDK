@@ -15,6 +15,7 @@ ClientModding::ClientModding(const ClientModdingConfig& Config) noexcept
 	, discordMng(Config.DiscordConfig)
 	, mapMng(Config.MapConfig)
 	, gameFileMng(Config.GameFileConfig)
+	, battlePassMng(Config.BattlePassConfig)
 	, packetMng(Config.PacketConfig)
 	, raidListMng(Config.RaidListConfig, packetMng)
 	, uiMng(Config.UIConfig)
@@ -92,6 +93,9 @@ void ClientModding::OnFreeNostaleSplash() noexcept
 	if (!mapMng.Initialize())
 		return;
 
+	if (!battlePassMng.Initialize())
+		return;
+
 	if (!packetMng.Initialize())
 		return;
 
@@ -115,6 +119,7 @@ void ClientModding::Tick() noexcept
 	discordMng.Tick();
 	mapMng.Tick();
 	gameFileMng.Tick();
+	battlePassMng.Tick();
 	packetMng.Tick();
 	raidListMng.Tick();
 	uiMng.Tick();

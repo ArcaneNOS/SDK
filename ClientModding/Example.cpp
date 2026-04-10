@@ -4,7 +4,6 @@
 #include "Api/DelphiClasses/TPlayerObjManager.h"
 #include "Api/Managers/CharacterManager/RoleColorManager/RoleColorManager.h"
 #include "Utils/Split.h"
-#include <Windows.h>
 
 Example::Example(const ClientModdingConfig& Config) noexcept
 	: ClientModding(Config)
@@ -159,7 +158,6 @@ void Example::tick() noexcept
 	arkWidget.Tick();
 	missionWidget.Tick();
 	rankedWidget.Tick();
-
 	bool isArkVisible = arkWidget.IsVisible();
 	const bool isMissionVisible = missionWidget.IsVisible();
 	const bool isRankedVisible = rankedWidget.IsVisible();

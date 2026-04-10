@@ -6,6 +6,7 @@
 #include "Api/Managers/DiscordManager/DiscordManager.h"
 #include "Api/Managers/MapManager/MapManager.h"
 #include "Api/Managers/GameFileManager/GameFileManager.h"
+#include "Api/Managers/BattlePassManager/BattlePassManager.h"
 #include "Api/Managers/PacketManager/PacketManager.h"
 #include "Api/Managers/RaidListManager/RaidListManager.h"
 #include "Api/Managers/UIManager/UIManager.h"
@@ -30,6 +31,7 @@ public:
 	void Tick() noexcept;
 
 	[[nodiscard]] PacketManager& Packets() noexcept { return packetMng; }
+	[[nodiscard]] BattlePassManager& BattlePasses() noexcept { return battlePassMng; }
 	[[nodiscard]] RaidListManager& RaidLists() noexcept { return raidListMng; }
 
 protected:
@@ -46,6 +48,7 @@ protected:
 	DiscordManager discordMng;
 	MapManager mapMng;
 	GameFileManager gameFileMng;
+	BattlePassManager battlePassMng;
 	PacketManager packetMng;
 	RaidListManager raidListMng;
 	UIManager uiMng;
