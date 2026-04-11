@@ -6,12 +6,14 @@
 GameOptionWidget& GameOptionWidget::getInstance()
 {
 	static GameOptionWidget instance;
+	instance.getAddresses();
+	instance.makeBeautiful();
 	return instance;
 }
 
 void GameOptionWidget::makeBeautiful()
 {
-	if (gameOptionWidget == nullptr) return;
+	if (gameOptionWidget == nullptr || keyBindButton != nullptr) return;
 
 	const int COMBO_BOX_WIDTH = 90;
 	const int COMBO_BOX_HEIGHT = 17;
@@ -655,8 +657,6 @@ void __fastcall GameOptionWidget::on_keyBindButton_clicked()
 
 GameOptionWidget::GameOptionWidget()
 {
-	isFpsMenuVisible = false;
-	isResolutionMenuVisible = false;
 	getAddresses();
 	makeBeautiful();
 }

@@ -15,6 +15,7 @@ public:
 	}
 
 	[[nodiscard]] TMapPlayerObj* getMapPlayerObj() const noexcept { return mapPlayerObj; }
+	[[nodiscard]] int32_t getCharacterId() const noexcept { return characterId; }
 	[[nodiscard]] int16_t getNpcTalkRange() const { return npcTalkRange; }
 	void setNpcTalkRange(int16_t Value) { npcTalkRange = Value; }
 	void forceStopMovement()

@@ -20,6 +20,14 @@ void __declspec(naked) keyBindHook()
 	currentKeyBind.first = *keyCode;
 	currentKeyBind.second = keyModifiers;
 
+	if (KeyBindManager::getInstance().handleCustomKeyPress(currentKeyBind))
+	{
+		__asm
+		{
+			ret;
+		}
+	}
+
 	// Compare if key is in our map as a value
 	if (KeyBindManager::getInstance().contains(currentKeyBind, original))
 	{
@@ -99,6 +107,56 @@ bool KeyBindManager::contains(const KeyBind& customKey, KeyBind& result)
 	return false;
 }
 
+bool KeyBindManager::handleCustomKeyPress(const KeyBind& pressedKey)
+{
+	if (tryCaptureSkullEmoteKey(pressedKey))
+	{
+		return true;
+	}
+
+	return tryTriggerSkullEmote(pressedKey);
+}
+
+void KeyBindManager::setSkullEmoteKey(const KeyBind& newKey)
+{
+	skullEmoteKey = newKey;
+}
+
+const KeyBind& KeyBindManager::getSkullEmoteKey() const noexcept
+{
+	return skullEmoteKey;
+}
+
+void KeyBindManager::setSkullEmoteCallback(const std::function<void()>& callback)
+{
+	skullEmoteCallback = callback;
+}
+
+void KeyBindManager::triggerSkullEmote() const
+{
+	if (skullEmoteCallback)
+	{
+		skullEmoteCallback();
+	}
+}
+
+void KeyBindManager::beginSkullEmoteCapture(const std::function<void(const KeyBind&)>& callback)
+{
+	isCapturingSkullKey = true;
+	skullEmoteCaptureCallback = callback;
+}
+
+void KeyBindManager::cancelSkullEmoteCapture()
+{
+	isCapturingSkullKey = false;
+	skullEmoteCaptureCallback = nullptr;
+}
+
+bool KeyBindManager::isCapturingSkullEmote() const noexcept
+{
+	return isCapturingSkullKey;
+}
+
 void KeyBindManager::getAddresses()
 {
 	hookAddress = (DWORD)AddressBook::Get().GetRaw(AddressId::Hook_KeyBind);
@@ -110,6 +168,48 @@ void KeyBindManager::getAddresses()
 void KeyBindManager::hookFunction()
 {
 	trmpHook = new TrampolineHook((LPVOID)hookAddress, keyBindHook, HOOK_SIZE, false);
+}
+
+bool KeyBindManager::tryCaptureSkullEmoteKey(const KeyBind& pressedKey)
+{
+	if (!isCapturingSkullKey)
+	{
+		return false;
+	}
+
+	if (isModifierOnlyKey(pressedKey))
+	{
+		return true;
+	}
+
+	skullEmoteKey = pressedKey;
+	isCapturingSkullKey = false;
+
+	if (skullEmoteCaptureCallback)
+	{
+		skullEmoteCaptureCallback(pressedKey);
+	}
+
+	skullEmoteCaptureCallback = nullptr;
+	return true;
+}
+
+bool KeyBindManager::tryTriggerSkullEmote(const KeyBind& pressedKey) const
+{
+	if (pressedKey != skullEmoteKey)
+	{
+		return false;
+	}
+
+	triggerSkullEmote();
+	return true;
+}
+
+bool KeyBindManager::isModifierOnlyKey(const KeyBind& pressedKey) noexcept
+{
+	return pressedKey.first == KeyCode::SHIFT ||
+		pressedKey.first == KeyCode::CTRL ||
+		pressedKey.first == KeyCode::ALT;
 }
 
 void KeyBindManager::initializeKeys()

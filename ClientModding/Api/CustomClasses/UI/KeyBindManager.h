@@ -4,6 +4,7 @@
 #include "../../../MemoryHelper/Patch.h"
 #include "../../Enums/KeyCode.h"
 #include "../../Enums/KeyModifier.h"
+#include <functional>
 #include <map>
 
 typedef std::pair<KeyCode, KeyModifier> KeyBind;
@@ -46,6 +47,17 @@ public:
 	 */
 	bool contains(const KeyBind& customKey, KeyBind& result);
 
+	bool handleCustomKeyPress(const KeyBind& pressedKey);
+
+	void setSkullEmoteKey(const KeyBind& newKey);
+	[[nodiscard]] const KeyBind& getSkullEmoteKey() const noexcept;
+	void setSkullEmoteCallback(const std::function<void()>& callback);
+	void triggerSkullEmote() const;
+
+	void beginSkullEmoteCapture(const std::function<void(const KeyBind&)>& callback);
+	void cancelSkullEmoteCapture();
+	[[nodiscard]] bool isCapturingSkullEmote() const noexcept;
+
 private:
 	KeyBindManager();
 
@@ -53,9 +65,17 @@ private:
 	void hookFunction();
 	void initializeKeys();
 
+	bool tryCaptureSkullEmoteKey(const KeyBind& pressedKey);
+	bool tryTriggerSkullEmote(const KeyBind& pressedKey) const;
+	[[nodiscard]] static bool isModifierOnlyKey(const KeyBind& pressedKey) noexcept;
+
 private:
 	static constexpr int HOOK_SIZE = 5;
 	DWORD hookAddress;
 	TrampolineHook* trmpHook;
 	std::map <KeyBind /* original key */, KeyBind /* custom key*/> keyBinds;
+	KeyBind skullEmoteKey{ KeyCode::S, KeyModifier::CTRLALT };
+	std::function<void()> skullEmoteCallback;
+	bool isCapturingSkullKey{ false };
+	std::function<void(const KeyBind&)> skullEmoteCaptureCallback;
 };

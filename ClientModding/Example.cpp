@@ -1,9 +1,28 @@
 #pragma optimize("", off)
 #include "Example.h"
+#include "Api/CustomClasses/UI/KeyBindManager.h"
+#include "Api/CustomClasses/Wrappers/Widgets/GameOptionWidget.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TPlayerObjManager.h"
 #include "Api/Managers/CharacterManager/RoleColorManager/RoleColorManager.h"
 #include "Utils/Split.h"
+#include <string>
+
+namespace
+{
+	constexpr int kSkullEmoteData = 9000;
+
+	std::string buildSkullEmotePacket()
+	{
+		const TPlayerObjManager* const playerObjMng = TPlayerObjManager::getNtInstance();
+		if (playerObjMng == nullptr || playerObjMng->getCharacterId() <= 0)
+		{
+			return {};
+		}
+
+		return "guri 10 0 " + std::to_string(playerObjMng->getCharacterId()) + " " + std::to_string(kSkullEmoteData);
+	}
+}
 
 Example::Example(const ClientModdingConfig& Config) noexcept
 	: ClientModding(Config)
@@ -36,6 +55,23 @@ bool Example::beforeRun() noexcept
 
 	if (!rankedWidget.Initialize(TLBSWidgetHandler::getNtInstance()->getGameRootWidget()))
 		return false;
+
+	GameOptionWidget::getInstance();
+
+	KeyBindManager& keyBindManager = KeyBindManager::getInstance();
+	keyBindManager.setSkullEmoteCallback([this]()
+		{
+			const std::string packet = buildSkullEmotePacket();
+			if (packet.empty())
+			{
+				Logger::Error("Unable to send Skull emote: player id is unavailable");
+				return;
+			}
+
+			// 9000 -> effect 5117 -> NStpe 0x4F11005E / 0x4F11005F
+			packetMng.Send(packet);
+			Logger::Log("Sent Skull emote packet: %s", packet.c_str());
+		});
 
 	// ark_wdg <type>
 	// e.g.: ark_wdg 0 (upgrade), ark_wdg 1 (dismantle)
@@ -91,6 +127,17 @@ bool Example::beforeRun() noexcept
 			rankedWidget.Hide();
 	};
 	packetMng.Subscribe(PacketType::RCVD, "mapout", onMapOutPacket);
+
+	auto onSentGuriPacket = [](std::string& packet) {
+		const auto parts = Split(packet, " ");
+		if (parts.size() < 4 || parts[1] != "10")
+		{
+			return;
+		}
+
+		Logger::Log("Observed sent guri 10 packet: %s", packet.c_str());
+	};
+	packetMng.Subscribe(PacketType::SENT, "guri", onSentGuriPacket);
 
 	// Native raid-list workflow:
 	// The built-in client raid types now live in
@@ -155,6 +202,7 @@ void Example::tick() noexcept
 	// beforeRun returns true.
 	// You should add here, everything that must be done periodically.
 	// Example: refreshing the clock if you have one, etc.
+	GameOptionWidget::getInstance();
 	arkWidget.Tick();
 	missionWidget.Tick();
 	rankedWidget.Tick();
