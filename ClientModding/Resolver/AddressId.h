@@ -50,9 +50,11 @@ enum class AddressId : uint32_t {
 	// Character role/nameplate hooks (1)
 	Hook_PlayerNameColorDrawSetup,
 
-	// Other hooks (4)
+	// Other hooks (6)
 	Hook_NScliDataNOS,
 	Hook_KeyBind,
+	Hook_MotionDispatchCallsite,
+	Hook_MotionSkillEvent,
 	Hook_ArkWdgOverlayShowCallsite,
 	Hook_ArkWdgOverlayHideCallsite,
 

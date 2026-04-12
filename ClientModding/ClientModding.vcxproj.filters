@@ -384,6 +384,7 @@
     <ClInclude Include="Example.h" />
     <ClInclude Include="ExampleRatufuWidget.h" />
     <ClInclude Include="MissionWidget.h" />
+    <ClInclude Include="MotionEmoteManager.h" />
     <ClInclude Include="RankedWidget.h" />
     <ClInclude Include="ClientModdingConfig.h" />
     <ClInclude Include="Api\Properties\Graphical\WeaponGlowingStyle.h">
@@ -749,6 +750,7 @@
     <ClCompile Include="Example.cpp" />
     <ClCompile Include="ExampleRatufuWidget.cpp" />
     <ClCompile Include="MissionWidget.cpp" />
+    <ClCompile Include="MotionEmoteManager.cpp" />
     <ClCompile Include="RankedWidget.cpp" />
     <ClCompile Include="Api\Managers\ConnectionManager\ConnectionManager.cpp">
       <Filter>Api\Managers\ConnectionManager</Filter>

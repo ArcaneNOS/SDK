@@ -24,6 +24,13 @@ public:
 	{
 		if (str == nullptr) return;
 
+		if (buffer != nullptr)
+		{
+			free(buffer);
+			buffer = nullptr;
+			length = 0;
+		}
+
 		length = strlen(str);
 		buffer = (char*)malloc(length + 0x08 + 1);
 
@@ -55,6 +62,13 @@ public:
 	void set(const wchar_t* str)
 	{
 		if (str == nullptr) return;
+
+		if (buffer != nullptr)
+		{
+			free(buffer);
+			buffer = nullptr;
+			length = 0;
+		}
 
 		length = wcslen(str) * sizeof(wchar_t);
 		buffer = (wchar_t*)malloc(length + 0x08 + sizeof(wchar_t));

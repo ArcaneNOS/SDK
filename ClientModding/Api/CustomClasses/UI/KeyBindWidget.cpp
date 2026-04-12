@@ -674,7 +674,7 @@ void KeyBindWidget::refreshSkullSection()
 {
 	KeyBindManager& keyBindManager = KeyBindManager::getInstance();
 	const std::wstring bindText = L"Current shortcut: " + formatKeyBind(keyBindManager.getSkullEmoteKey());
-	const std::wstring hintText = L"Uses extra emoticon slot 9000 -> effect 5117.\nPatch NStpe ids 0x4F11005E and 0x4F11005F for the skull art.";
+	const std::wstring hintText = L"Motion slot 9000 uses a native-style NSip icon.\nUse the shortcut above or double-click the Motion slot to cast it.";
 	const std::wstring bindButtonText = keyBindManager.isCapturingSkullEmote() ? L"Press a key..." : L"Capture key";
 
 	skullBindValueLabel->setText(storeDelphiWideText(skullBindValueStorage, bindText));

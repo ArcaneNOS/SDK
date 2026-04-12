@@ -41,6 +41,11 @@ public:
 	void setUnknown15(char value) { unknown15 = value; }
 	void setPanelFillColor(Bgra color) { panelFillColor = color; }
 	void setPanelBorderColor(Bgra color) { panelBorderColor = color; }
+	void setPanelImageData(ImageData PanelImage)
+	{
+		setImageData(PanelImage);
+		nbUsablePictureViews = static_cast<uint8_t>(PanelImage.getNbPictureViews());
+	}
 
 protected:
 	char unknown15;							// 0x88

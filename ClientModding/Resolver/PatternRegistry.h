@@ -159,7 +159,7 @@ class PatternRegistry
 				  "xxxxxxxxxxx????xxxxxxxxxxx", 1, AddressId::_COUNT }, 0 },
 
 			// ================================================================
-			// Other hooks (4)
+			// Other hooks (6)
 			// ================================================================
 
 			{ AddressId::Hook_NScliDataNOS, "NScliDataNOS", true,
@@ -169,6 +169,14 @@ class PatternRegistry
 			{ AddressId::Hook_KeyBind, "KeyBind", false,
 				{ "\xe8\x00\x00\x00\x00\x5f\x5e\x5b\x5d\xc2\x00\x00\x55\x8b\xec\x80\xb8",
 				  "x????xxxxx??xxxxx", 0, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_MotionDispatchCallsite, "MotionDispatchCallsite", false,
+				{ "\x8D\x96\xB0\x00\x00\x00\xA1\x88\xE1\x78\x00\x8B\x00\xE8\x00\x00\x00\x00\x6A\x00\x6A\x00\xA1\x64\xDD\x78\x00",
+				  "xxxxxxxxxxxxxx????xxxxxxxxx", 13, AddressId::_COUNT }, 0 },
+
+			{ AddressId::Hook_MotionSkillEvent, "MotionSkillEvent", false,
+				{ "\x55\x8B\xEC\x51\xB9\x09\x00\x00\x00\x6A\x00\x6A\x00\x49\x75\xF9\x51\x87\x4D\xFC\x53\x56\x8B\xDA",
+				  "xxxxxxxxxxxxxxxxxxxxxxxx", 0, AddressId::_COUNT }, 0 },
 
 			// ArkWdg overlay callsites (used to decode show/hide API targets at runtime)
 			{ AddressId::Hook_ArkWdgOverlayShowCallsite, "ArkWdgOverlayShowCallsite", false,

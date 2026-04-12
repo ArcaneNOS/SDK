@@ -3,6 +3,7 @@
 #include "ExampleRatufuWidget.h"
 #include "ArkWidget.h"
 #include "MissionWidget.h"
+#include "MotionEmoteManager.h"
 #include "RankedWidget.h"
 #include <cstdint>
 
@@ -20,6 +21,7 @@ private:
 	ExampleRatufuWidget ratufuWidget;
 	ArkWidget arkWidget;
 	MissionWidget missionWidget;
+	MotionEmoteManager motionEmoteManager;
 	RankedWidget rankedWidget;
 	bool wasEscapeDown{ false };
 };

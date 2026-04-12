@@ -1,28 +1,10 @@
 #pragma optimize("", off)
 #include "Example.h"
-#include "Api/CustomClasses/UI/KeyBindManager.h"
 #include "Api/CustomClasses/Wrappers/Widgets/GameOptionWidget.h"
 #include "Api/DelphiClasses/TLBSWidgetHandler.h"
 #include "Api/DelphiClasses/TPlayerObjManager.h"
 #include "Api/Managers/CharacterManager/RoleColorManager/RoleColorManager.h"
 #include "Utils/Split.h"
-#include <string>
-
-namespace
-{
-	constexpr int kSkullEmoteData = 9000;
-
-	std::string buildSkullEmotePacket()
-	{
-		const TPlayerObjManager* const playerObjMng = TPlayerObjManager::getNtInstance();
-		if (playerObjMng == nullptr || playerObjMng->getCharacterId() <= 0)
-		{
-			return {};
-		}
-
-		return "guri 10 0 " + std::to_string(playerObjMng->getCharacterId()) + " " + std::to_string(kSkullEmoteData);
-	}
-}
 
 Example::Example(const ClientModdingConfig& Config) noexcept
 	: ClientModding(Config)
@@ -58,20 +40,8 @@ bool Example::beforeRun() noexcept
 
 	GameOptionWidget::getInstance();
 
-	KeyBindManager& keyBindManager = KeyBindManager::getInstance();
-	keyBindManager.setSkullEmoteCallback([this]()
-		{
-			const std::string packet = buildSkullEmotePacket();
-			if (packet.empty())
-			{
-				Logger::Error("Unable to send Skull emote: player id is unavailable");
-				return;
-			}
-
-			// 9000 -> effect 5117 -> NStpe 0x4F11005E / 0x4F11005F
-			packetMng.Send(packet);
-			Logger::Log("Sent Skull emote packet: %s", packet.c_str());
-		});
+	if (!motionEmoteManager.Initialize(&packetMng))
+		return false;
 
 	// ark_wdg <type>
 	// e.g.: ark_wdg 0 (upgrade), ark_wdg 1 (dismantle)
@@ -232,6 +202,8 @@ void Example::tick() noexcept
 	auto* playerObjMng = TPlayerObjManager::getNtInstance();
 	if (playerObjMng == nullptr)
 		return;
+
+	motionEmoteManager.Tick();
 
 	if (isArkVisible)
 		playerObjMng->forceStopMovement();

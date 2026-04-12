@@ -3,7 +3,8 @@
 #include "TNTTimeAniIcon.h"
 #include "TNTItemList.h"
 #include "../../MemoryHelper/Patch.h"
-#include "../../MemoryHelper/PatternScan.h"
+#include "../../Resolver/AddressBook.h"
+#include "../../Resolver/AddressId.h"
 #pragma pack(push, 1)
 
 // TODO: Deep reverse
@@ -60,13 +61,10 @@ public:
 		{
 			auto _ = Logger::PushPopModuleName(NAME.data());
 
-			patternAddr = PatternScan(
-				"\x55\x8b\xec\x51\xb9\x09\x00\x00\x00\x6a\x00\x6a\x00\x49\x75\xf9\x51\x87\x4d\xfc\x53\x56\x8b\xda",
-				"xxxxxxxxxxxxxxxxxxxxxxxx", 0
-			);
+			patternAddr = reinterpret_cast<void*>(AddressBook::Get().GetRaw(AddressId::Hook_MotionSkillEvent));
 			if (patternAddr == nullptr)
 			{
-				Logger::Error("Fail scanning pattern");
+				Logger::Error("Fail resolving Motion skill event hook from AddressBook");
 				return false;
 			}
 			Logger::Log("patternAddr = %x", patternAddr);
