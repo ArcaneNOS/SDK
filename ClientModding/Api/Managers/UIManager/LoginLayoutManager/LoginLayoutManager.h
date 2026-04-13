@@ -14,8 +14,10 @@ private:
 	void tick() noexcept override;
 
 	[[nodiscard]] bool patchLoginServerSelectLayout(bool verboseLog) noexcept;
+	[[nodiscard]] bool patchCharacterCreationLayout(bool verboseLog) noexcept;
 
 private:
 	uintptr_t lastPatchedWidget{ 0 };
 	int cachedTargetCenterX{ 0 };
+	uintptr_t lastCharacterCreateWidget{ 0 };
 };

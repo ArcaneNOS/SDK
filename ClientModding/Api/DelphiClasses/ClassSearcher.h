@@ -40,7 +40,7 @@ public:
 	{
 		auto _ = Logger::PushPopModuleName("ClassSearcher");
 
-		std::vector<std::string> classesName{
+		std::vector<std::string> requiredClasses{
 			"TEWButtonWidget",
 			"TEWCaptionBar",
 			"TEWControlWidget",
@@ -101,6 +101,13 @@ public:
 			"TSceneManager",
 		};
 
+		std::vector<std::string> optionalClasses{
+			"TCharacterNewWidget",
+			"TCharacterSelectWidget",
+			"TCharacterDeleteWidget",
+			"TCharacterRenameWidget",
+		};
+
 		MODULEINFO mInfo = { 0 };
 		HMODULE hModuleExe = GetModuleHandle(nullptr);
 		if (hModuleExe == 0)
@@ -113,15 +120,19 @@ public:
 		DWORD size = (DWORD)mInfo.SizeOfImage;
 		data.resize(size);
 		memcpy(data.data(), (char*)base, size);
+		classesInfo.clear();
 
-		for (size_t i = 0; i < classesName.size(); i++)
+		auto registerClass = [&](const std::string& className, bool required)
 		{
-			std::string pattern = getPattern(classesName[i]);
+			std::string pattern = getPattern(className);
 			int pos = data.find(pattern);
 			if (pos == std::string::npos)
 			{
-				Logger::Error("Failed finding class %s", classesName[i].c_str());
-				return false;
+				if (required)
+					Logger::Error("Failed finding class %s", className.c_str());
+				else
+					Logger::Log("Optional class %s not found", className.c_str());
+				return !required;
 			}
 			int addr = base + pos;
 
@@ -129,17 +140,31 @@ public:
 			{
 				if (j < base)
 				{
-					Logger::Error("Failed finding class %s", classesName[i].c_str());
-					return false;
+					if (required)
+						Logger::Error("Failed finding class %s", className.c_str());
+					else
+						Logger::Log("Optional class %s missing metadata", className.c_str());
+					return !required;
 				}
 				if (*(int32_t*)j == addr)
 				{
-					classesInfo.emplace(classesName[i], ClassInfo(classesName[i], *(int32_t*)(j + 4), j - 0x20, *(int32_t*)j));
-					Logger::Log("Class %s = %x", classesName[i].c_str(), j - 0x20);
-					break;
+					classesInfo.emplace(className, ClassInfo(className, *(int32_t*)(j + 4), j - 0x20, *(int32_t*)j));
+					Logger::Log("Class %s = %x", className.c_str(), j - 0x20);
+					return true;
 				}
 			}
+
+			return !required;
+		};
+
+		for (size_t i = 0; i < requiredClasses.size(); i++)
+		{
+			if (!registerClass(requiredClasses[i], true))
+				return false;
 		}
+
+		for (size_t i = 0; i < optionalClasses.size(); i++)
+			registerClass(optionalClasses[i], false);
 
 		Logger::Success("Successfully initialized");
 		return true;
@@ -147,7 +172,23 @@ public:
 
 	static const ClassInfo& GetClassInfoFromName(const std::string& ClassName)
 	{
-		return classesInfo[ClassName];
+		auto it = classesInfo.find(ClassName);
+		if (it != classesInfo.end())
+			return it->second;
+
+		static const ClassInfo emptyClassInfo;
+		return emptyClassInfo;
+	}
+
+	static std::string GetClassNameFromVTable(uintptr_t vTable)
+	{
+		for (const auto& [name, info] : classesInfo)
+		{
+			if (info.GetVTable() == vTable)
+				return name;
+		}
+
+		return std::string();
 	}
 
 private:
