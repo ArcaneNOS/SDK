@@ -30,7 +30,8 @@ enum class AddressId : uint32_t {
 	Hook_ArmorNopStart,
 	Hook_ArmorNopEnd,
 
-	// Wing hooks (2)
+	// Wing hooks (3)
+	Hook_WingPreResolve,
 	Hook_WingDisplay,
 	Hook_WingJmpback,
 

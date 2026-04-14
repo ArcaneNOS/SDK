@@ -22,7 +22,6 @@ except ImportError:  # pragma: no cover
 
 
 DEFAULT_DATA_DIR = Path(r"C:\Nostale\NostaleData")
-DEFAULT_OUTPUT_DIR = Path("Debug") / "white_onyx_clone"
 
 ONYX_LEVELS_TO_EFFECTS = {
     1: 7146,
@@ -55,12 +54,22 @@ HELPER_RENDER_KEYS = [0x4F010024, 0x4F010039, 0x4F01012C]
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Clone the stock Onyx wing family into new ids and recolor its body/effect assets to white "
+            "Clone the stock Onyx wing family into new ids and recolor its body/effect assets "
             "without overwriting the original Onyx entries."
         )
     )
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help=f"NosTaleData directory (default: {DEFAULT_DATA_DIR})")
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"Directory where patched archives and manifest will be written (default: {DEFAULT_OUTPUT_DIR})")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Directory where patched archives and manifest will be written (default: Debug/<clone-slug>_clone)",
+    )
+    parser.add_argument(
+        "--clone-slug",
+        default="white_onyx",
+        help="Filesystem-friendly label used for the output folder and archive/manifest filenames.",
+    )
     parser.add_argument("--effect-base", type=int, default=9100, help="First new NSeff id to allocate (10 ids will be reserved)")
     parser.add_argument(
         "--style-id",
@@ -93,6 +102,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tint-r", type=int, default=255, help="Final tint red channel for white recoloring.")
     parser.add_argument("--tint-g", type=int, default=255, help="Final tint green channel for white recoloring.")
     parser.add_argument("--tint-b", type=int, default=255, help="Final tint blue channel for white recoloring.")
+    parser.add_argument(
+        "--body-alpha-boost",
+        type=float,
+        default=1.0,
+        help="Alpha multiplier for non-helper body tint tracks (fixup_84). Lower values reduce in-game flashiness.",
+    )
     parser.add_argument(
         "--metallic-strength",
         type=float,
@@ -142,6 +157,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ice-tint-g", type=int, default=255, help="Body sparkle/glow green channel.")
     parser.add_argument("--ice-tint-b", type=int, default=246, help="Body sparkle/glow blue channel.")
     parser.add_argument(
+        "--body-shadow-lift",
+        type=float,
+        default=0.0,
+        help="Brightens darker body regions toward the body tint without adding bloom.",
+    )
+    parser.add_argument(
+        "--drop-helper-effects",
+        action="store_true",
+        help="Remove helper overlay children from the cloned effects entirely. Useful when the animated Onyx overlay is too flashy.",
+    )
+    parser.add_argument(
         "--clone-special-one",
         action="store_true",
         help=(
@@ -149,6 +175,11 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     return parser.parse_args()
+
+
+def sanitize_clone_slug(raw_value: str) -> str:
+    slug = "".join(char if (char.isalnum() or char in ("_", "-")) else "_" for char in raw_value.strip().lower())
+    return slug or "onyx_clone"
 
 
 def whiten_value(red: int, green: int, blue: int, *, tone_mode: str, boost: float, white_floor: int) -> int:
@@ -321,6 +352,33 @@ def recolor_helper_image(
     )
 
 
+def apply_body_shadow_lift(
+    original: Image.Image,
+    recolored: Image.Image,
+    *,
+    lift_strength: float,
+    lift_rgb: tuple[int, int, int],
+) -> Image.Image:
+    if lift_strength <= 0:
+        return recolored
+
+    src = original.convert("RGBA")
+    base = recolored.convert("RGBA")
+    alpha = src.getchannel("A")
+    gray = src.convert("L")
+
+    dark_mask = Image.eval(
+        gray,
+        lambda value: 0
+        if value >= 176
+        else max(0, min(255, int((((176 - value) / 176.0) ** 0.9) * 255 * lift_strength))),
+    ).filter(ImageFilter.GaussianBlur(0.9))
+    dark_mask = ImageChops.multiply(dark_mask, alpha)
+
+    screened = ImageChops.screen(base, Image.new("RGBA", src.size, (*lift_rgb, 255)))
+    return Image.composite(screened, base, dark_mask)
+
+
 def apply_icy_body_finish(
     original: Image.Image,
     recolored: Image.Image,
@@ -403,6 +461,7 @@ def recolor_body_image(
     white_floor: int,
     tint_rgb: tuple[int, int, int],
     metallic_strength: float,
+    body_shadow_lift: float,
     ice_edge_strength: float,
     ice_sparkle_strength: float,
     ice_tint_rgb: tuple[int, int, int],
@@ -414,6 +473,12 @@ def recolor_body_image(
         white_floor=white_floor,
         tint_rgb=tint_rgb,
         metallic_strength=metallic_strength,
+    )
+    recolored = apply_body_shadow_lift(
+        image,
+        recolored,
+        lift_strength=body_shadow_lift,
+        lift_rgb=tint_rgb,
     )
     return apply_icy_body_finish(
         image,
@@ -527,6 +592,7 @@ def duplicate_texture_keys(
     white_floor: int,
     tint_rgb: tuple[int, int, int],
     metallic_strength: float,
+    body_shadow_lift: float,
     ice_edge_strength: float,
     ice_sparkle_strength: float,
     ice_tint_rgb: tuple[int, int, int],
@@ -562,6 +628,7 @@ def duplicate_texture_keys(
             white_floor=white_floor,
             tint_rgb=tint_rgb,
             metallic_strength=metallic_strength,
+            body_shadow_lift=body_shadow_lift,
             ice_edge_strength=ice_edge_strength,
             ice_sparkle_strength=ice_sparkle_strength,
             ice_tint_rgb=ice_tint_rgb,
@@ -629,10 +696,10 @@ def duplicate_helper_render_keys(
         recolored = recolor_helper_image(
             loaded.image,
             tone_mode=tone_mode,
-            boost=max(boost, sparkle_boost),
-            white_floor=max(white_floor, sparkle_white_floor),
+            boost=sparkle_boost,
+            white_floor=sparkle_white_floor,
             tint_rgb=sparkle_tint_rgb,
-            metallic_strength=max(metallic_strength, 0.45),
+            metallic_strength=metallic_strength,
             glow_strength=sparkle_glow_strength,
         )
         texture_archive.upsert_from_image(
@@ -667,21 +734,29 @@ def clone_effect_family(
     boost: float,
     white_floor: int,
     tint_rgb: tuple[int, int, int],
+    body_alpha_boost: float,
     sparkle_boost: float,
     sparkle_white_floor: int,
     sparkle_tint_rgb: tuple[int, int, int],
     sparkle_alpha_boost: float,
+    drop_helper_effects: bool,
 ) -> tuple[dict[int, int], dict[int, bytes], list[dict[str, Any]]]:
     used_effect_ids = {entry.id for entry in effect_archive.entries}
     effect_mapping: dict[int, int] = {}
     replacements: dict[int, bytes] = {}
     effect_summaries: list[dict[str, Any]] = []
     next_candidate = effect_base
+    helper_render_keys_all = set(helper_render_map.keys()) | set(helper_render_map.values())
 
     for source_effect_id in effect_ids:
         source_record = effect_archive.get_record(source_effect_id)
         effect = decode_nseff_effect(source_record, export=True)
         patched = copy.deepcopy(effect)
+        if drop_helper_effects:
+            patched["children"] = [
+                child for child in patched["children"]
+                if child["raw_u32_10"] not in helper_render_keys_all
+            ]
 
         for child in patched["children"]:
             render_key = child["raw_u32_10"]
@@ -716,6 +791,7 @@ def clone_effect_family(
                         boost=boost,
                         white_floor=white_floor,
                         tint_rgb=tint_rgb,
+                        alpha_boost=body_alpha_boost,
                     ),
                 )
 
@@ -852,7 +928,8 @@ def verify_effect_mapping(
 def main() -> int:
     args = parse_args()
     data_dir = args.data_dir
-    output_dir = args.output_dir
+    clone_slug = sanitize_clone_slug(args.clone_slug)
+    output_dir = args.output_dir if args.output_dir is not None else Path("Debug") / f"{clone_slug}_clone"
     output_dir.mkdir(parents=True, exist_ok=True)
     tint_rgb = (args.tint_r, args.tint_g, args.tint_b)
     sparkle_tint_rgb = (args.sparkle_tint_r, args.sparkle_tint_g, args.sparkle_tint_b)
@@ -892,6 +969,7 @@ def main() -> int:
         white_floor=args.white_floor,
         tint_rgb=tint_rgb,
         metallic_strength=args.metallic_strength,
+        body_shadow_lift=args.body_shadow_lift,
         ice_edge_strength=args.ice_edge_strength,
         ice_sparkle_strength=args.ice_sparkle_strength,
         ice_tint_rgb=ice_tint_rgb,
@@ -909,27 +987,30 @@ def main() -> int:
         boost=args.boost,
         white_floor=args.white_floor,
         tint_rgb=tint_rgb,
+        body_alpha_boost=args.body_alpha_boost,
         sparkle_boost=args.sparkle_boost,
         sparkle_white_floor=args.sparkle_white_floor,
         sparkle_tint_rgb=sparkle_tint_rgb,
         sparkle_alpha_boost=args.sparkle_alpha_boost,
+        drop_helper_effects=args.drop_helper_effects,
     )
 
     nstge_type_tag = nstge_archive.get_record(BODY_RENDER_KEY).header.type_tag
     nseff_type_tag = effect_archive.get_record(ONYX_EFFECT_IDS[0]).header.type_tag
 
-    nstge_output = output_dir / "NStgeData.white_onyx.NOS"
-    nseff_output = output_dir / "NSeffData.white_onyx.NOS"
+    nstge_output = output_dir / f"NStgeData.{clone_slug}.NOS"
+    nseff_output = output_dir / f"NSeffData.{clone_slug}.NOS"
 
     nstge_output.write_bytes(build_nt_data_archive(nstge_archive, nstge_replacements, type_tag=nstge_type_tag))
     for archive_path, archive in loaded_texture_archives.items():
-        archive.save_as(output_dir / f"{archive_path.stem}.white_onyx{archive_path.suffix}")
+        archive.save_as(output_dir / f"{archive_path.stem}.{clone_slug}{archive_path.suffix}")
     nseff_output.write_bytes(build_nt_data_archive(effect_archive, effect_replacements, type_tag=nseff_type_tag))
 
     level_mapping = build_level_mapping(effect_mapping)
     cpp_snippet = build_cpp_snippet(args.style_name, args.style_id, level_mapping)
     snippet_path = output_dir / "wing_config_snippet.txt"
     snippet_path.write_text(cpp_snippet, encoding="utf-8")
+    manifest_path = output_dir / f"{clone_slug}_manifest.json"
 
     expected_helper_effect_ids = {
         row["new_effect_id"]
@@ -952,7 +1033,9 @@ def main() -> int:
         "boost": args.boost,
         "white_floor": args.white_floor,
         "tint_rgb": list(tint_rgb),
+        "body_alpha_boost": args.body_alpha_boost,
         "metallic_strength": args.metallic_strength,
+        "body_shadow_lift": args.body_shadow_lift,
         "ice_edge_strength": args.ice_edge_strength,
         "ice_sparkle_strength": args.ice_sparkle_strength,
         "ice_tint_rgb": list(ice_tint_rgb),
@@ -961,6 +1044,7 @@ def main() -> int:
         "sparkle_tint_rgb": list(sparkle_tint_rgb),
         "sparkle_alpha_boost": args.sparkle_alpha_boost,
         "sparkle_glow_strength": args.sparkle_glow_strength,
+        "drop_helper_effects": args.drop_helper_effects,
         "clone_special_one": args.clone_special_one,
         "archives": {
             "input": {
@@ -969,10 +1053,10 @@ def main() -> int:
                 **{path.name: str(path) for path in sorted(loaded_texture_archives)},
             },
             "output": {
-                "NSeffData.white_onyx.NOS": str(nseff_output),
-                "NStgeData.white_onyx.NOS": str(nstge_output),
+                nseff_output.name: str(nseff_output),
+                nstge_output.name: str(nstge_output),
                 **{
-                    f"{path.stem}.white_onyx{path.suffix}": str(output_dir / f"{path.stem}.white_onyx{path.suffix}")
+                    f"{path.stem}.{clone_slug}{path.suffix}": str(output_dir / f"{path.stem}.{clone_slug}{path.suffix}")
                     for path in sorted(loaded_texture_archives)
                 },
             },
@@ -997,7 +1081,7 @@ def main() -> int:
             "summaries": effect_summaries,
         },
         "generated_files": {
-            "manifest": str(output_dir / "white_onyx_manifest.json"),
+            "manifest": str(manifest_path),
             "wing_config_snippet": str(snippet_path),
         },
         "verification_errors": verification_errors,
@@ -1011,17 +1095,19 @@ def main() -> int:
         ],
     }
 
-    write_json(output_dir / "white_onyx_manifest.json", manifest)
+    write_json(manifest_path, manifest)
 
     readme_lines = [
-        "White Onyx clone generated.",
+        f"{args.style_name} clone generated.",
         "",
         f"Style label: {args.style_name}",
         f"Target existing style slot: {args.style_id}",
         f"Effect ids: {effect_mapping}",
         f"white_floor: {args.white_floor}",
         f"tint_rgb: {tint_rgb}",
+        f"body_alpha_boost: {args.body_alpha_boost}",
         f"metallic_strength: {args.metallic_strength}",
+        f"body_shadow_lift: {args.body_shadow_lift}",
         f"ice_edge_strength: {args.ice_edge_strength}",
         f"ice_sparkle_strength: {args.ice_sparkle_strength}",
         f"ice_tint_rgb: {ice_tint_rgb}",
@@ -1030,6 +1116,7 @@ def main() -> int:
         f"sparkle_tint_rgb: {sparkle_tint_rgb}",
         f"sparkle_alpha_boost: {args.sparkle_alpha_boost}",
         f"sparkle_glow_strength: {args.sparkle_glow_strength}",
+        f"drop_helper_effects: {args.drop_helper_effects}",
         f"clone_special_one: {args.clone_special_one}",
         "",
         "Output archives:",
@@ -1037,7 +1124,7 @@ def main() -> int:
         f"- {nstge_output}",
     ]
     for path in sorted(loaded_texture_archives):
-        readme_lines.append(f"- {output_dir / f'{path.stem}.white_onyx{path.suffix}'}")
+        readme_lines.append(f"- {output_dir / f'{path.stem}.{clone_slug}{path.suffix}'}")
     readme_lines.extend(
         [
             "",
@@ -1054,7 +1141,7 @@ def main() -> int:
         readme_lines.extend(f"- {line}" for line in verification_errors)
     (output_dir / "README.txt").write_text("\n".join(readme_lines), encoding="utf-8")
 
-    print(f"White Onyx clone written to {output_dir}")
+    print(f"{args.style_name} clone written to {output_dir}")
     print(f"Effect mapping: {effect_mapping}")
     print(f"Wing config snippet: {snippet_path}")
     if verification_errors:

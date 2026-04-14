@@ -95,8 +95,12 @@ class PatternRegistry
 				  "x????xxxxxxxxxxx????", 0, AddressId::_COUNT }, 0 },
 
 			// ================================================================
-			// Wing hooks (2)
+			// Wing hooks (3)
 			// ================================================================
+
+			{ AddressId::Hook_WingPreResolve, "WingPreResolve", true,
+				{ "\x8B\xD0\x83\xFA\x2F\x0F\x87\x00\x00\x00\x00\xFF\x24\x95\x00\x00\x00\x00",
+				  "xxxxxxx????xxx????", 0, AddressId::_COUNT }, 0 },
 
 			{ AddressId::Hook_WingDisplay, "WingDisplay", true,
 				{ "\x6A\xFF\x33\xC9\x33\xD2\x8B\xC3\xE8\xDA\x6B\xF5\xFF\xE8\x09\x15\xF2\xFF\x89\x45\xF8\x8D\x45\xF8\x50\x6A\x00\x8B\x43\x10\x33\xC9\x8B\x55\x08\xE8\xDB\x9C\xFF\xFF\x89\x43\x0C\xC6\x43\x14\x00\x8B\xC3\x80\x7D\xFF\x00\x74\x0F\xE8\xBF\x34\xEC\xFF\x64\x8F\x05\x00",

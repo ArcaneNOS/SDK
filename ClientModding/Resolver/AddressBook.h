@@ -195,6 +195,43 @@ public:
 		return entries[(uint32_t)id].raw;
 	}
 
+	bool RefreshPattern(AddressId id)
+	{
+		auto _ = Logger::PushPopModuleName("AddressBook::RefreshPattern");
+
+		const auto* entry = PatternRegistry::Find(id);
+		if (entry == nullptr)
+		{
+			Logger::Error("Pattern entry not found for id=%u", (uint32_t)id);
+			return false;
+		}
+
+		uint32_t startAddr = 0;
+		if (entry->pattern.startAfter != AddressId::_COUNT)
+		{
+			startAddr = (uint32_t)entries[(uint32_t)entry->pattern.startAfter].raw;
+			if (startAddr == 0)
+			{
+				Logger::Error("Cannot refresh %s because dependency id=%u is unresolved",
+					entry->name,
+					(uint32_t)entry->pattern.startAfter);
+				return false;
+			}
+		}
+
+		auto* raw = Resolver::ResolveBytePattern(entry->pattern, startAddr);
+		if (raw == nullptr)
+		{
+			Logger::Error("Pattern refresh failed: %s", entry->name);
+			return false;
+		}
+
+		entries[(uint32_t)entry->id].raw = (uintptr_t)raw;
+		entries[(uint32_t)entry->id].derefDepth = entry->derefDepth;
+		Logger::Log("%s refreshed = %x (deref=%d)", entry->name, (uintptr_t)raw, entry->derefDepth);
+		return true;
+	}
+
 	uintptr_t GetResolved(AddressId id) const
 	{
 		const auto& e = entries[(uint32_t)id];
