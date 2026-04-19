@@ -1,0 +1,391 @@
+{
+  "layouts": {
+    "BattlePassMissionRow": {
+      "size": 40,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "IconProperties": {
+      "size": 72,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "ImagePadding": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "NewCharacterStandardInfoWidget": {
+      "size": null,
+      "offsets": {
+        "kCenterPanelOffset": 41496,
+        "kCloseButtonOffset": 200,
+        "kCurrentTabOffset": 724,
+        "kEquipmentWidgetsOffset": 240,
+        "kPlayerInfoLabelsOffset": 236,
+        "kPlayerStatIconsBaseOffset": 584,
+        "kQuestionButtonOffset": 204,
+        "kRightPanelOffset": 41500,
+        "kSpGlowEffect1Offset": 41508,
+        "kSpGlowEffect2Offset": 41512
+      },
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerEquipmentIcons": {
+      "size": 8,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerInformation": {
+      "size": 207,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerResistanceIcons": {
+      "size": 8,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerSkills": {
+      "size": 8,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerSkillsAutomaticButtons": {
+      "size": 12,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerSpSkillIcons": {
+      "size": 12,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PartnerSpSkillLevel": {
+      "size": 12,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "PetInformation": {
+      "size": 168,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWButtonWidget": {
+      "size": 288,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWCaptionBar": {
+      "size": 188,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWControlWidget": {
+      "size": 112,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWControlWidgetEX": {
+      "size": 112,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWControlWidgetEvent": {
+      "size": 120,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWControlWidgetMouseEvent": {
+      "size": 176,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWCustomButtonWidget": {
+      "size": 224,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWCustomFormWidget": {
+      "size": 196,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWCustomPanelWidget": {
+      "size": 172,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWEditWidget": {
+      "size": 236,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWGraphicButtonWidget": {
+      "size": 228,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWLabel": {
+      "size": 152,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWLabels": {
+      "size": 144,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWMoveWidget": {
+      "size": 136,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWParentMoveWidget": {
+      "size": 128,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWScrollBar": {
+      "size": 136,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWScrollBarThumb": {
+      "size": 176,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TEWScrollBarTrack": {
+      "size": 224,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TGameRootWidget": {
+      "size": 36,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TLBSCamera": {
+      "size": 760,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TLBSRotDamper": {
+      "size": 100,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TLBSWidget": {
+      "size": 36,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TLBSWidgetHandler": {
+      "size": 1144,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TList<int32_t>": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TMapPlayerObj": {
+      "size": 560,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TMissionInfoWidget": {
+      "size": 380,
+      "offsets": {
+        "descriptionScrollWidget": 368,
+        "descriptionTextWidget": 372,
+        "headerTextWidget": 216,
+        "missionTypeLabel": 228,
+        "numericToken0": 312,
+        "packetTripletValue0": 296,
+        "primaryActionButton": 292,
+        "rewardIconsTop": 236,
+        "rewardPanelTop": 200,
+        "summaryIcon": 288
+      },
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTCItemDataList": {
+      "size": 32,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTConsignmentWidget": {
+      "size": 1972,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTConstStringList": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTCoverIcon": {
+      "size": 224,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTCustomMessageCoreWidget": {
+      "size": 220,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTDataList<void*>": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTDragIconWidget": {
+      "size": 260,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTGameOptionWidget": {
+      "size": 496,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTIconWidget": {
+      "size": 212,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTIntHeadList<IntListElement<void*>*>": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTItemList": {
+      "size": 24,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTItemUpgradeWidget": {
+      "size": 492,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTLoginWidget": {
+      "size": 60,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTMaskingGaugeWidget": {
+      "size": 112,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTMonsterSummaryInfoWidget": {
+      "size": 496,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTMotionListItem": {
+      "size": 32,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTMotionRuntimeState": {
+      "size": 40,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTMotionSkillData": {
+      "size": 656,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTNewCharacterSkillInfoWidget": {
+      "size": 496,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTNewCharacterStandardInfoWidget": {
+      "size": 44040,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTNewServerSelectWidget2": {
+      "size": 620,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTNonMemIntHeadList<void*>": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTPartySummaryInfoWidget": {
+      "size": 284,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTQuickSlotWidget": {
+      "size": 536,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTSpecialDragonFx": {
+      "size": 24,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTSpecialWingFx": {
+      "size": 24,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTSpecialaListInfoWidget": {
+      "size": 1264,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TNTTimeAniIcon": {
+      "size": 292,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TObject": {
+      "size": 4,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TPetSelectIcon": {
+      "size": 300,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TPlayerObjManager": {
+      "size": 184,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TSceneManager": {
+      "size": 160,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TextPosition": {
+      "size": 16,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "TextStyle": {
+      "size": 11,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    },
+    "WeaponGlow": {
+      "size": 18,
+      "offsets": {},
+      "source_file": "metadata/layouts.json"
+    }
+  }
+}

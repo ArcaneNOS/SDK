@@ -150,7 +150,27 @@ def parse_c_string(s: str) -> bytes:
             i += 1
     return bytes(result)
 
+def load_registry_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
 def parse_pattern_entries(path: Path) -> list[PatternEntry]:
+    if path.suffix.lower() == ".json":
+        payload = load_registry_json(path)
+        return [
+            PatternEntry(
+                address_id=entry["address_id"],
+                name=entry["name"],
+                required=bool(entry["required"]),
+                bytes_raw=parse_c_string(entry["bytes"]),
+                mask=entry["mask"],
+                offset=int(entry["offset"]),
+                start_after=entry["start_after"],
+                deref_depth=int(entry.get("deref_depth", 0)),
+                raw_line=json.dumps(entry, indent=2),
+            )
+            for entry in payload.get("patterns", [])
+        ]
+
     content = path.read_text(encoding="utf-8")
     entries = []
 
@@ -178,6 +198,18 @@ def parse_pattern_entries(path: Path) -> list[PatternEntry]:
     return entries
 
 def parse_singleton_entries(path: Path) -> list[VmtSingletonEntry]:
+    if path.suffix.lower() == ".json":
+        payload = load_registry_json(path)
+        return [
+            VmtSingletonEntry(
+                address_id=entry["address_id"],
+                name=entry["name"],
+                class_name=entry["class_name"],
+                indirection=int(entry["indirection"]),
+            )
+            for entry in payload.get("singletons", [])
+        ]
+
     content = path.read_text(encoding="utf-8")
     entries = []
 
@@ -201,6 +233,21 @@ def parse_singleton_entries(path: Path) -> list[VmtSingletonEntry]:
     return entries
 
 def parse_immediate_patch_entries(path: Path) -> list[ImmediatePatchEntry]:
+    if path.suffix.lower() == ".json":
+        payload = load_registry_json(path)
+        return [
+            ImmediatePatchEntry(
+                address_id=entry["address_id"],
+                name=entry["name"],
+                bytes_raw=parse_c_string(entry["bytes"]),
+                mask=entry["mask"],
+                immediate_offset=int(entry["immediate_offset"]),
+                old_value=int(entry["old_value"], 0),
+                raw_line=json.dumps(entry, indent=2),
+            )
+            for entry in payload.get("immediate_patches", [])
+        ]
+
     content = path.read_text(encoding="utf-8")
     entries = []
 
@@ -477,6 +524,8 @@ def update_struct_offset_source(entries: list[StructOffsetEntry]) -> int:
     files_written = 0
     for source_file, file_entries in updates_by_file.items():
         path = Path(source_file)
+        if path.suffix.lower() == ".json":
+            continue
         if not path.exists():
             print(f"  Warning: source file not found: {source_file}")
             continue
@@ -721,6 +770,37 @@ def auto_fix_pattern(client: GhidraMCPClient, pe: PEBinary, entry: PatternEntry,
     return True
 
 def generate_registry_update(patterns: list[PatternEntry], registry_path: Path, output_path: Path, imm_patches: Optional[list[ImmediatePatchEntry]] = None):
+    if registry_path.suffix.lower() == ".json":
+        content = load_registry_json(registry_path)
+        pattern_map = {entry.name: entry for entry in patterns}
+        immediate_map = {entry.name: entry for entry in (imm_patches or [])}
+
+        for payload in content.get("patterns", []):
+            entry = pattern_map.get(payload.get("name"))
+            if entry is None or not entry.verified:
+                continue
+            payload["bytes"] = bytes_to_c_literal(entry.bytes_raw)
+            payload["mask"] = entry.mask
+            payload["offset"] = entry.offset
+            payload["start_after"] = entry.start_after
+            payload["deref_depth"] = entry.deref_depth
+
+        for payload in content.get("immediate_patches", []):
+            entry = immediate_map.get(payload.get("name"))
+            if entry is None or not entry.verified:
+                continue
+            payload["bytes"] = bytes_to_c_literal(entry.bytes_raw)
+            payload["mask"] = entry.mask
+            payload["immediate_offset"] = entry.immediate_offset
+            payload["old_value"] = f"0x{entry.old_value:X}"
+
+        output_path.write_text(
+            json.dumps(content, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Written updated registry to: {output_path}")
+        return
+
     content = registry_path.read_text(encoding="utf-8")
 
     for entry in patterns:
@@ -1017,10 +1097,10 @@ def main():
     parser.add_argument("--auto-fix", action="store_true",
                         help="Auto-fix broken patterns using Ghidra + binary")
     parser.add_argument("--output", type=str, default=None,
-                        help="Output path for updated PatternRegistry.h")
+                        help="Output path for the updated pattern registry")
     parser.add_argument("--registry", type=str,
-                        default="ClientModding/Resolver/PatternRegistry.h",
-                        help="Path to PatternRegistry.h")
+                        default="metadata/pattern_registry.json",
+                        help="Path to the pattern registry JSON")
     parser.add_argument("--list-tools", action="store_true",
                         help="List available Ghidra MCP tools and exit")
     parser.add_argument("--generate-mapping", action="store_true",

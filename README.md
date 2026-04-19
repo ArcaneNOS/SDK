@@ -1,45 +1,99 @@
-# Arcane sdk
+# Arcane SDK
 
-Maintened by Arcane team - 2026
+Rust-first refactor of the Arcane NosTale SDK.
 
-## Features
-### Big features
-- [x] Discord integration (tutorial TODO)
-- [x] Widget creation ([tutorial](https://github.com/ApourtArtt/NostaleWidget/wiki/Windows-and-widgets))
-- [x] Widget modification (tutorial TODO)
-- [x] Packet management and interaction ([tutorial](https://github.com/ApourtArtt/NostaleWidget/wiki/Packet-management))
-- [x] Wings and Auras creation and modification ([tutorial](https://github.com/ApourtArtt/NostaleWidget/wiki/Wings-management))
-- [x] Weapons and Armors rarity/upgrade addition and glowing modding ([tutorial](https://github.com/ApourtArtt/NostaleWidget/wiki/Stuff-management))
+## Current Architecture
 
-### Little features
-- [x] Access to server and channel values in game
-- [x] Change map fog color, intensity, objects color
-- [x] Idle the game when not visible
-- [x] See target/group HP/MP
-- [x] Ctrl+Z while busy without breaking action
-- [x] Add range for talking with NPC
+The workspace now builds around four layers:
 
-### You can also submit your idea in the issues
+1. `crates/arcane-sdk-dll`
+   Native `x86` shim plus the Rust `cdylib` host that keeps the injected DLL contract (`ShowNostaleSplash`, `FreeNostaleSplash`).
+2. `crates/arcane-sdk-bindings`
+   Unsafe client boundary, manifest loading, executable verification, and ported layout validation.
+3. `crates/arcane-sdk-runtime`
+   Safe runtime with `SdkAppBuilder`, `Feature`, `GameContext`, `PacketBus`, `SchedulerHandle`, typed TOML config, and service registration.
+4. First-party feature/addon crates
+   `arcane-sdk-features`, `arcane-sdk-addons-example`, and `arcane-sdk-security`.
 
-## How to compile
-I recommand using Visual Studio (2019 or 2022) - C++20 is supported
+The SDK now treats the Rust workspace plus checked-in metadata under `metadata/` as the source of truth. The old `ClientModding/` tree is no longer required for the default build or manifest tooling.
 
-### 1) You should add Discord SDK
-Create a folder in `C:` named `code`. Unzip the [Discord SDK](https://dl-game-sdk.discordapp.net/2.5.6/discord_game_sdk.zip) in this folder, name it `discordsdk`. You should have a path : `C:\code\discordsdk`.\
-Go back on Visual Studio :
-- Adding Discord headers :
-  - Right click on the project, Properties
-  - Go to C/C++ -> General
-  - Add `C:\code\discordsdk\cpp` to "Other Include folders"
-- Adding Discord library :
-  - Still in the Properties windows, go to Linker -> General
-  - Add `C:\code\discordsdk\lib\x86` to "Additional library folder"
+## Client Contract
 
-You will also need to copy `C:\code\discordsdk\lib\x86\discord_game_sdk.dll` into Nostale folder.
+- Target: `i686-pc-windows-msvc`
+- Current embedded fallback build: `NostaleClientX.exe` version `0.9.3.3251`
+- Embedded manifest: [manifests/nostaleclientx-0.9.3.3251.toml](manifests/nostaleclientx-0.9.3.3251.toml)
+- SHA-256:
+  `6F54E2B1FDBDFC820C8888BB7B148EF1E4C7C3D6673027986AF92E33350D3110`
 
-### 2) You should build the final DLL as 32 bits
+At runtime the SDK now prefers an on-disk `manifests/client.toml` next to the client and only falls back to the embedded manifest if no local manifest exists.
 
-### 3) You should rename the built DLL to EWSF.EWS and add it to NosTale folder
+## Build
 
-## Notes
-Patterns are designed for the client version 3250.
+Default Rust build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+```
+
+That script:
+
+- locates the Visual Studio developer command prompt
+- builds `arcane-sdk-dll` for `i686-pc-windows-msvc`
+- copies the resulting DLL to `dist\EWSF.EWS`
+
+## Test
+
+Run the workspace tests inside an MSVC developer environment:
+
+```powershell
+$vsDevCmd = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat'
+cmd /c "`"$vsDevCmd`" -arch=x86 -host_arch=x64 && cd /d $PWD && cargo test --workspace --target i686-pc-windows-msvc"
+```
+
+Covered today:
+
+- generated manifest parsing
+- ported layout validation against the generated manifest
+- packet header parsing and replay fixture parsing
+- config builder behavior
+
+## Manifest Generation
+
+Regenerate the live-client manifest with:
+
+```powershell
+python .\scripts\generate_client_manifest.py `
+  --client-exe C:\Arcane\NostaleClientX.exe `
+  --file-version 0.9.3.3251 `
+  --output .\manifests\nostaleclientx-0.9.3.3251.toml
+```
+
+Or refresh the active local manifest for the currently launched wrapper/client:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\refresh-client-manifest.ps1 `
+  -ClientExe C:\Arcane\localhost.exe `
+  -DeployToClient
+```
+
+That generates `manifests/client.toml` in the repo and deploys it to `C:\Arcane\manifests\client.toml`.
+
+The generator consumes:
+
+- `scripts/pattern_mapping.json`
+- `metadata/pattern_registry.json`
+- `metadata/layouts.json`
+
+## Config
+
+Sample runtime config:
+
+- [config/arcane-sdk.example.toml](config/arcane-sdk.example.toml)
+
+The runtime looks for `config/arcane-sdk.toml` first. If `client.manifest_path` is set it uses that file; otherwise it prefers `manifests/client.toml` next to the client and only then falls back to the embedded manifest.
+
+Auxiliary metadata/config paths used by the Rust port:
+
+- [metadata/pattern_registry.json](metadata/pattern_registry.json)
+- [metadata/layouts.json](metadata/layouts.json)
+- [config/RoleColorConfig.ini](config/RoleColorConfig.ini)

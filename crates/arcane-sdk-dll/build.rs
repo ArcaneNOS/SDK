@@ -1,0 +1,88 @@
+use image::{DynamicImage, ImageFormat, imageops::FilterType};
+use std::env;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+const STOCK_SPLASH_WIDTH: u32 = 624;
+const STOCK_SPLASH_HEIGHT: u32 = 244;
+const STOCK_SPLASH_BMP_LEN: usize = 456_822;
+const STOCK_SPLASH_MARKER: &[u8] = b"Picture.Data\x0a\x82\xf8\x06\x00\x07TBitmapv\xf8\x06\x00";
+
+fn render_stock_splash_bitmap(path: &Path) -> Result<Vec<u8>, String> {
+    let image = image::open(path)
+        .map_err(|error| format!("reading splash image {}: {error}", path.display()))?;
+    let resized = image
+        .resize_exact(
+            STOCK_SPLASH_WIDTH,
+            STOCK_SPLASH_HEIGHT,
+            FilterType::Lanczos3,
+        )
+        .to_rgb8();
+
+    let mut buffer = Vec::new();
+    DynamicImage::ImageRgb8(resized)
+        .write_to(&mut Cursor::new(&mut buffer), ImageFormat::Bmp)
+        .map_err(|error| format!("encoding stock splash bitmap: {error}"))?;
+
+    if buffer.len() != STOCK_SPLASH_BMP_LEN {
+        return Err(format!(
+            "expected patched splash bitmap to be {STOCK_SPLASH_BMP_LEN} bytes, got {}",
+            buffer.len()
+        ));
+    }
+
+    Ok(buffer)
+}
+
+fn patch_stock_splash_module(module_bytes: &mut [u8], splash_bitmap: &[u8]) -> Result<(), String> {
+    let marker_offset = module_bytes
+        .windows(STOCK_SPLASH_MARKER.len())
+        .position(|window| window == STOCK_SPLASH_MARKER)
+        .ok_or_else(|| {
+            "failed locating stock splash bitmap marker in vendored EWSF.EWS".to_string()
+        })?;
+    let bitmap_offset = marker_offset + STOCK_SPLASH_MARKER.len();
+    let bitmap_end = bitmap_offset + splash_bitmap.len();
+    if bitmap_end > module_bytes.len() {
+        return Err("patched stock splash bitmap would extend past vendored EWSF.EWS".to_string());
+    }
+    if !module_bytes[bitmap_offset..bitmap_end].starts_with(b"BM") {
+        return Err("stock splash bitmap marker did not point to a BMP payload".to_string());
+    }
+    module_bytes[bitmap_offset..bitmap_end].copy_from_slice(splash_bitmap);
+    Ok(())
+}
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
+    let splash_png = manifest_dir.join("../../config/splash.png");
+    let stock_ewsf = manifest_dir.join("../../vendor/stock/EWSF.EWS");
+    let patched_stock_ewsf = out_dir.join("patched_stock_ewsf.bin");
+
+    let splash_bitmap = render_stock_splash_bitmap(&splash_png)
+        .expect("building patched stock splash bitmap from config/splash.png");
+    let mut stock_bytes =
+        fs::read(&stock_ewsf).expect("reading vendored stock EWSF.EWS for splash embedding");
+    patch_stock_splash_module(&mut stock_bytes, &splash_bitmap)
+        .expect("patching vendored stock EWSF.EWS splash bitmap");
+    fs::write(&patched_stock_ewsf, stock_bytes).expect("writing patched stock EWSF payload");
+
+    cc::Build::new()
+        .file("native/bridge.c")
+        .file("native/trampoline.c")
+        .file("native/shim.c")
+        .compile("arcane_sdk_native");
+
+    println!("cargo:rustc-link-arg-cdylib=/WHOLEARCHIVE:arcane_sdk_native.lib");
+    println!("cargo:rustc-link-lib=user32");
+    println!("cargo:rustc-link-lib=gdi32");
+
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=native/bridge.c");
+    println!("cargo:rerun-if-changed=native/trampoline.c");
+    println!("cargo:rerun-if-changed=native/shim.c");
+    println!("cargo:rerun-if-changed={}", splash_png.display());
+    println!("cargo:rerun-if-changed={}", stock_ewsf.display());
+}

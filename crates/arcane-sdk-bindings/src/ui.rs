@@ -1,0 +1,2681 @@
+use crate::VerifiedClient;
+use parking_lot::Mutex;
+use std::mem::size_of;
+use std::ptr::null_mut;
+use std::sync::{Arc, OnceLock};
+use windows_sys::Win32::Foundation::SIZE;
+use windows_sys::Win32::Graphics::Gdi::{
+    DEFAULT_GUI_FONT, GetDC, GetStockObject, GetTextExtentPoint32W, ReleaseDC, SelectObject,
+};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+
+const TLBS_WIDGET_BORDER_OFFSET: usize = 0x10;
+const TLBS_WIDGET_VISIBLE_OFFSET: usize = 0x18;
+const TLBS_WIDGET_HANDLING_CLICK_OFFSET: usize = 0x19;
+const TLBS_WIDGET_CHILDREN_OFFSET: usize = 0x20;
+const TEW_CUSTOM_PANEL_IMAGE_PADDING_OFFSET: usize = 0x91;
+const TEW_LABEL_TEXT_OFFSET: usize = 0x88;
+
+const TLIST_ITEMS_OFFSET: usize = 0x04;
+const TLIST_LENGTH_OFFSET: usize = 0x08;
+
+const ROOT_WIDGET_SCAN_LIMIT: usize = 0x80;
+const MAX_CHILDREN: usize = 4096;
+const CHARACTER_CREATE_TEXT_MAX_CHARS: usize = 256;
+const CHARACTER_CREATE_DESCRIPTION_TOP_OFFSET: usize = 0x160;
+const CHARACTER_CREATE_DESCRIPTION_BOTTOM_OFFSET: usize = 0x164;
+const CHARACTER_CREATE_CARD_STATE_BASE_OFFSET: usize = 0x84;
+const CHARACTER_CREATE_CARD_STATE_STRIDE: usize = 0xAC;
+const CHARACTER_CREATE_CARD_STATE_COUNT: usize = 4;
+const CHARACTER_CREATE_CARD_PRIMARY_LEVEL_OFFSET: usize = 0x08;
+const CHARACTER_CREATE_CARD_SECONDARY_LEVEL_OFFSET: usize = 0x09;
+const CHARACTER_CREATE_ORIG_LEVEL: u8 = 80;
+const CHARACTER_CREATE_TARGET_LEVEL: u8 = 56;
+const CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES: [u8; 7] =
+    [0x8A, 0x84, 0xBB, 0x8C, 0x00, 0x00, 0x00];
+const CHARACTER_CREATE_LEVEL_READ_SECONDARY_BYTES: [u8; 7] =
+    [0x8A, 0x84, 0xBB, 0x8D, 0x00, 0x00, 0x00];
+const CHARACTER_CREATE_LEVEL_FORCE_BYTES: [u8; 7] = [
+    0xB0,
+    CHARACTER_CREATE_TARGET_LEVEL,
+    0x90,
+    0x90,
+    0x90,
+    0x90,
+    0x90,
+];
+
+const CHARACTER_CREATE_LV80_TEXT: [u16; 5] = [0x004C, 0x0076, 0x002E, 0x0038, 0x0030];
+const CHARACTER_CREATE_LV56_TEXT: [u16; 5] = [0x004C, 0x0076, 0x002E, 0x0035, 0x0036];
+const CHARACTER_CREATE_LV80_TEXT_LOWER: [u16; 5] = [0x006C, 0x0076, 0x002E, 0x0038, 0x0030];
+const CHARACTER_CREATE_LV56_TEXT_LOWER: [u16; 5] = [0x006C, 0x0076, 0x002E, 0x0035, 0x0036];
+const CHARACTER_CREATE_LEVEL80_TEXT: [u16; 8] = [
+    0x004C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0038, 0x0030,
+];
+const CHARACTER_CREATE_LEVEL56_TEXT: [u16; 8] = [
+    0x004C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0035, 0x0036,
+];
+const CHARACTER_CREATE_LEVEL80_TEXT_LOWER: [u16; 8] = [
+    0x006C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0038, 0x0030,
+];
+const CHARACTER_CREATE_LEVEL56_TEXT_LOWER: [u16; 8] = [
+    0x006C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0035, 0x0036,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct WidgetBorder {
+    pub top_left_x: i16,
+    pub top_left_y: i16,
+    pub bot_right_x: i16,
+    pub bot_right_y: i16,
+}
+
+impl WidgetBorder {
+    pub fn width(self) -> i16 {
+        self.bot_right_x - self.top_left_x
+    }
+
+    pub fn height(self) -> i16 {
+        self.bot_right_y - self.top_left_y
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+struct TextPosition {
+    x: i16,
+    y: i16,
+    px_per_line: i16,
+    _line_spacing: i16,
+    _text: usize,
+    _is_visible: u8,
+    _padding: [u8; 3],
+}
+
+impl TextPosition {
+    fn x(self) -> i16 {
+        self.x
+    }
+
+    fn y(self) -> i16 {
+        self.y
+    }
+
+    fn px_per_line(self) -> i16 {
+        self.px_per_line
+    }
+
+    fn text_address(self) -> usize {
+        self._text
+    }
+
+    fn set_x(&mut self, value: i16) {
+        self.x = value;
+    }
+
+    fn set_px_per_line(&mut self, value: i16) {
+        self.px_per_line = value;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+struct ImagePadding {
+    width_middle: i16,
+    height_middle: i16,
+    pos_right: i16,
+    pos_bot: i16,
+    _width_left: i16,
+    _height_top: i16,
+    _width_right: i16,
+    _height_bot: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginLayoutPatchResult {
+    pub widget_address: usize,
+    pub removed_count: usize,
+    pub centered_count: usize,
+    pub delta_x: i16,
+    pub target_center_x: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterCreationPatchResult {
+    pub widget_address: usize,
+    pub patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardInfoPatchResult {
+    pub widget_address: usize,
+    pub width_before: i16,
+    pub width_after: i16,
+    pub shifted_widget_count: usize,
+    pub grown_widget_count: usize,
+}
+
+#[derive(Clone)]
+pub struct LoginLayoutBindings {
+    client: Arc<VerifiedClient>,
+    root_widget_vtable: Option<usize>,
+    server_select_vtable: Option<usize>,
+    character_new_vtable: Option<usize>,
+    label_vtable: Option<usize>,
+    labels_vtable: Option<usize>,
+}
+
+impl LoginLayoutBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        let root_widget_vtable = client.resolve_class_vtable("TGameRootWidget");
+        let server_select_vtable = client.resolve_class_vtable("TNTNewServerSelectWidget2");
+        let character_new_vtable = client.resolve_class_vtable("TCharacterNewWidget");
+        let label_vtable = client.resolve_class_vtable("TEWLabel");
+        let labels_vtable = client.resolve_class_vtable("TEWLabels");
+        Self {
+            client,
+            root_widget_vtable,
+            server_select_vtable,
+            character_new_vtable,
+            label_vtable,
+            labels_vtable,
+        }
+    }
+
+    pub fn patch_login_server_select_layout(&self) -> Option<LoginLayoutPatchResult> {
+        let server_select_vtable = self.server_select_vtable?;
+        let root_widget = self.find_root_widget()?;
+        let server_select = self.find_widget_recursive(root_widget, server_select_vtable, 0)?;
+        let child_slots = self.child_slots(server_select)?;
+        if child_slots.len() < 34 {
+            return None;
+        }
+
+        let target_center_x = self.compute_target_center(server_select, &child_slots)?;
+
+        const LANGUAGE_CHILD_SLOTS: [usize; 12] = [0, 1, 2, 3, 13, 14, 15, 16, 17, 18, 19, 20];
+        const SERVER_CHANNEL_SLOTS: [usize; 22] = [
+            4, 5, 6, 7, 8, 9, 10, 11, 12, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+        ];
+
+        let mut removed_count = 0usize;
+        for slot in LANGUAGE_CHILD_SLOTS {
+            let Some(child) = child_slots.get(slot).copied().filter(|child| *child != 0) else {
+                continue;
+            };
+            self.hide_widget_tree(child, 0);
+            self.set_widget_size(child, 0, 0)?;
+            removed_count += 1;
+        }
+
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut centered_count = 0usize;
+        for slot in SERVER_CHANNEL_SLOTS {
+            let Some(child) = child_slots.get(slot).copied().filter(|child| *child != 0) else {
+                continue;
+            };
+            let Some(border) = self.read_border(child) else {
+                continue;
+            };
+            if border.width() <= 0 {
+                continue;
+            }
+            min_x = min_x.min(border.top_left_x as i32);
+            max_x = max_x.max(border.bot_right_x as i32);
+            centered_count += 1;
+        }
+
+        if centered_count == 0 {
+            return None;
+        }
+
+        let delta_x = (target_center_x as i32 - ((min_x + max_x) / 2)) as i16;
+        if delta_x != 0 {
+            for slot in SERVER_CHANNEL_SLOTS {
+                let Some(child) = child_slots.get(slot).copied().filter(|child| *child != 0) else {
+                    continue;
+                };
+                let Some(border) = self.read_border(child) else {
+                    continue;
+                };
+                if border.width() <= 0 {
+                    continue;
+                }
+                self.move_widget(child, delta_x, 0)?;
+            }
+        }
+
+        Some(LoginLayoutPatchResult {
+            widget_address: server_select,
+            removed_count,
+            centered_count,
+            delta_x,
+            target_center_x,
+        })
+    }
+
+    pub fn patch_character_creation_level_formatter(&self) -> bool {
+        self.patch_character_creation_level_formatter_site(
+            "CharCreateLevelFormatDualPrimary",
+            &CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES,
+        ) && self.patch_character_creation_level_formatter_site(
+            "CharCreateLevelFormatDualSecondary",
+            &CHARACTER_CREATE_LEVEL_READ_SECONDARY_BYTES,
+        ) && self.patch_character_creation_level_formatter_site(
+            "CharCreateLevelFormatSinglePrimary",
+            &CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES,
+        )
+    }
+
+    pub fn patch_character_creation_level_text(&self) -> Option<CharacterCreationPatchResult> {
+        let character_new_vtable = self.character_new_vtable?;
+        let root_widget = self.find_root_widget()?;
+        let character_new = self.find_widget_recursive(root_widget, character_new_vtable, 0)?;
+        self.patch_character_creation_widget(character_new)
+    }
+
+    pub fn patch_character_creation_widget(
+        &self,
+        character_new: usize,
+    ) -> Option<CharacterCreationPatchResult> {
+        if !self.is_widget_like(character_new) {
+            return None;
+        }
+
+        let mut patched_count = 0usize;
+        patched_count += self.patch_character_creation_level_data(character_new);
+
+        if let Some(label_vtable) = self.label_vtable {
+            let mut labels = Vec::new();
+            self.collect_widgets_by_vtable_recursive(character_new, label_vtable, 0, &mut labels);
+            for label in labels {
+                let Some(text_address) = self
+                    .client
+                    .try_read_value::<usize>(label + TEW_LABEL_TEXT_OFFSET)
+                else {
+                    continue;
+                };
+                if self.patch_character_create_text_buffer(text_address) {
+                    patched_count += 1;
+                }
+            }
+        }
+
+        if let Some(labels_vtable) = self.labels_vtable {
+            let mut label_groups = Vec::new();
+            self.collect_widgets_by_vtable_recursive(
+                character_new,
+                labels_vtable,
+                0,
+                &mut label_groups,
+            );
+            for labels in label_groups {
+                patched_count += self.patch_labels_text_lines(labels, 128);
+            }
+        }
+
+        for widget_offset in [
+            CHARACTER_CREATE_DESCRIPTION_TOP_OFFSET,
+            CHARACTER_CREATE_DESCRIPTION_BOTTOM_OFFSET,
+        ] {
+            let Some(widget) = self.read_embedded_widget(character_new, widget_offset) else {
+                continue;
+            };
+            patched_count += self.patch_labels_text_lines(widget, 16);
+        }
+
+        Some(CharacterCreationPatchResult {
+            widget_address: character_new,
+            patched_count,
+        })
+    }
+
+    fn patch_character_creation_level_data(&self, character_new: usize) -> usize {
+        let mut patched_count = 0usize;
+        for index in 0..CHARACTER_CREATE_CARD_STATE_COUNT {
+            let slot_base = character_new
+                + CHARACTER_CREATE_CARD_STATE_BASE_OFFSET
+                + index * CHARACTER_CREATE_CARD_STATE_STRIDE;
+            patched_count += usize::from(self.patch_character_creation_level_byte(
+                slot_base + CHARACTER_CREATE_CARD_PRIMARY_LEVEL_OFFSET,
+            ));
+            patched_count += usize::from(self.patch_character_creation_level_byte(
+                slot_base + CHARACTER_CREATE_CARD_SECONDARY_LEVEL_OFFSET,
+            ));
+        }
+        patched_count
+    }
+
+    fn patch_character_creation_level_byte(&self, address: usize) -> bool {
+        let Some(value) = self.client.try_read_value::<u8>(address) else {
+            return false;
+        };
+        if value != CHARACTER_CREATE_ORIG_LEVEL {
+            return false;
+        }
+
+        unsafe {
+            self.client
+                .write_value::<u8>(address, CHARACTER_CREATE_TARGET_LEVEL);
+        }
+        true
+    }
+
+    fn patch_character_creation_level_formatter_site(
+        &self,
+        symbol_name: &str,
+        expected_bytes: &[u8; 7],
+    ) -> bool {
+        let Some(address) = self.client.resolve_symbol_location(symbol_name) else {
+            return false;
+        };
+        self.patch_code_bytes(address, expected_bytes, &CHARACTER_CREATE_LEVEL_FORCE_BYTES)
+    }
+
+    fn patch_code_bytes(&self, address: usize, expected: &[u8], desired: &[u8]) -> bool {
+        let Some(current) = self.client.image_slice(address, expected.len()) else {
+            return false;
+        };
+        if current == desired {
+            return true;
+        }
+        if current != expected {
+            return false;
+        }
+        unsafe { self.patch_memory(address, desired) }
+    }
+
+    fn compute_target_center(&self, server_select: usize, child_slots: &[usize]) -> Option<i16> {
+        const LAYOUT_ANCHOR_SLOTS: [usize; 3] = [0, 4, 5];
+
+        let mut anchor_min_x = i32::MAX;
+        let mut anchor_max_x = i32::MIN;
+        for slot in LAYOUT_ANCHOR_SLOTS {
+            let Some(child) = child_slots.get(slot).copied().filter(|child| *child != 0) else {
+                continue;
+            };
+            let Some(border) = self.read_border(child) else {
+                continue;
+            };
+            if border.width() <= 0 {
+                continue;
+            }
+            anchor_min_x = anchor_min_x.min(border.top_left_x as i32);
+            anchor_max_x = anchor_max_x.max(border.bot_right_x as i32);
+        }
+
+        if anchor_min_x <= anchor_max_x {
+            Some(((anchor_min_x + anchor_max_x) / 2) as i16)
+        } else {
+            let border = self.read_border(server_select)?;
+            Some(((border.top_left_x as i32 + border.bot_right_x as i32) / 2) as i16)
+        }
+    }
+
+    fn find_root_widget(&self) -> Option<usize> {
+        let handler = self.client.resolve_singleton("TLBSWidgetHandler")?;
+        for offset in (0..ROOT_WIDGET_SCAN_LIMIT).step_by(size_of::<usize>()) {
+            let candidate = self.client.try_read_value::<usize>(handler + offset)?;
+            if self.is_root_widget_candidate(candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn is_root_widget_candidate(&self, candidate: usize) -> bool {
+        if !self.is_widget_like(candidate) {
+            return false;
+        }
+
+        if let Some(expected_vtable) = self.root_widget_vtable {
+            if self.client.try_read_pointer(candidate) == Some(expected_vtable) {
+                return true;
+            }
+        }
+
+        self.child_slots(candidate)
+            .map(|children| !children.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn find_widget_recursive(
+        &self,
+        parent: usize,
+        target_vtable: usize,
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > 8 {
+            return None;
+        }
+
+        let children = self.child_slots(parent)?;
+        for child in &children {
+            if *child == 0 {
+                continue;
+            }
+            if self.client.try_read_pointer(*child) == Some(target_vtable) {
+                return Some(*child);
+            }
+        }
+
+        for child in children {
+            if child == 0 {
+                continue;
+            }
+            if let Some(found) = self.find_widget_recursive(child, target_vtable, depth + 1) {
+                return Some(found);
+            }
+        }
+
+        None
+    }
+
+    unsafe fn patch_memory(&self, address: usize, bytes: &[u8]) -> bool {
+        let mut old_protect = 0;
+        if unsafe {
+            VirtualProtect(
+                address as *const _,
+                bytes.len(),
+                PAGE_EXECUTE_READWRITE,
+                &mut old_protect,
+            )
+        } == 0
+        {
+            return false;
+        }
+
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+        }
+
+        let mut restore_protect = 0;
+        let _ = unsafe {
+            VirtualProtect(
+                address as *const _,
+                bytes.len(),
+                old_protect,
+                &mut restore_protect,
+            )
+        };
+        true
+    }
+
+    fn collect_widgets_by_vtable_recursive(
+        &self,
+        root: usize,
+        target_vtable: usize,
+        depth: usize,
+        out: &mut Vec<usize>,
+    ) {
+        if root == 0 || target_vtable == 0 || depth > 12 || !self.is_widget_like(root) {
+            return;
+        }
+
+        if self.client.try_read_pointer(root) == Some(target_vtable) {
+            out.push(root);
+        }
+
+        let Some(children) = self.child_slots(root) else {
+            return;
+        };
+        for child in children {
+            self.collect_widgets_by_vtable_recursive(child, target_vtable, depth + 1, out);
+        }
+    }
+
+    fn hide_widget_tree(&self, widget: usize, depth: usize) {
+        if widget == 0 || depth > 10 || !self.is_widget_like(widget) {
+            return;
+        }
+
+        let _ = self.set_visible(widget, false);
+        let _ = self.set_handling_click(widget, false);
+
+        if let Some(children) = self.child_slots(widget) {
+            for child in children {
+                self.hide_widget_tree(child, depth + 1);
+            }
+        }
+    }
+
+    fn child_slots(&self, widget: usize) -> Option<Vec<usize>> {
+        let list = self
+            .client
+            .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)?;
+        if list == 0 {
+            return Some(Vec::new());
+        }
+
+        let length = self
+            .client
+            .try_read_value::<u32>(list + TLIST_LENGTH_OFFSET)? as usize;
+        if length > MAX_CHILDREN {
+            return None;
+        }
+
+        let items = self
+            .client
+            .try_read_value::<usize>(list + TLIST_ITEMS_OFFSET)?;
+        if items == 0 {
+            return Some(Vec::new());
+        }
+
+        let mut children = Vec::with_capacity(length);
+        for index in 0..length {
+            let child = self
+                .client
+                .try_read_value::<usize>(items + index * size_of::<usize>())
+                .unwrap_or_default();
+            children.push(child);
+        }
+        Some(children)
+    }
+
+    fn read_embedded_widget(&self, widget: usize, offset: usize) -> Option<usize> {
+        let child = self.client.try_read_value::<usize>(widget + offset)?;
+        self.is_widget_like(child).then_some(child)
+    }
+
+    fn patch_labels_text_lines(&self, labels: usize, max_lines: usize) -> usize {
+        let Some(line_count) = self
+            .client
+            .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)
+        else {
+            return 0;
+        };
+        if line_count <= 0 || line_count as usize > max_lines {
+            return 0;
+        }
+
+        let Some(positions) = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)
+        else {
+            return 0;
+        };
+        if positions == 0 {
+            return 0;
+        }
+
+        let mut patched_count = 0usize;
+        for index in 0..line_count as usize {
+            let Some(position) = self
+                .client
+                .try_read_value::<TextPosition>(positions + index * size_of::<TextPosition>())
+            else {
+                continue;
+            };
+            if self.patch_character_create_text_buffer(position.text_address()) {
+                patched_count += 1;
+            }
+        }
+
+        patched_count
+    }
+
+    fn patch_character_create_text_buffer(&self, text_address: usize) -> bool {
+        if text_address == 0 {
+            return false;
+        }
+
+        let mut text = self.read_utf16_string(text_address, CHARACTER_CREATE_TEXT_MAX_CHARS);
+        if text.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        changed |= replace_fixed_length_utf16(
+            &mut text,
+            &CHARACTER_CREATE_LV80_TEXT,
+            &CHARACTER_CREATE_LV56_TEXT,
+        );
+        changed |= replace_fixed_length_utf16(
+            &mut text,
+            &CHARACTER_CREATE_LV80_TEXT_LOWER,
+            &CHARACTER_CREATE_LV56_TEXT_LOWER,
+        );
+        changed |= replace_fixed_length_utf16(
+            &mut text,
+            &CHARACTER_CREATE_LEVEL80_TEXT,
+            &CHARACTER_CREATE_LEVEL56_TEXT,
+        );
+        changed |= replace_fixed_length_utf16(
+            &mut text,
+            &CHARACTER_CREATE_LEVEL80_TEXT_LOWER,
+            &CHARACTER_CREATE_LEVEL56_TEXT_LOWER,
+        );
+        if !changed {
+            return false;
+        }
+
+        for (index, ch) in text.into_iter().enumerate() {
+            unsafe {
+                self.client
+                    .write_value::<u16>(text_address + index * size_of::<u16>(), ch);
+            }
+        }
+        true
+    }
+
+    fn read_utf16_string(&self, address: usize, max_chars: usize) -> Vec<u16> {
+        if address == 0 {
+            return Vec::new();
+        }
+
+        let mut text = Vec::new();
+        for index in 0..max_chars {
+            let Some(ch) = self
+                .client
+                .try_read_value::<u16>(address + index * size_of::<u16>())
+            else {
+                break;
+            };
+            if ch == 0 {
+                break;
+            }
+            text.push(ch);
+        }
+        text
+    }
+
+    fn is_widget_like(&self, widget: usize) -> bool {
+        if widget == 0 {
+            return false;
+        }
+
+        self.client.try_read_pointer(widget).is_some()
+            && self.read_border(widget).is_some()
+            && self
+                .client
+                .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)
+                .is_some()
+    }
+
+    fn read_border(&self, widget: usize) -> Option<WidgetBorder> {
+        self.client
+            .try_read_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET)
+    }
+
+    fn write_border(&self, widget: usize, border: WidgetBorder) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET, border);
+        }
+        Some(())
+    }
+
+    fn set_visible(&self, widget: usize, visible: bool) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<u8>(widget + TLBS_WIDGET_VISIBLE_OFFSET, u8::from(visible));
+        }
+        Some(())
+    }
+
+    fn set_handling_click(&self, widget: usize, handling_click: bool) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client.write_value::<u8>(
+                widget + TLBS_WIDGET_HANDLING_CLICK_OFFSET,
+                u8::from(handling_click),
+            );
+        }
+        Some(())
+    }
+
+    fn set_widget_size(&self, widget: usize, size_x: i16, size_y: i16) -> Option<()> {
+        let mut border = self.read_border(widget)?;
+        border.bot_right_x = border.top_left_x + size_x;
+        border.bot_right_y = border.top_left_y + size_y;
+        self.write_border(widget, border)
+    }
+
+    fn move_widget(&self, widget: usize, inc_x: i16, inc_y: i16) -> Option<()> {
+        let mut border = self.read_border(widget)?;
+        border.top_left_x += inc_x;
+        border.bot_right_x += inc_x;
+        border.top_left_y += inc_y;
+        border.bot_right_y += inc_y;
+        self.write_border(widget, border)
+    }
+}
+
+fn replace_fixed_length_utf16(text: &mut [u16], needle: &[u16], replacement: &[u16]) -> bool {
+    if needle.is_empty() || needle.len() != replacement.len() || text.len() < needle.len() {
+        return false;
+    }
+
+    let mut changed = false;
+    for index in 0..=text.len() - needle.len() {
+        if &text[index..index + needle.len()] != needle {
+            continue;
+        }
+        text[index..index + replacement.len()].copy_from_slice(replacement);
+        changed = true;
+    }
+    changed
+}
+
+const STANDARD_INFO_DEFAULT_WIDTH: i16 = 0x251;
+const STANDARD_INFO_ORIG_BASE_OFFSET: i16 = 0x1D;
+const STANDARD_INFO_LEFT_SECTION_GROW_X: i16 = 40;
+const STANDARD_INFO_MAIN_SHIFT_X: i16 = 80 + STANDARD_INFO_LEFT_SECTION_GROW_X;
+const STANDARD_INFO_CENTER_PANEL_SHIFT_X: i16 = STANDARD_INFO_LEFT_SECTION_GROW_X;
+const STANDARD_INFO_CENTER_PANEL_GROW_X: i16 = 116;
+const STANDARD_INFO_RIGHT_SECTION_SHIFT_X: i16 =
+    STANDARD_INFO_CENTER_PANEL_SHIFT_X + STANDARD_INFO_CENTER_PANEL_GROW_X;
+const STANDARD_INFO_TEXT_POSITION_SHIFT_X: i16 =
+    STANDARD_INFO_CENTER_PANEL_SHIFT_X + (STANDARD_INFO_CENTER_PANEL_GROW_X / 2);
+const STANDARD_INFO_CLOSE_BUTTON_OFFSET: usize = 0xC8;
+const STANDARD_INFO_QUESTION_BUTTON_OFFSET: usize = 0xCC;
+const STANDARD_INFO_COLORED_LABELS_OFFSET: usize = 0xE8;
+const STANDARD_INFO_PLAYER_INFO_LABELS_OFFSET: usize = 0xEC;
+const STANDARD_INFO_LEFT_SECTION_HEADER_WIDGETS_OFFSET: usize = 0xD4;
+const STANDARD_INFO_LEFT_STATS_PANEL_OFFSET: usize = 0x180;
+const STANDARD_INFO_EQUIPMENT_WIDGETS_OFFSET: usize = 0xF0;
+const STANDARD_INFO_LEFT_PANEL_OFFSET: usize = 0xA214;
+const STANDARD_INFO_CENTER_PANEL_OFFSET: usize = 0xA218;
+const STANDARD_INFO_RIGHT_PANEL_OFFSET: usize = 0xA21C;
+const STANDARD_INFO_SP_GLOW_EFFECT1_OFFSET: usize = 0xA224;
+const STANDARD_INFO_SP_GLOW_EFFECT2_OFFSET: usize = 0xA228;
+const STANDARD_INFO_PLAYER_STAT_ICONS_OFFSET: usize = 0x248;
+const STANDARD_INFO_PARTNER_INFO_LABELS_OFFSET: usize = 0x334;
+const STANDARD_INFO_PARTNER_EQUIPMENT_ICONS_OFFSET: usize = 0x338;
+const STANDARD_INFO_PARTNER_TOP_WIDGETS_OFFSET: usize = 0x340;
+const STANDARD_INFO_PARTNER_EQUIPMENT_PANELS_OFFSET: usize = 0x358;
+const STANDARD_INFO_PARTNER_LOWER_RIGHT_ICONS_OFFSET: usize = 0x390;
+const STANDARD_INFO_PARTNER_RIGHT_PANELS_OFFSET: usize = 0x420;
+const STANDARD_INFO_PARTNER_SPECIALIST_ICONS_OFFSET: usize = 0x448;
+const STANDARD_INFO_PARTNER_RIGHT_VALUE_LABELS_OFFSET: usize = 0x488;
+const STANDARD_INFO_PARTNER_DROPDOWN_BUTTONS_OFFSET: usize = 0x49C;
+const STANDARD_INFO_PARTNER_DROPDOWN_ARROW_OFFSET: usize = 0x4AC;
+const STANDARD_INFO_PARTNER_RIGHT_BUTTONS_OFFSET: usize = 0x4B4;
+const STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICONS_OFFSET: usize = 0x544;
+const STANDARD_INFO_PARTNER_LOWER_RIGHT_BUTTONS_OFFSET: usize = 0x5A4;
+const STANDARD_INFO_PARTNER_UPPER_RIGHT_ICONS_OFFSET: usize = 0x634;
+const STANDARD_INFO_PARTNER_SKILL_ICONS_OFFSET: usize = 0x694;
+const STANDARD_INFO_PARTNER_STAT_ICONS_OFFSET: usize = 0x6F4;
+const STANDARD_INFO_PET_INFO_LABELS_OFFSET: usize = 0x72C;
+const STANDARD_INFO_PET_STAT_ICONS_OFFSET: usize = 0x734;
+
+const LABELS_LINE_COUNT_OFFSET: usize = 0x72;
+const LABELS_TEXT_POSITIONS_OFFSET: usize = 0x8C;
+
+const STANDARD_INFO_PLAYER_RESISTANCE_ICON_START_INDEX: usize = 11;
+const STANDARD_INFO_PLAYER_STAT_ICON_COUNT_BEFORE_RESISTANCE: usize = 11;
+const STANDARD_INFO_PARTNER_RESISTANCE_ICON_START_INDEX: usize = 8;
+const STANDARD_INFO_PARTNER_STAT_ICON_COUNT_BEFORE_RESISTANCE: usize = 8;
+const STANDARD_INFO_LEFT_SECTION_HEADER_WIDGET_COUNT: usize = 5;
+const STANDARD_INFO_PARTNER_DROPDOWN_BUTTON_COUNT: usize = 4;
+const STANDARD_INFO_EQUIPMENT_WIDGET_COUNT: usize = 36;
+
+const STANDARD_INFO_PARTNER_EQUIPMENT_ICON_COUNT: usize = 2;
+const STANDARD_INFO_PARTNER_TOP_WIDGET_COUNT: usize = 6;
+const STANDARD_INFO_PARTNER_EQUIPMENT_PANEL_COUNT: usize = 2;
+const STANDARD_INFO_PARTNER_LOWER_RIGHT_ICON_COUNT: usize = 36;
+const STANDARD_INFO_PARTNER_RIGHT_PANEL_COUNT: usize = 10;
+const STANDARD_INFO_PARTNER_SPECIALIST_ICON_COUNT: usize = 12;
+const STANDARD_INFO_PARTNER_RIGHT_VALUE_LABEL_COUNT: usize = 2;
+const STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICON_COUNT: usize = 24;
+const STANDARD_INFO_PARTNER_RIGHT_BUTTON_COUNT: usize = 36;
+const STANDARD_INFO_PARTNER_LOWER_RIGHT_BUTTON_COUNT: usize = 36;
+const STANDARD_INFO_PARTNER_UPPER_RIGHT_ICON_COUNT: usize = 24;
+const STANDARD_INFO_PARTNER_SKILL_ICON_COUNT: usize = 24;
+
+const STANDARD_INFO_MIDDLE_TEXT_MIN_X: i16 = 0x100;
+const STANDARD_INFO_MIDDLE_TEXT_MAX_X: i16 = 0x190;
+const STANDARD_INFO_ORIG_LEFT_PANEL_X: i16 = 0x67;
+const STANDARD_INFO_ORIG_LEFT_PANEL_WIDTH: i16 = 0x85;
+const STANDARD_INFO_ORIG_INFO_LABELS_WIDTH: i16 = 0x233;
+const STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH: i16 = 0x8F;
+const STANDARD_INFO_ORIG_CENTER_PANEL_X: i16 = 0xED;
+const STANDARD_INFO_ORIG_RIGHT_PANEL_X: i16 = 0x17D;
+const STANDARD_INFO_ORIG_MIDDLE_ICON_X: i16 = 0xF3;
+const STANDARD_INFO_ORIG_MATE_RESISTANCE_RIGHT_X: i16 = 0x135;
+const STANDARD_INFO_ORIG_PARTNER_TITLE_Y: i16 = 0x32;
+const STANDARD_INFO_ORIG_PARTNER_SPECIALIST_TITLE_Y: i16 = 0xAF;
+const STANDARD_INFO_ORIG_PARTNER_AGILITY_Y: i16 = 0x143;
+const STANDARD_INFO_PARTNER_RIGHT_TEXT_PADDING_X: i16 = 4;
+const STANDARD_INFO_MIDDLE_ICON_INSET_X: i16 =
+    STANDARD_INFO_ORIG_MIDDLE_ICON_X - STANDARD_INFO_ORIG_CENTER_PANEL_X;
+
+const STANDARD_INFO_ORIG_STAT_X: i16 = 0x10D;
+const STANDARD_INFO_ORIG_INDENTED_X: i16 = 0x102;
+const STANDARD_INFO_ORIG_BOTTOM_LEFT_X: i16 = 0x10A;
+const STANDARD_INFO_ORIG_BOTTOM_RIGHT_X: i16 = 0x14C;
+
+const STANDARD_INFO_ORIG_LEFT_TEXT_X: i16 = 0x6D;
+const STANDARD_INFO_ORIG_LEFT_TEXT_ALT_X: i16 = 0x6E;
+const STANDARD_INFO_ORIG_LEFT_VALUE_X: i16 = 0xBE;
+const STANDARD_INFO_ORIG_LEFT_HEADER_TEXT_PX: i16 = 0x7D;
+const STANDARD_INFO_ORIG_LEFT_WIDE_PX: i16 = 0x79;
+const STANDARD_INFO_ORIG_LEFT_WIDE_ALT_PX: i16 = 0x7A;
+const STANDARD_INFO_ORIG_LEFT_SHORT_PX: i16 = 0x41;
+const STANDARD_INFO_ORIG_LEFT_VALUE_PX: i16 = 0x28;
+const STANDARD_INFO_LEFT_SECTION_STRIP_INSET_X: i16 = 2;
+const STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X: i16 = 3;
+const STANDARD_INFO_LEFT_STATS_PANEL_RIGHT_INSET_X: i16 = 3;
+const STANDARD_INFO_LEFT_STATS_PANEL_BOTTOM_INSET_Y: i16 = 1;
+const STANDARD_INFO_LEFT_TEXT_INSET_X: i16 = 4;
+
+const STANDARD_INFO_ORIG_STATS_PANEL_X: u32 = 0x6C;
+const STANDARD_INFO_ORIG_STATS_PANEL_Y: u32 = 0x112;
+const STANDARD_INFO_ORIG_STATS_PANEL_WIDTH: u32 = 0x7C;
+const STANDARD_INFO_ORIG_STATS_PANEL_HEIGHT: u32 = 0x44;
+const STANDARD_INFO_ORIG_REPUTATION_ICON_X: u32 = 0xAE;
+const STANDARD_INFO_ORIG_REPUTATION_ICON_Y: i16 = 0xB4;
+const STANDARD_INFO_ORIG_REPUTATION_ICON_WIDTH: i16 = 0x10;
+const STANDARD_INFO_ORIG_REPUTATION_ICON_HEIGHT: i16 = 0x10;
+const STANDARD_INFO_ORIG_REPUTATION_LINE_Y: i16 = 0xB5;
+const STANDARD_INFO_ORIG_BOTTOM_STATS_LINE_MIN_Y: i16 = 0x113;
+const STANDARD_INFO_ORIG_REPUTATION_GROUP_WIDTH: i16 = STANDARD_INFO_ORIG_LEFT_WIDE_PX;
+const STANDARD_INFO_ORIG_REPUTATION_RIGHT_OFFSET_X: i16 =
+    STANDARD_INFO_ORIG_LEFT_VALUE_X - STANDARD_INFO_ORIG_LEFT_TEXT_X;
+const STANDARD_INFO_ORIG_REPUTATION_ICON_GAP_TO_VALUE_X: i16 =
+    STANDARD_INFO_ORIG_LEFT_VALUE_X - STANDARD_INFO_ORIG_REPUTATION_ICON_X as i16;
+const STANDARD_INFO_REPUTATION_TEXT_PADDING_X: i16 = 2;
+const STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X: i16 = 6;
+
+const STANDARD_INFO_CONSTRUCTOR_SCAN_BACK: usize = 0x4000;
+const STANDARD_INFO_CONSTRUCTOR_SCAN_SIZE: usize = 0x8000;
+
+#[derive(Default)]
+struct StandardInfoCounters {
+    shifted_widget_count: usize,
+    grown_widget_count: usize,
+}
+
+#[derive(Debug, Default)]
+struct StandardInfoRuntimeState {
+    character_standard_info_widget: Option<usize>,
+    beautified_widget: usize,
+}
+
+static STANDARD_INFO_RUNTIME_STATE: OnceLock<Arc<Mutex<StandardInfoRuntimeState>>> =
+    OnceLock::new();
+
+#[derive(Clone)]
+pub struct StandardInfoBindings {
+    client: Arc<VerifiedClient>,
+    state: Arc<Mutex<StandardInfoRuntimeState>>,
+    custom_panel_vtable: Option<usize>,
+}
+
+impl StandardInfoBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self {
+            custom_panel_vtable: client.resolve_class_vtable("TEWCustomPanelWidget"),
+            client,
+            state: STANDARD_INFO_RUNTIME_STATE
+                .get_or_init(|| Arc::new(Mutex::new(StandardInfoRuntimeState::default())))
+                .clone(),
+        }
+    }
+
+    pub fn patch_character_standard_info_constructor_layout(&self) -> bool {
+        let Some(base_offset_location) = self.client.resolve_symbol_location("CharInfoBaseOffset")
+        else {
+            return false;
+        };
+        let Some(center_width_location) =
+            self.client.resolve_symbol_location("CharInfoCenterWidth")
+        else {
+            return false;
+        };
+        let Some(right_panel_x_location) =
+            self.client.resolve_symbol_location("CharInfoRightPanelX")
+        else {
+            return false;
+        };
+
+        let patched_base_offset = self.patch_immediate_u32(
+            base_offset_location,
+            STANDARD_INFO_ORIG_BASE_OFFSET as u32,
+            (STANDARD_INFO_ORIG_BASE_OFFSET + STANDARD_INFO_MAIN_SHIFT_X) as u32,
+        );
+        let patched_center_width = self.patch_immediate_u32(
+            center_width_location,
+            STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH as u32,
+            (STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH + STANDARD_INFO_CENTER_PANEL_GROW_X) as u32,
+        );
+        let patched_right_panel_x = self.patch_immediate_u32(
+            right_panel_x_location,
+            STANDARD_INFO_ORIG_RIGHT_PANEL_X as u32,
+            (STANDARD_INFO_ORIG_RIGHT_PANEL_X + STANDARD_INFO_RIGHT_SECTION_SHIFT_X) as u32,
+        );
+
+        let new_stats_panel_x =
+            (STANDARD_INFO_ORIG_LEFT_PANEL_X + STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X) as u32;
+        let new_stats_panel_width =
+            (STANDARD_INFO_ORIG_LEFT_PANEL_WIDTH + STANDARD_INFO_LEFT_SECTION_GROW_X
+                - STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X
+                - STANDARD_INFO_LEFT_STATS_PANEL_RIGHT_INSET_X) as u32;
+        let new_reputation_group_x = (STANDARD_INFO_ORIG_LEFT_PANEL_X
+            + ((STANDARD_INFO_ORIG_LEFT_PANEL_WIDTH + STANDARD_INFO_LEFT_SECTION_GROW_X
+                - STANDARD_INFO_ORIG_REPUTATION_GROUP_WIDTH)
+                / 2)) as u32;
+        let new_reputation_value_x =
+            new_reputation_group_x + STANDARD_INFO_ORIG_REPUTATION_RIGHT_OFFSET_X as u32;
+        let new_reputation_icon_x =
+            new_reputation_value_x - STANDARD_INFO_ORIG_REPUTATION_ICON_GAP_TO_VALUE_X as u32;
+
+        let text_patches = self.patch_constructor_text_x(
+            base_offset_location,
+            STANDARD_INFO_ORIG_STAT_X,
+            STANDARD_INFO_ORIG_STAT_X + STANDARD_INFO_TEXT_POSITION_SHIFT_X,
+        ) + self.patch_constructor_text_x(
+            base_offset_location,
+            STANDARD_INFO_ORIG_INDENTED_X,
+            STANDARD_INFO_ORIG_INDENTED_X + STANDARD_INFO_TEXT_POSITION_SHIFT_X,
+        ) + self.patch_constructor_text_x(
+            base_offset_location,
+            STANDARD_INFO_ORIG_BOTTOM_LEFT_X,
+            STANDARD_INFO_ORIG_BOTTOM_LEFT_X + STANDARD_INFO_TEXT_POSITION_SHIFT_X,
+        ) + self.patch_constructor_text_x(
+            base_offset_location,
+            STANDARD_INFO_ORIG_BOTTOM_RIGHT_X,
+            STANDARD_INFO_ORIG_BOTTOM_RIGHT_X + STANDARD_INFO_TEXT_POSITION_SHIFT_X,
+        );
+
+        let stats_panel_border_patches = self.patch_constructor_panel_border(
+            base_offset_location,
+            STANDARD_INFO_ORIG_STATS_PANEL_X,
+            STANDARD_INFO_ORIG_STATS_PANEL_Y,
+            STANDARD_INFO_ORIG_STATS_PANEL_WIDTH,
+            STANDARD_INFO_ORIG_STATS_PANEL_HEIGHT,
+            new_stats_panel_x,
+            new_stats_panel_width,
+        );
+
+        let reputation_icon_border_patches = self.patch_constructor_panel_border(
+            base_offset_location,
+            STANDARD_INFO_ORIG_REPUTATION_ICON_X,
+            STANDARD_INFO_ORIG_REPUTATION_ICON_Y as u32,
+            STANDARD_INFO_ORIG_REPUTATION_ICON_WIDTH as u32,
+            STANDARD_INFO_ORIG_REPUTATION_ICON_HEIGHT as u32,
+            new_reputation_icon_x,
+            STANDARD_INFO_ORIG_REPUTATION_ICON_WIDTH as u32,
+        );
+
+        let _ = text_patches;
+
+        patched_base_offset
+            && patched_center_width
+            && patched_right_panel_x
+            && stats_panel_border_patches > 0
+            && reputation_icon_border_patches > 0
+    }
+
+    pub fn find_widget(&self) -> Option<usize> {
+        self.client
+            .resolve_symbol("TNTNewCharacterStandardInfoWidget")
+            .filter(|widget| self.is_widget_like(*widget))
+    }
+
+    pub fn patch_character_standard_info_layout(&self) -> Option<StandardInfoPatchResult> {
+        let widget = self.get_addresses()?;
+        if self.is_widget_fully_beautified(widget) {
+            return None;
+        }
+
+        let width_before = self.read_border(widget)?.width();
+        let mut counters = StandardInfoCounters::default();
+
+        self.make_beautiful(widget, &mut counters)?;
+        self.refresh_dynamic_companion_text_layout(widget)?;
+
+        Some(StandardInfoPatchResult {
+            widget_address: widget,
+            width_before,
+            width_after: self.read_border(widget)?.width(),
+            shifted_widget_count: counters.shifted_widget_count,
+            grown_widget_count: counters.grown_widget_count,
+        })
+    }
+
+    pub fn patch_character_standard_info_widget(
+        &self,
+        widget: usize,
+    ) -> Option<StandardInfoPatchResult> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+
+        {
+            let mut state = self.state.lock();
+            if state.beautified_widget != 0 && state.beautified_widget != widget {
+                state.beautified_widget = 0;
+            }
+            state.character_standard_info_widget = Some(widget);
+        }
+
+        if self.is_widget_fully_beautified(widget) {
+            return None;
+        }
+
+        let width_before = self.read_border(widget)?.width();
+        let mut counters = StandardInfoCounters::default();
+        self.make_beautiful(widget, &mut counters)?;
+        self.refresh_dynamic_companion_text_layout(widget)?;
+
+        Some(StandardInfoPatchResult {
+            widget_address: widget,
+            width_before,
+            width_after: self.read_border(widget)?.width(),
+            shifted_widget_count: counters.shifted_widget_count,
+            grown_widget_count: counters.grown_widget_count,
+        })
+    }
+
+    fn get_addresses(&self) -> Option<usize> {
+        let mut state = self.state.lock();
+        if let Some(widget) = state.character_standard_info_widget {
+            if self.is_widget_like(widget) {
+                return Some(widget);
+            }
+
+            state.character_standard_info_widget = None;
+            if state.beautified_widget == widget {
+                state.beautified_widget = 0;
+            }
+        }
+
+        let widget = self.find_widget()?;
+        if state.beautified_widget != 0 && state.beautified_widget != widget {
+            state.beautified_widget = 0;
+        }
+        state.character_standard_info_widget = Some(widget);
+        Some(widget)
+    }
+
+    fn make_beautiful(&self, widget: usize, counters: &mut StandardInfoCounters) -> Option<()> {
+        {
+            let state = self.state.lock();
+            if state.beautified_widget == widget {
+                return Some(());
+            }
+        }
+
+        if self.standard_info_layout_complete(widget).unwrap_or(false) {
+            let mut state = self.state.lock();
+            state.beautified_widget = widget;
+            return Some(());
+        }
+
+        let width = self.read_border(widget)?.width();
+        let center_panel_needs_resize = self
+            .read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)
+            .and_then(|center_panel| self.read_border(center_panel))
+            .map(|border| {
+                border.width()
+                    < STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH + STANDARD_INFO_CENTER_PANEL_GROW_X
+            })
+            .unwrap_or(false);
+        let right_panel_needs_move = self
+            .read_embedded_widget(widget, STANDARD_INFO_RIGHT_PANEL_OFFSET)
+            .and_then(|right_panel| self.read_border(right_panel))
+            .map(|border| {
+                border.top_left_x
+                    < STANDARD_INFO_ORIG_RIGHT_PANEL_X + STANDARD_INFO_RIGHT_SECTION_SHIFT_X
+            })
+            .unwrap_or(false);
+
+        if width < STANDARD_INFO_DEFAULT_WIDTH + STANDARD_INFO_MAIN_SHIFT_X
+            || center_panel_needs_resize
+            || right_panel_needs_move
+        {
+            self.make_main_widget_beautiful(widget, counters)?;
+        }
+        self.expand_info_label_canvases(widget, counters)?;
+        self.make_character_widget_beautiful(widget, counters)?;
+        self.make_companion_widgets_beautiful(widget, counters)?;
+
+        let _ = self.standard_info_layout_complete(widget);
+        let mut state = self.state.lock();
+        state.beautified_widget = widget;
+        Some(())
+    }
+
+    fn is_widget_fully_beautified(&self, widget: usize) -> bool {
+        {
+            let state = self.state.lock();
+            if state.beautified_widget != widget {
+                return false;
+            }
+        }
+
+        self.standard_info_layout_complete(widget).unwrap_or(false)
+    }
+
+    fn standard_info_layout_complete(&self, widget: usize) -> Option<bool> {
+        let widget_border = self.read_border(widget)?;
+        if widget_border.width() < STANDARD_INFO_DEFAULT_WIDTH + STANDARD_INFO_MAIN_SHIFT_X {
+            return Some(false);
+        }
+
+        let left_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)?;
+        let left_panel_border = self.read_border(left_panel)?;
+        if left_panel_border.width()
+            < STANDARD_INFO_ORIG_LEFT_PANEL_WIDTH + STANDARD_INFO_LEFT_SECTION_GROW_X
+        {
+            return Some(false);
+        }
+
+        let center_panel = self.read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)?;
+        let center_panel_border = self.read_border(center_panel)?;
+        if center_panel_border.top_left_x
+            < STANDARD_INFO_ORIG_CENTER_PANEL_X + STANDARD_INFO_CENTER_PANEL_SHIFT_X
+            || center_panel_border.width()
+                < STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH + STANDARD_INFO_CENTER_PANEL_GROW_X
+        {
+            return Some(false);
+        }
+
+        let right_panel = self.read_embedded_widget(widget, STANDARD_INFO_RIGHT_PANEL_OFFSET)?;
+        let right_panel_border = self.read_border(right_panel)?;
+        if right_panel_border.top_left_x
+            < STANDARD_INFO_ORIG_RIGHT_PANEL_X + STANDARD_INFO_RIGHT_SECTION_SHIFT_X
+        {
+            return Some(false);
+        }
+
+        let desired_strip_x =
+            left_panel_border.top_left_x + STANDARD_INFO_LEFT_SECTION_STRIP_INSET_X;
+        let desired_strip_width =
+            left_panel_border.width() - (STANDARD_INFO_LEFT_SECTION_STRIP_INSET_X * 2);
+        for index in 0..STANDARD_INFO_LEFT_SECTION_HEADER_WIDGET_COUNT {
+            let Some(header) = self.read_widget_array_entry(
+                widget,
+                STANDARD_INFO_LEFT_SECTION_HEADER_WIDGETS_OFFSET,
+                index,
+            ) else {
+                return Some(false);
+            };
+            let border = self.read_border(header)?;
+            if border.top_left_x != desired_strip_x || border.width() != desired_strip_width {
+                return Some(false);
+            }
+        }
+
+        let stats_panel =
+            self.read_embedded_widget(widget, STANDARD_INFO_LEFT_STATS_PANEL_OFFSET)?;
+        let stats_panel_border = self.read_border(stats_panel)?;
+        let desired_stats_x =
+            left_panel_border.top_left_x + STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X;
+        let desired_stats_width = left_panel_border.width()
+            - STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X
+            - STANDARD_INFO_LEFT_STATS_PANEL_RIGHT_INSET_X;
+        let desired_stats_height = left_panel_border.bot_right_y
+            - stats_panel_border.top_left_y
+            - STANDARD_INFO_LEFT_STATS_PANEL_BOTTOM_INSET_Y;
+        if stats_panel_border.top_left_x != desired_stats_x
+            || stats_panel_border.width() != desired_stats_width
+            || stats_panel_border.height() != desired_stats_height
+        {
+            return Some(false);
+        }
+
+        Some(true)
+    }
+
+    fn make_main_widget_beautiful(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        let widget_border = self.read_border(widget)?;
+        let desired_main_width = STANDARD_INFO_DEFAULT_WIDTH + STANDARD_INFO_MAIN_SHIFT_X;
+        let main_width_delta = (desired_main_width - widget_border.width()).max(0);
+        self.grow_width_if_needed(widget, main_width_delta, counters)?;
+
+        for offset in [
+            STANDARD_INFO_CLOSE_BUTTON_OFFSET,
+            STANDARD_INFO_QUESTION_BUTTON_OFFSET,
+        ] {
+            let Some(child) = self.read_embedded_widget(widget, offset) else {
+                continue;
+            };
+            self.move_widget_if_needed(child, main_width_delta, 0, counters)?;
+        }
+
+        if let Some(right_panel) =
+            self.read_embedded_widget(widget, STANDARD_INFO_RIGHT_PANEL_OFFSET)
+        {
+            let right_panel_border = self.read_border(right_panel)?;
+            let desired_right_panel_x =
+                STANDARD_INFO_ORIG_RIGHT_PANEL_X + STANDARD_INFO_RIGHT_SECTION_SHIFT_X;
+            let right_panel_delta_x = desired_right_panel_x - right_panel_border.top_left_x;
+            self.move_widget_if_needed(right_panel, right_panel_delta_x, 0, counters)?;
+        }
+
+        if let Some(center_panel) =
+            self.read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)
+        {
+            let center_panel_border = self.read_border(center_panel)?;
+            let desired_center_width =
+                STANDARD_INFO_ORIG_CENTER_PANEL_WIDTH + STANDARD_INFO_CENTER_PANEL_GROW_X;
+            let center_width_delta = (desired_center_width - center_panel_border.width()).max(0);
+            self.grow_width_if_needed(center_panel, center_width_delta, counters)?;
+        }
+
+        self.expand_info_label_canvases(widget, counters)
+    }
+
+    fn make_character_widget_beautiful(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        self.beautify_left_and_center_panels(widget, counters)?;
+
+        self.move_widget_array(
+            widget,
+            STANDARD_INFO_EQUIPMENT_WIDGETS_OFFSET,
+            STANDARD_INFO_EQUIPMENT_WIDGET_COUNT,
+            STANDARD_INFO_RIGHT_SECTION_SHIFT_X,
+            0,
+            counters,
+        )?;
+
+        for offset in [
+            STANDARD_INFO_SP_GLOW_EFFECT1_OFFSET,
+            STANDARD_INFO_SP_GLOW_EFFECT2_OFFSET,
+        ] {
+            let Some(child) = self.read_embedded_widget(widget, offset) else {
+                continue;
+            };
+            self.move_widget_if_needed(child, STANDARD_INFO_RIGHT_SECTION_SHIFT_X, 0, counters)?;
+        }
+
+        let colored_labels = self.read_embedded_widget(widget, STANDARD_INFO_COLORED_LABELS_OFFSET);
+        let player_info_labels =
+            self.read_embedded_widget(widget, STANDARD_INFO_PLAYER_INFO_LABELS_OFFSET);
+
+        if let Some(labels) = colored_labels {
+            self.recenter_left_text_positions(widget, labels)?;
+        }
+        if let Some(labels) = player_info_labels {
+            self.recenter_left_text_positions(widget, labels)?;
+            self.shift_middle_text_positions(labels)?;
+        }
+
+        self.center_reputation_value_group(widget, colored_labels, player_info_labels)?;
+        self.pin_player_stat_icons_to_center_panel(widget)?;
+        self.center_player_resistance_icons(widget)?;
+        Some(())
+    }
+
+    fn make_companion_widgets_beautiful(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        const PARTNER_EQUIPMENT_PANEL_INDICES: [usize; 2] = [0, 1];
+        const PARTNER_RESISTANCE_PANEL_INDICES: [usize; 2] = [2, 3];
+        const PARTNER_RIGHT_COLUMN_PANEL_INDICES: [usize; 2] = [8, 9];
+        const PARTNER_SKILL_PANEL_INDICES: [usize; 3] = [4, 5, 6];
+        const PARTNER_SPECIALIST_PANEL_INDICES: [usize; 1] = [7];
+
+        self.beautify_left_and_center_panels(widget, counters)?;
+
+        let partner_info_labels =
+            self.read_embedded_widget(widget, STANDARD_INFO_PARTNER_INFO_LABELS_OFFSET);
+        let pet_info_labels =
+            self.read_embedded_widget(widget, STANDARD_INFO_PET_INFO_LABELS_OFFSET);
+
+        if let Some(labels) = partner_info_labels {
+            self.recenter_mate_left_text_positions(widget, labels)?;
+        }
+        if let Some(labels) = pet_info_labels {
+            self.recenter_mate_left_text_positions(widget, labels)?;
+            self.shift_middle_text_positions(labels)?;
+        }
+
+        self.pin_mate_stat_icons_to_center_panel(widget, STANDARD_INFO_PARTNER_STAT_ICONS_OFFSET)?;
+        self.pin_mate_stat_icons_to_center_panel(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)?;
+        self.center_mate_resistance_icons(widget, STANDARD_INFO_PARTNER_STAT_ICONS_OFFSET)?;
+        self.center_mate_resistance_icons(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)?;
+
+        for (base_offset, count) in [
+            (
+                STANDARD_INFO_PARTNER_EQUIPMENT_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_EQUIPMENT_ICON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_TOP_WIDGETS_OFFSET,
+                STANDARD_INFO_PARTNER_TOP_WIDGET_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_EQUIPMENT_PANELS_OFFSET,
+                STANDARD_INFO_PARTNER_EQUIPMENT_PANEL_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_LOWER_RIGHT_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_LOWER_RIGHT_ICON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_RIGHT_PANELS_OFFSET,
+                STANDARD_INFO_PARTNER_RIGHT_PANEL_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_SPECIALIST_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_SPECIALIST_ICON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_RIGHT_VALUE_LABELS_OFFSET,
+                STANDARD_INFO_PARTNER_RIGHT_VALUE_LABEL_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_RIGHT_BUTTONS_OFFSET,
+                STANDARD_INFO_PARTNER_RIGHT_BUTTON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_LOWER_RIGHT_BUTTONS_OFFSET,
+                STANDARD_INFO_PARTNER_LOWER_RIGHT_BUTTON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_UPPER_RIGHT_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_UPPER_RIGHT_ICON_COUNT,
+            ),
+            (
+                STANDARD_INFO_PARTNER_SKILL_ICONS_OFFSET,
+                STANDARD_INFO_PARTNER_SKILL_ICON_COUNT,
+            ),
+        ] {
+            self.move_widget_array_if_in_old_right_section(widget, base_offset, count, counters)?;
+        }
+
+        if let Some(labels) = partner_info_labels {
+            self.align_partner_info_text_fallback(widget, labels)?;
+        }
+
+        self.align_visible_partner_icons_to_panels(
+            widget,
+            STANDARD_INFO_PARTNER_UPPER_RIGHT_ICONS_OFFSET,
+            STANDARD_INFO_PARTNER_UPPER_RIGHT_ICON_COUNT,
+            &PARTNER_EQUIPMENT_PANEL_INDICES,
+            false,
+        )?;
+        self.align_visible_partner_icons_to_panels(
+            widget,
+            STANDARD_INFO_PARTNER_SKILL_ICONS_OFFSET,
+            STANDARD_INFO_PARTNER_SKILL_ICON_COUNT,
+            &PARTNER_RESISTANCE_PANEL_INDICES,
+            false,
+        )?;
+        self.align_visible_partner_icons_to_panels(
+            widget,
+            STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICONS_OFFSET,
+            STANDARD_INFO_PARTNER_RIGHT_COLUMN_ICON_COUNT,
+            &PARTNER_RIGHT_COLUMN_PANEL_INDICES,
+            false,
+        )?;
+        self.align_visible_partner_icons_to_panels(
+            widget,
+            STANDARD_INFO_PARTNER_LOWER_RIGHT_ICONS_OFFSET,
+            STANDARD_INFO_PARTNER_LOWER_RIGHT_ICON_COUNT,
+            &PARTNER_SKILL_PANEL_INDICES,
+            false,
+        )?;
+        self.align_visible_partner_icons_to_panels(
+            widget,
+            STANDARD_INFO_PARTNER_SPECIALIST_ICONS_OFFSET,
+            STANDARD_INFO_PARTNER_SPECIALIST_ICON_COUNT,
+            &PARTNER_SPECIALIST_PANEL_INDICES,
+            true,
+        )?;
+
+        self.center_partner_dropdown_fallback(widget, counters)?;
+        Some(())
+    }
+
+    fn beautify_left_and_center_panels(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        if let Some(left_panel) = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)
+        {
+            let border = self.read_border(left_panel)?;
+            if border.width()
+                < STANDARD_INFO_ORIG_LEFT_PANEL_WIDTH + STANDARD_INFO_LEFT_SECTION_GROW_X
+            {
+                self.grow_width_if_needed(left_panel, STANDARD_INFO_LEFT_SECTION_GROW_X, counters)?;
+            }
+        }
+
+        if let Some(center_panel) =
+            self.read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)
+        {
+            let border = self.read_border(center_panel)?;
+            if border.top_left_x
+                < STANDARD_INFO_ORIG_CENTER_PANEL_X + STANDARD_INFO_CENTER_PANEL_SHIFT_X
+            {
+                self.move_widget_if_needed(
+                    center_panel,
+                    STANDARD_INFO_CENTER_PANEL_SHIFT_X,
+                    0,
+                    counters,
+                )?;
+            }
+        }
+
+        self.resize_left_section_widgets(widget, counters)
+    }
+
+    fn expand_info_label_canvases(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        let desired_width = STANDARD_INFO_ORIG_INFO_LABELS_WIDTH + STANDARD_INFO_MAIN_SHIFT_X;
+        for offset in [
+            STANDARD_INFO_COLORED_LABELS_OFFSET,
+            STANDARD_INFO_PLAYER_INFO_LABELS_OFFSET,
+            STANDARD_INFO_PARTNER_INFO_LABELS_OFFSET,
+            STANDARD_INFO_PET_INFO_LABELS_OFFSET,
+        ] {
+            let Some(labels) = self.read_embedded_widget(widget, offset) else {
+                continue;
+            };
+            let border = self.read_border(labels)?;
+            if border.width() < desired_width {
+                self.grow_width_if_needed(labels, desired_width - border.width(), counters)?;
+            }
+        }
+        Some(())
+    }
+
+    fn refresh_dynamic_companion_text_layout(&self, widget: usize) -> Option<()> {
+        let mut counters = StandardInfoCounters::default();
+        self.expand_info_label_canvases(widget, &mut counters)?;
+        let Some(partner_info_labels) =
+            self.read_embedded_widget(widget, STANDARD_INFO_PARTNER_INFO_LABELS_OFFSET)
+        else {
+            return Some(());
+        };
+        self.align_partner_info_text_fallback(widget, partner_info_labels)
+    }
+
+    fn resize_left_section_widgets(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        let left_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)?;
+        let left_panel_border = self.read_border(left_panel)?;
+        let desired_strip_x =
+            left_panel_border.top_left_x + STANDARD_INFO_LEFT_SECTION_STRIP_INSET_X;
+        let desired_strip_width =
+            left_panel_border.width() - (STANDARD_INFO_LEFT_SECTION_STRIP_INSET_X * 2);
+
+        for index in 0..STANDARD_INFO_LEFT_SECTION_HEADER_WIDGET_COUNT {
+            let Some(header) = self.read_widget_array_entry(
+                widget,
+                STANDARD_INFO_LEFT_SECTION_HEADER_WIDGETS_OFFSET,
+                index,
+            ) else {
+                continue;
+            };
+            let mut border = self.read_border(header)?;
+            let changed =
+                border.top_left_x != desired_strip_x || border.width() != desired_strip_width;
+            border.top_left_x = desired_strip_x;
+            border.bot_right_x = desired_strip_x + desired_strip_width;
+            if changed {
+                self.write_border(header, border)?;
+                counters.grown_widget_count += 1;
+            }
+        }
+
+        if let Some(stats_panel) =
+            self.read_embedded_widget(widget, STANDARD_INFO_LEFT_STATS_PANEL_OFFSET)
+        {
+            let border = self.read_border(stats_panel)?;
+            let desired_x =
+                left_panel_border.top_left_x + STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X;
+            let desired_width = left_panel_border.width()
+                - STANDARD_INFO_LEFT_STATS_PANEL_LEFT_INSET_X
+                - STANDARD_INFO_LEFT_STATS_PANEL_RIGHT_INSET_X;
+            let desired_height = left_panel_border.bot_right_y
+                - border.top_left_y
+                - STANDARD_INFO_LEFT_STATS_PANEL_BOTTOM_INSET_Y;
+            if self.is_custom_panel(stats_panel) {
+                self.move_widget_if_needed(
+                    stats_panel,
+                    desired_x - border.top_left_x,
+                    0,
+                    counters,
+                )?;
+                self.grow_size_if_needed(
+                    stats_panel,
+                    desired_width - border.width(),
+                    desired_height - border.height(),
+                    counters,
+                )?;
+            } else {
+                let mut updated = border;
+                let changed = updated.top_left_x != desired_x
+                    || updated.width() != desired_width
+                    || updated.height() != desired_height;
+                updated.top_left_x = desired_x;
+                updated.bot_right_x = desired_x + desired_width;
+                updated.bot_right_y = updated.top_left_y + desired_height;
+                if changed {
+                    self.write_border(stats_panel, updated)?;
+                    counters.grown_widget_count += 1;
+                }
+            }
+        }
+
+        Some(())
+    }
+
+    fn center_reputation_value_group(
+        &self,
+        widget: usize,
+        first_labels: Option<usize>,
+        second_labels: Option<usize>,
+    ) -> Option<bool> {
+        let Some(icon_widget) = self.find_reputation_icon_widget(widget, 0) else {
+            return Some(false);
+        };
+        let left_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)?;
+        let left_panel_border = self.read_border(left_panel)?;
+
+        let mut candidates = Vec::with_capacity(4);
+        for labels in [first_labels, second_labels] {
+            let Some(labels) = labels else { continue };
+            let line_count = self.line_count(labels)?;
+            for index in 0..line_count {
+                let Some(position) = self.read_text_position(labels, index) else {
+                    continue;
+                };
+                if position.y() != STANDARD_INFO_ORIG_REPUTATION_LINE_Y {
+                    continue;
+                }
+                if !self.is_likely_numeric_text(position.text_address()) {
+                    continue;
+                }
+                candidates.push((labels, index, position));
+                if candidates.len() >= 4 {
+                    break;
+                }
+            }
+        }
+
+        if candidates.len() < 2 {
+            return Some(false);
+        }
+
+        candidates.sort_by_key(|(_, _, position)| position.x());
+        let (left_labels, left_index, mut left_value) = candidates[0];
+        let (right_labels, right_index, mut right_value) = *candidates.last()?;
+        if left_labels == right_labels && left_index == right_index {
+            return Some(false);
+        }
+
+        let left_text_width = self.measured_or_minimum_text_width(
+            left_value.text_address(),
+            STANDARD_INFO_ORIG_LEFT_SHORT_PX,
+        ) + (STANDARD_INFO_REPUTATION_TEXT_PADDING_X * 2);
+        let right_text_width = self.measured_or_minimum_text_width(
+            right_value.text_address(),
+            STANDARD_INFO_ORIG_LEFT_VALUE_PX,
+        ) + (STANDARD_INFO_REPUTATION_TEXT_PADDING_X * 2);
+
+        let icon_border = self.read_border(icon_widget)?;
+        let total_group_width = left_text_width
+            + STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X
+            + icon_border.width()
+            + STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X
+            + right_text_width;
+        let desired_group_x =
+            left_panel_border.top_left_x + ((left_panel_border.width() - total_group_width) / 2);
+        let desired_icon_x =
+            desired_group_x + left_text_width + STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X;
+        let desired_right_value_x =
+            desired_icon_x + icon_border.width() + STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X;
+
+        left_value.set_x(desired_group_x);
+        left_value.set_px_per_line(left_text_width);
+        right_value.set_x(desired_right_value_x);
+        right_value.set_px_per_line(right_text_width);
+        self.write_text_position(left_labels, left_index, left_value)?;
+        self.write_text_position(right_labels, right_index, right_value)?;
+
+        let delta_x = desired_icon_x - icon_border.top_left_x;
+        if delta_x != 0 {
+            self.move_widget(icon_widget, delta_x, 0)?;
+        }
+
+        Some(true)
+    }
+
+    fn recenter_mate_left_text_positions(&self, widget: usize, labels: usize) -> Option<()> {
+        let left_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)?;
+        let left_panel_border = self.read_border(left_panel)?;
+        let desired_x = left_panel_border.top_left_x + STANDARD_INFO_LEFT_TEXT_INSET_X;
+        let desired_width = left_panel_border.width() - (STANDARD_INFO_LEFT_TEXT_INSET_X * 2);
+
+        let line_count = self.line_count(labels)?;
+        for index in 0..line_count {
+            let Some(mut position) = self.read_text_position(labels, index) else {
+                continue;
+            };
+            if position.x() >= STANDARD_INFO_MIDDLE_TEXT_MIN_X {
+                continue;
+            }
+            position.set_x(desired_x);
+            position.set_px_per_line(desired_width);
+            self.write_text_position(labels, index, position)?;
+        }
+        Some(())
+    }
+
+    fn recenter_left_text_positions(&self, widget: usize, labels: usize) -> Option<()> {
+        let left_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET)?;
+        let left_panel_border = self.read_border(left_panel)?;
+        let stats_panel = self.read_embedded_widget(widget, STANDARD_INFO_LEFT_STATS_PANEL_OFFSET);
+        let stats_panel_border = stats_panel.and_then(|panel| self.read_border(panel));
+
+        let desired_left_text_x = left_panel_border.top_left_x + STANDARD_INFO_LEFT_TEXT_INSET_X;
+        let desired_left_text_px =
+            left_panel_border.width() - (STANDARD_INFO_LEFT_TEXT_INSET_X * 2);
+        let desired_reputation_group_x = left_panel_border.top_left_x
+            + ((left_panel_border.width() - STANDARD_INFO_ORIG_REPUTATION_GROUP_WIDTH) / 2);
+        let desired_reputation_value_x =
+            desired_reputation_group_x + STANDARD_INFO_ORIG_REPUTATION_RIGHT_OFFSET_X;
+
+        let (desired_bottom_text_x, desired_bottom_text_px) =
+            if let Some(border) = stats_panel_border {
+                (
+                    border.top_left_x + STANDARD_INFO_LEFT_TEXT_INSET_X,
+                    border.width() - (STANDARD_INFO_LEFT_TEXT_INSET_X * 2),
+                )
+            } else {
+                (desired_left_text_x, desired_left_text_px)
+            };
+
+        let line_count = self.line_count(labels)?;
+        for index in 0..line_count {
+            let Some(mut position) = self.read_text_position(labels, index) else {
+                continue;
+            };
+            let x = position.x();
+            let y = position.y();
+            let px_per_line = position.px_per_line();
+
+            if (x == STANDARD_INFO_ORIG_LEFT_TEXT_X || x == desired_reputation_group_x)
+                && y == STANDARD_INFO_ORIG_REPUTATION_LINE_Y
+                && (px_per_line == STANDARD_INFO_ORIG_LEFT_SHORT_PX
+                    || px_per_line == STANDARD_INFO_ORIG_LEFT_WIDE_PX)
+            {
+                position.set_x(desired_reputation_group_x);
+                self.write_text_position(labels, index, position)?;
+                continue;
+            }
+
+            if (x == STANDARD_INFO_ORIG_LEFT_VALUE_X || x == desired_reputation_value_x)
+                && y == STANDARD_INFO_ORIG_REPUTATION_LINE_Y
+                && px_per_line == STANDARD_INFO_ORIG_LEFT_VALUE_PX
+            {
+                position.set_x(desired_reputation_value_x);
+                self.write_text_position(labels, index, position)?;
+                continue;
+            }
+
+            if y >= STANDARD_INFO_ORIG_BOTTOM_STATS_LINE_MIN_Y
+                && (x == STANDARD_INFO_ORIG_LEFT_TEXT_ALT_X || x == desired_bottom_text_x)
+                && (px_per_line == STANDARD_INFO_ORIG_LEFT_WIDE_ALT_PX
+                    || px_per_line == desired_bottom_text_px)
+            {
+                position.set_x(desired_bottom_text_x);
+                position.set_px_per_line(desired_bottom_text_px);
+                self.write_text_position(labels, index, position)?;
+                continue;
+            }
+
+            if (x == STANDARD_INFO_ORIG_LEFT_TEXT_X
+                || x == STANDARD_INFO_ORIG_LEFT_TEXT_ALT_X
+                || x == desired_left_text_x)
+                && (px_per_line == STANDARD_INFO_ORIG_LEFT_HEADER_TEXT_PX
+                    || px_per_line == STANDARD_INFO_ORIG_LEFT_WIDE_PX
+                    || px_per_line == desired_left_text_px)
+            {
+                position.set_x(desired_left_text_x);
+                position.set_px_per_line(desired_left_text_px);
+                self.write_text_position(labels, index, position)?;
+            }
+        }
+
+        Some(())
+    }
+
+    fn shift_middle_text_positions(&self, labels: usize) -> Option<()> {
+        let line_count = self.line_count(labels)?;
+        let mut has_original_middle_x = false;
+        for index in 0..line_count {
+            let Some(position) = self.read_text_position(labels, index) else {
+                continue;
+            };
+            let x = position.x();
+            if matches!(
+                x,
+                STANDARD_INFO_ORIG_STAT_X
+                    | STANDARD_INFO_ORIG_INDENTED_X
+                    | STANDARD_INFO_ORIG_BOTTOM_LEFT_X
+                    | STANDARD_INFO_ORIG_BOTTOM_RIGHT_X
+            ) {
+                has_original_middle_x = true;
+                break;
+            }
+        }
+
+        if !has_original_middle_x {
+            return Some(());
+        }
+
+        for index in 0..line_count {
+            let Some(mut position) = self.read_text_position(labels, index) else {
+                continue;
+            };
+            let x = position.x();
+            if x < STANDARD_INFO_MIDDLE_TEXT_MIN_X || x > STANDARD_INFO_MIDDLE_TEXT_MAX_X {
+                continue;
+            }
+            position.set_x(x + STANDARD_INFO_TEXT_POSITION_SHIFT_X);
+            self.write_text_position(labels, index, position)?;
+        }
+        Some(())
+    }
+
+    fn center_player_resistance_icons(&self, widget: usize) -> Option<()> {
+        for index in STANDARD_INFO_PLAYER_RESISTANCE_ICON_START_INDEX
+            ..STANDARD_INFO_PLAYER_RESISTANCE_ICON_START_INDEX + 4
+        {
+            let Some(icon) =
+                self.read_widget_array_entry(widget, STANDARD_INFO_PLAYER_STAT_ICONS_OFFSET, index)
+            else {
+                continue;
+            };
+            self.move_widget(icon, STANDARD_INFO_TEXT_POSITION_SHIFT_X, 0)?;
+        }
+        Some(())
+    }
+
+    fn center_mate_resistance_icons(&self, widget: usize, base_offset: usize) -> Option<()> {
+        for index in STANDARD_INFO_PARTNER_RESISTANCE_ICON_START_INDEX
+            ..STANDARD_INFO_PARTNER_RESISTANCE_ICON_START_INDEX + 4
+        {
+            let Some(icon) = self.read_widget_array_entry(widget, base_offset, index) else {
+                continue;
+            };
+            let border = self.read_border(icon)?;
+            if border.top_left_x != STANDARD_INFO_ORIG_MIDDLE_ICON_X
+                && border.top_left_x != STANDARD_INFO_ORIG_MATE_RESISTANCE_RIGHT_X
+            {
+                continue;
+            }
+            self.move_widget(icon, STANDARD_INFO_TEXT_POSITION_SHIFT_X, 0)?;
+        }
+        Some(())
+    }
+
+    fn pin_player_stat_icons_to_center_panel(&self, widget: usize) -> Option<()> {
+        let center_panel = self.read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)?;
+        let center_border = self.read_border(center_panel)?;
+        let desired_x = center_border.top_left_x + STANDARD_INFO_MIDDLE_ICON_INSET_X;
+        for index in 0..STANDARD_INFO_PLAYER_STAT_ICON_COUNT_BEFORE_RESISTANCE {
+            if matches!(index, 2 | 5) {
+                continue;
+            }
+            let Some(icon) =
+                self.read_widget_array_entry(widget, STANDARD_INFO_PLAYER_STAT_ICONS_OFFSET, index)
+            else {
+                continue;
+            };
+            let border = self.read_border(icon)?;
+            if border.top_left_x == desired_x {
+                continue;
+            }
+            self.move_widget(icon, desired_x - border.top_left_x, 0)?;
+        }
+        Some(())
+    }
+
+    fn pin_mate_stat_icons_to_center_panel(&self, widget: usize, base_offset: usize) -> Option<()> {
+        let center_panel = self.read_embedded_widget(widget, STANDARD_INFO_CENTER_PANEL_OFFSET)?;
+        let center_border = self.read_border(center_panel)?;
+        let desired_x = center_border.top_left_x + STANDARD_INFO_MIDDLE_ICON_INSET_X;
+        for index in 0..STANDARD_INFO_PARTNER_STAT_ICON_COUNT_BEFORE_RESISTANCE {
+            if index == 2 {
+                continue;
+            }
+            let Some(icon) = self.read_widget_array_entry(widget, base_offset, index) else {
+                continue;
+            };
+            let border = self.read_border(icon)?;
+            if border.top_left_x == desired_x {
+                continue;
+            }
+            self.move_widget(icon, desired_x - border.top_left_x, 0)?;
+        }
+        Some(())
+    }
+
+    fn move_widget_array_if_in_old_right_section(
+        &self,
+        widget: usize,
+        base_offset: usize,
+        count: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        for index in 0..count {
+            let Some(current) = self.read_widget_array_entry(widget, base_offset, index) else {
+                continue;
+            };
+            self.move_widget_if_in_old_right_section(current, counters)?;
+        }
+        Some(())
+    }
+
+    fn move_widget_array(
+        &self,
+        widget: usize,
+        base_offset: usize,
+        count: usize,
+        inc_x: i16,
+        inc_y: i16,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        for index in 0..count {
+            let Some(current) = self.read_widget_array_entry(widget, base_offset, index) else {
+                continue;
+            };
+            self.move_widget_if_needed(current, inc_x, inc_y, counters)?;
+        }
+        Some(())
+    }
+
+    fn center_partner_dropdown_fallback(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        let container = self
+            .read_embedded_widget(widget, STANDARD_INFO_LEFT_STATS_PANEL_OFFSET)
+            .or_else(|| self.read_embedded_widget(widget, STANDARD_INFO_LEFT_PANEL_OFFSET))?;
+        let anchor_button =
+            self.read_widget_array_entry(widget, STANDARD_INFO_PARTNER_DROPDOWN_BUTTONS_OFFSET, 0)?;
+        let arrow_button =
+            self.read_embedded_widget(widget, STANDARD_INFO_PARTNER_DROPDOWN_ARROW_OFFSET);
+
+        let anchor_border = self.read_border(anchor_button)?;
+        let arrow_border = arrow_button.and_then(|button| self.read_border(button));
+        let button_width = anchor_border.width();
+        let arrow_width = arrow_border.map(WidgetBorder::width).unwrap_or_default();
+        let gap_width = arrow_border
+            .map(|border| border.top_left_x - anchor_border.bot_right_x)
+            .unwrap_or_default();
+        let container_border = self.read_border(container)?;
+
+        let total_width = button_width + gap_width + arrow_width;
+        let desired_button_x =
+            container_border.top_left_x + ((container_border.width() - total_width) / 2);
+        let delta_x = desired_button_x - anchor_border.top_left_x;
+        if delta_x != 0 {
+            for index in 0..STANDARD_INFO_PARTNER_DROPDOWN_BUTTON_COUNT {
+                let Some(button) = self.read_widget_array_entry(
+                    widget,
+                    STANDARD_INFO_PARTNER_DROPDOWN_BUTTONS_OFFSET,
+                    index,
+                ) else {
+                    continue;
+                };
+                self.move_widget_if_needed(button, delta_x, 0, counters)?;
+            }
+        }
+
+        if let (Some(arrow_button), Some(arrow_border)) = (arrow_button, arrow_border) {
+            let desired_arrow_x = desired_button_x + button_width + gap_width;
+            let arrow_delta_x = desired_arrow_x - arrow_border.top_left_x;
+            if arrow_delta_x != 0 {
+                self.move_widget_if_needed(arrow_button, arrow_delta_x, 0, counters)?;
+            }
+        }
+
+        Some(())
+    }
+
+    fn align_visible_partner_icons_to_panels(
+        &self,
+        widget: usize,
+        icon_base_offset: usize,
+        icon_count: usize,
+        panel_indices: &[usize],
+        center_inside_panel: bool,
+    ) -> Option<()> {
+        let mut panel_borders = Vec::with_capacity(panel_indices.len());
+        for panel_index in panel_indices {
+            let Some(panel) = self.read_widget_array_entry(
+                widget,
+                STANDARD_INFO_PARTNER_RIGHT_PANELS_OFFSET,
+                *panel_index,
+            ) else {
+                continue;
+            };
+            panel_borders.push(self.read_border(panel)?);
+        }
+
+        if panel_borders.is_empty() {
+            return Some(());
+        }
+
+        let mut panel_used = vec![false; panel_borders.len()];
+        for index in 0..icon_count {
+            let Some(icon) = self.read_widget_array_entry(widget, icon_base_offset, index) else {
+                continue;
+            };
+            if !self.is_widget_visible(icon).unwrap_or(true) {
+                continue;
+            }
+
+            let icon_border = self.read_border(icon)?;
+            let mut best_panel_index = None;
+            let mut best_distance = i64::MAX;
+
+            for (panel_slot, panel_border) in panel_borders.iter().enumerate() {
+                if panel_used[panel_slot] || panel_border.width() <= 0 || panel_border.height() <= 0
+                {
+                    continue;
+                }
+
+                let delta_x = icon_border.top_left_x as i64 - panel_border.top_left_x as i64;
+                let delta_y = icon_border.top_left_y as i64 - panel_border.top_left_y as i64;
+                let distance = (delta_x * delta_x) + (delta_y * delta_y);
+                if distance < best_distance {
+                    best_distance = distance;
+                    best_panel_index = Some(panel_slot);
+                }
+            }
+
+            let Some(panel_slot) = best_panel_index else {
+                continue;
+            };
+            panel_used[panel_slot] = true;
+            let panel_border = panel_borders[panel_slot];
+
+            let desired_x = if center_inside_panel {
+                panel_border.top_left_x + ((panel_border.width() - icon_border.width()) / 2)
+            } else {
+                panel_border.top_left_x
+            };
+            let desired_y = if center_inside_panel {
+                panel_border.top_left_y + ((panel_border.height() - icon_border.height()) / 2)
+            } else {
+                panel_border.top_left_y
+            };
+
+            let move_x = desired_x - icon_border.top_left_x;
+            let move_y = desired_y - icon_border.top_left_y;
+            if move_x != 0 || move_y != 0 {
+                self.move_widget(icon, move_x, move_y)?;
+            }
+        }
+
+        Some(())
+    }
+
+    fn align_partner_info_text_fallback(&self, widget: usize, labels: usize) -> Option<()> {
+        const TOP_SLOT_PANEL_INDICES: [usize; 3] = [0, 1, 8];
+        const BOTTOM_SLOT_PANEL_INDICES: [usize; 3] = [4, 5, 6];
+        const SPECIALIST_PANEL_INDICES: [usize; 1] = [7];
+
+        let top_slot_bounds = self.get_panel_group_bounds(widget, &TOP_SLOT_PANEL_INDICES);
+        let bottom_slot_bounds = self.get_panel_group_bounds(widget, &BOTTOM_SLOT_PANEL_INDICES);
+        let specialist_bounds = self.get_panel_group_bounds(widget, &SPECIALIST_PANEL_INDICES);
+
+        let line_count = self.line_count(labels)?;
+        for index in 0..line_count {
+            let Some(mut text_position) = self.read_text_position(labels, index) else {
+                continue;
+            };
+
+            if text_position.y() == STANDARD_INFO_ORIG_PARTNER_TITLE_Y {
+                if let Some(bounds) = top_slot_bounds {
+                    self.left_align_text_position_to_bounds_start(&mut text_position, bounds);
+                    self.write_text_position(labels, index, text_position)?;
+                }
+                continue;
+            }
+
+            if text_position.y() == STANDARD_INFO_ORIG_PARTNER_SPECIALIST_TITLE_Y {
+                if let Some(bounds) = top_slot_bounds.or(specialist_bounds) {
+                    self.left_align_text_position_to_bounds_start(&mut text_position, bounds);
+                    self.write_text_position(labels, index, text_position)?;
+                }
+                continue;
+            }
+
+            if text_position.y() == STANDARD_INFO_ORIG_PARTNER_AGILITY_Y {
+                if let Some(bounds) = bottom_slot_bounds {
+                    self.center_text_position_in_bounds(&mut text_position, bounds);
+                    self.write_text_position(labels, index, text_position)?;
+                }
+                continue;
+            }
+
+            let x = text_position.x();
+            if matches!(
+                x,
+                STANDARD_INFO_ORIG_STAT_X
+                    | STANDARD_INFO_ORIG_INDENTED_X
+                    | STANDARD_INFO_ORIG_BOTTOM_LEFT_X
+                    | STANDARD_INFO_ORIG_BOTTOM_RIGHT_X
+            ) {
+                text_position.set_x(x + STANDARD_INFO_TEXT_POSITION_SHIFT_X);
+                self.write_text_position(labels, index, text_position)?;
+            }
+        }
+
+        Some(())
+    }
+
+    fn get_panel_group_bounds(
+        &self,
+        widget: usize,
+        panel_indices: &[usize],
+    ) -> Option<WidgetBorder> {
+        let mut bounds: Option<WidgetBorder> = None;
+        for panel_index in panel_indices {
+            let Some(panel) = self.read_widget_array_entry(
+                widget,
+                STANDARD_INFO_PARTNER_RIGHT_PANELS_OFFSET,
+                *panel_index,
+            ) else {
+                continue;
+            };
+            let border = self.read_border(panel)?;
+            bounds = Some(match bounds {
+                None => border,
+                Some(existing) => WidgetBorder {
+                    top_left_x: existing.top_left_x.min(border.top_left_x),
+                    top_left_y: existing.top_left_y.min(border.top_left_y),
+                    bot_right_x: existing.bot_right_x.max(border.bot_right_x),
+                    bot_right_y: existing.bot_right_y.max(border.bot_right_y),
+                },
+            });
+        }
+        bounds
+    }
+
+    fn center_text_position_in_bounds(&self, position: &mut TextPosition, bounds: WidgetBorder) {
+        let width = bounds.width();
+        if width <= 0 {
+            return;
+        }
+
+        let mut desired_px = self.measured_text_width(position.text_address());
+        if desired_px <= 0 {
+            desired_px = position.px_per_line();
+        }
+        desired_px += STANDARD_INFO_PARTNER_RIGHT_TEXT_PADDING_X * 2;
+
+        let desired_x = bounds.top_left_x + ((width - desired_px) / 2);
+        position.set_x(desired_x);
+        position.set_px_per_line(desired_px);
+    }
+
+    fn left_align_text_position_to_bounds_start(
+        &self,
+        position: &mut TextPosition,
+        bounds: WidgetBorder,
+    ) {
+        let width = bounds.width();
+        if width <= 0 {
+            return;
+        }
+
+        let mut desired_px = self.measured_text_width(position.text_address());
+        if desired_px <= 0 {
+            desired_px = position.px_per_line();
+        }
+        position.set_x(bounds.top_left_x);
+        position.set_px_per_line(desired_px);
+    }
+
+    fn find_reputation_icon_widget(&self, widget: usize, depth: usize) -> Option<usize> {
+        if depth > 3 {
+            return None;
+        }
+
+        let children = self.child_slots(widget)?;
+        for child in &children {
+            if *child == 0 || !self.is_widget_like(*child) {
+                continue;
+            }
+            let border = self.read_border(*child)?;
+            if border.width() == STANDARD_INFO_ORIG_REPUTATION_ICON_WIDTH
+                && border.height() == STANDARD_INFO_ORIG_REPUTATION_ICON_HEIGHT
+                && (border.top_left_y - STANDARD_INFO_ORIG_REPUTATION_ICON_Y).abs() <= 2
+                && border.top_left_x < STANDARD_INFO_MIDDLE_TEXT_MIN_X
+            {
+                return Some(*child);
+            }
+        }
+
+        for child in children {
+            if child == 0 || !self.is_widget_like(child) {
+                continue;
+            }
+            if let Some(found) = self.find_reputation_icon_widget(child, depth + 1) {
+                return Some(found);
+            }
+        }
+
+        None
+    }
+
+    fn child_slots(&self, widget: usize) -> Option<Vec<usize>> {
+        let list = self
+            .client
+            .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)?;
+        if list == 0 {
+            return Some(Vec::new());
+        }
+
+        let length = self
+            .client
+            .try_read_value::<u32>(list + TLIST_LENGTH_OFFSET)? as usize;
+        if length > MAX_CHILDREN {
+            return None;
+        }
+
+        let items = self
+            .client
+            .try_read_value::<usize>(list + TLIST_ITEMS_OFFSET)?;
+        if items == 0 {
+            return Some(Vec::new());
+        }
+
+        let mut children = Vec::with_capacity(length);
+        for index in 0..length {
+            children.push(
+                self.client
+                    .try_read_value::<usize>(items + index * size_of::<usize>())
+                    .unwrap_or_default(),
+            );
+        }
+        Some(children)
+    }
+
+    fn read_widget_array_entry(
+        &self,
+        widget: usize,
+        base_offset: usize,
+        index: usize,
+    ) -> Option<usize> {
+        let child = self
+            .client
+            .try_read_value::<usize>(widget + base_offset + index * size_of::<usize>())?;
+        self.is_widget_like(child).then_some(child)
+    }
+
+    fn line_count(&self, labels: usize) -> Option<usize> {
+        let line_count =
+            self.client
+                .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)? as usize;
+        Some(line_count)
+    }
+
+    fn read_text_position(&self, labels: usize, index: usize) -> Option<TextPosition> {
+        let line_count = self.line_count(labels)?;
+        if index >= line_count {
+            return None;
+        }
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        if positions == 0 {
+            return None;
+        }
+        self.client
+            .try_read_value::<TextPosition>(positions + index * size_of::<TextPosition>())
+    }
+
+    fn write_text_position(
+        &self,
+        labels: usize,
+        index: usize,
+        position: TextPosition,
+    ) -> Option<()> {
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        if positions == 0 {
+            return None;
+        }
+        unsafe {
+            self.client.write_value::<TextPosition>(
+                positions + index * size_of::<TextPosition>(),
+                position,
+            );
+        }
+        Some(())
+    }
+
+    fn measured_or_minimum_text_width(&self, text_address: usize, minimum: i16) -> i16 {
+        self.measured_text_width(text_address).max(minimum)
+    }
+
+    fn measured_text_width(&self, text_address: usize) -> i16 {
+        let text = self.read_utf16_string(text_address, 128);
+        if text.is_empty() {
+            return 0;
+        }
+
+        unsafe {
+            let dc = GetDC(null_mut());
+            if dc.is_null() {
+                return i16::try_from(text.len().saturating_mul(6)).unwrap_or(i16::MAX);
+            }
+
+            let font = GetStockObject(DEFAULT_GUI_FONT);
+            let previous = SelectObject(dc, font);
+            let mut size = SIZE { cx: 0, cy: 0 };
+            let ok = GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
+            if !previous.is_null() {
+                let _ = SelectObject(dc, previous);
+            }
+            let _ = ReleaseDC(null_mut(), dc);
+
+            if ok == 0 {
+                return i16::try_from(text.len().saturating_mul(6)).unwrap_or(i16::MAX);
+            }
+            i16::try_from(size.cx).unwrap_or(i16::MAX)
+        }
+    }
+
+    fn read_utf16_string(&self, address: usize, max_chars: usize) -> Vec<u16> {
+        if address == 0 {
+            return Vec::new();
+        }
+
+        let mut text = Vec::new();
+        for index in 0..max_chars {
+            let Some(ch) = self
+                .client
+                .try_read_value::<u16>(address + index * size_of::<u16>())
+            else {
+                break;
+            };
+            if ch == 0 {
+                break;
+            }
+            text.push(ch);
+        }
+        text
+    }
+
+    fn is_likely_numeric_text(&self, address: usize) -> bool {
+        let text = self.read_utf16_string(address, 128);
+        if text.is_empty() {
+            return false;
+        }
+
+        let mut has_digit = false;
+        for ch in text {
+            let Some(ch) = char::from_u32(ch as u32) else {
+                continue;
+            };
+            if ch.is_ascii_digit() {
+                has_digit = true;
+                continue;
+            }
+            if ch.is_alphabetic() {
+                return false;
+            }
+        }
+
+        has_digit
+    }
+
+    fn is_widget_like(&self, widget: usize) -> bool {
+        if widget == 0 {
+            return false;
+        }
+
+        self.client.try_read_pointer(widget).is_some()
+            && self.read_border(widget).is_some()
+            && self
+                .client
+                .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)
+                .is_some()
+    }
+
+    fn is_widget_visible(&self, widget: usize) -> Option<bool> {
+        self.client
+            .try_read_value::<u8>(widget + TLBS_WIDGET_VISIBLE_OFFSET)
+            .map(|value| value != 0)
+    }
+
+    fn read_border(&self, widget: usize) -> Option<WidgetBorder> {
+        self.client
+            .try_read_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET)
+    }
+
+    fn write_border(&self, widget: usize, border: WidgetBorder) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET, border);
+        }
+        Some(())
+    }
+
+    fn read_embedded_widget(&self, widget: usize, offset: usize) -> Option<usize> {
+        let child = self.client.try_read_value::<usize>(widget + offset)?;
+        self.is_widget_like(child).then_some(child)
+    }
+
+    fn move_widget_if_in_old_right_section(
+        &self,
+        widget: usize,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        let border = self.read_border(widget)?;
+        if border.top_left_x < STANDARD_INFO_ORIG_RIGHT_PANEL_X
+            || border.top_left_x
+                >= STANDARD_INFO_ORIG_RIGHT_PANEL_X + STANDARD_INFO_RIGHT_SECTION_SHIFT_X
+        {
+            return Some(());
+        }
+        self.move_widget_if_needed(widget, STANDARD_INFO_RIGHT_SECTION_SHIFT_X, 0, counters)
+    }
+
+    fn move_widget_if_needed(
+        &self,
+        widget: usize,
+        inc_x: i16,
+        inc_y: i16,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        if inc_x == 0 && inc_y == 0 {
+            return Some(());
+        }
+        self.move_widget(widget, inc_x, inc_y)?;
+        counters.shifted_widget_count += 1;
+        Some(())
+    }
+
+    fn grow_width_if_needed(
+        &self,
+        widget: usize,
+        delta_x: i16,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        self.grow_size_if_needed(widget, delta_x, 0, counters)
+    }
+
+    fn grow_size_if_needed(
+        &self,
+        widget: usize,
+        delta_x: i16,
+        delta_y: i16,
+        counters: &mut StandardInfoCounters,
+    ) -> Option<()> {
+        if delta_x == 0 && delta_y == 0 {
+            return Some(());
+        }
+        self.grow_widget(widget, delta_x, delta_y)?;
+        counters.grown_widget_count += 1;
+        Some(())
+    }
+
+    fn move_widget(&self, widget: usize, inc_x: i16, inc_y: i16) -> Option<()> {
+        let mut border = self.read_border(widget)?;
+        border.top_left_x += inc_x;
+        border.bot_right_x += inc_x;
+        border.top_left_y += inc_y;
+        border.bot_right_y += inc_y;
+        self.write_border(widget, border)
+    }
+
+    fn grow_widget(&self, widget: usize, delta_x: i16, delta_y: i16) -> Option<()> {
+        let mut border = self.read_border(widget)?;
+        border.bot_right_x += delta_x;
+        border.bot_right_y += delta_y;
+        self.write_border(widget, border)?;
+        if self.is_custom_panel(widget) {
+            let mut padding = self.read_image_padding(widget)?;
+            padding.width_middle += delta_x;
+            padding.pos_right += delta_x;
+            padding.height_middle += delta_y;
+            padding.pos_bot += delta_y;
+            self.write_image_padding(widget, padding)?;
+        }
+        Some(())
+    }
+
+    fn is_custom_panel(&self, widget: usize) -> bool {
+        let Some(expected_vtable) = self.custom_panel_vtable else {
+            return false;
+        };
+        self.client.try_read_pointer(widget) == Some(expected_vtable)
+    }
+
+    fn read_image_padding(&self, widget: usize) -> Option<ImagePadding> {
+        self.client
+            .try_read_value::<ImagePadding>(widget + TEW_CUSTOM_PANEL_IMAGE_PADDING_OFFSET)
+    }
+
+    fn write_image_padding(&self, widget: usize, padding: ImagePadding) -> Option<()> {
+        if !self.client.try_read_pointer(widget).is_some() {
+            return None;
+        }
+        unsafe {
+            self.client.write_value::<ImagePadding>(
+                widget + TEW_CUSTOM_PANEL_IMAGE_PADDING_OFFSET,
+                padding,
+            );
+        }
+        Some(())
+    }
+
+    fn patch_immediate_u32(&self, address: usize, expected: u32, desired: u32) -> bool {
+        let Some(current) = self.client.try_read_value::<u32>(address) else {
+            return false;
+        };
+        if current == desired {
+            return true;
+        }
+        if current != expected {
+            return false;
+        }
+        let bytes = desired.to_le_bytes();
+        unsafe { self.patch_memory(address, &bytes) }
+    }
+
+    fn constructor_scan_window(&self, anchor: usize) -> Option<(usize, &[u8])> {
+        let scan_start = anchor.checked_sub(STANDARD_INFO_CONSTRUCTOR_SCAN_BACK)?;
+        let scan = self
+            .client
+            .image_slice(scan_start, STANDARD_INFO_CONSTRUCTOR_SCAN_SIZE)?;
+        Some((scan_start, scan))
+    }
+
+    fn patch_constructor_text_x(&self, anchor: usize, old_x: i16, new_x: i16) -> usize {
+        if old_x == new_x {
+            return 0;
+        }
+        let Some((scan_start, scan)) = self.constructor_scan_window(anchor) else {
+            return 0;
+        };
+        let old_x = old_x as u16;
+        let new_x = new_x as u16;
+        let mut count = 0usize;
+
+        for index in 0..scan.len().saturating_sub(39) {
+            let window = &scan[index..];
+            if window[0] != 0x66 || window[1] != 0xC7 || window[2] != 0x00 {
+                continue;
+            }
+            if window[11] != 0x66 || window[12] != 0xC7 || window[13] != 0x40 || window[14] != 0x02
+            {
+                continue;
+            }
+            if window[23] != 0x66 || window[24] != 0xC7 || window[25] != 0x40 || window[26] != 0x04
+            {
+                continue;
+            }
+            if window[35] != 0x66 || window[36] != 0xC7 || window[37] != 0x40 || window[38] != 0x06
+            {
+                continue;
+            }
+
+            let immediate = u16::from_le_bytes([window[3], window[4]]);
+            if immediate == new_x {
+                count += 1;
+                continue;
+            }
+            if immediate != old_x {
+                continue;
+            }
+
+            let patch_address = scan_start + index + 3;
+            if unsafe { self.patch_memory(patch_address, &new_x.to_le_bytes()) } {
+                count += 1;
+            }
+        }
+
+        count
+    }
+
+    fn patch_constructor_panel_border(
+        &self,
+        anchor: usize,
+        old_x: u32,
+        old_y: u32,
+        old_width: u32,
+        old_height: u32,
+        new_x: u32,
+        new_width: u32,
+    ) -> usize {
+        let Some((scan_start, scan)) = self.constructor_scan_window(anchor) else {
+            return 0;
+        };
+        let mut count = 0usize;
+
+        for index in 0..scan.len().saturating_sub(64) {
+            let window = &scan[index..];
+
+            let (push_size, current_height) = match window[0] {
+                0x6A => (2usize, window[1] as u32),
+                0x68 => (
+                    5usize,
+                    u32::from_le_bytes([window[1], window[2], window[3], window[4]]),
+                ),
+                _ => continue,
+            };
+
+            if window[push_size] != 0x8D
+                || window[push_size + 1] != 0x85
+                || window[push_size + 6] != 0x50
+                || window[push_size + 7] != 0xB9
+                || window[push_size + 12] != 0xBA
+                || window[push_size + 17] != 0xB8
+                || window[push_size + 22] != 0xE8
+            {
+                continue;
+            }
+
+            let current_width = u32::from_le_bytes([
+                window[push_size + 8],
+                window[push_size + 9],
+                window[push_size + 10],
+                window[push_size + 11],
+            ]);
+            let current_y = u32::from_le_bytes([
+                window[push_size + 13],
+                window[push_size + 14],
+                window[push_size + 15],
+                window[push_size + 16],
+            ]);
+            let current_x = u32::from_le_bytes([
+                window[push_size + 18],
+                window[push_size + 19],
+                window[push_size + 20],
+                window[push_size + 21],
+            ]);
+
+            if current_y != old_y || current_height != old_height {
+                continue;
+            }
+            if current_x == new_x && current_width == new_width {
+                count += 1;
+                continue;
+            }
+            if current_x != old_x || current_width != old_width {
+                continue;
+            }
+
+            let width_address = scan_start + index + push_size + 8;
+            let x_address = scan_start + index + push_size + 18;
+            let width_ok = unsafe { self.patch_memory(width_address, &new_width.to_le_bytes()) };
+            let x_ok = unsafe { self.patch_memory(x_address, &new_x.to_le_bytes()) };
+            if width_ok && x_ok {
+                count += 1;
+            }
+        }
+
+        count
+    }
+
+    unsafe fn patch_memory(&self, address: usize, bytes: &[u8]) -> bool {
+        let mut old_protect = 0;
+        if unsafe {
+            VirtualProtect(
+                address as *const _,
+                bytes.len(),
+                PAGE_EXECUTE_READWRITE,
+                &mut old_protect,
+            )
+        } == 0
+        {
+            return false;
+        }
+
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+        }
+
+        let mut restore_protect = 0;
+        let _ = unsafe {
+            VirtualProtect(
+                address as *const _,
+                bytes.len(),
+                old_protect,
+                &mut restore_protect,
+            )
+        };
+        true
+    }
+}

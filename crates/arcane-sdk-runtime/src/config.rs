@@ -1,0 +1,348 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SdkConfig {
+    #[serde(default)]
+    pub client: ClientConfig,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub features: FeaturesConfig,
+    #[serde(default)]
+    pub addons: AddonsConfig,
+    #[serde(default)]
+    pub security: SecurityConfig,
+}
+
+impl Default for SdkConfig {
+    fn default() -> Self {
+        Self {
+            client: ClientConfig::default(),
+            runtime: RuntimeConfig::default(),
+            logging: LoggingConfig::default(),
+            features: FeaturesConfig::default(),
+            addons: AddonsConfig::default(),
+            security: SecurityConfig::default(),
+        }
+    }
+}
+
+impl SdkConfig {
+    pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let input = std::fs::read_to_string(path)?;
+        Ok(toml::from_str(&input)?)
+    }
+
+    pub fn load_or_default(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let path = path.as_ref();
+        if path.exists() {
+            Self::load(path)
+        } else {
+            Ok(Self::default())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SdkConfigBuilder {
+    inner: SdkConfig,
+}
+
+impl SdkConfigBuilder {
+    pub fn new() -> Self {
+        Self {
+            inner: SdkConfig::default(),
+        }
+    }
+
+    pub fn with_manifest_path(mut self, manifest_path: impl Into<PathBuf>) -> Self {
+        self.inner.client.manifest_path = Some(manifest_path.into());
+        self
+    }
+
+    pub fn with_runtime_queue_capacity(mut self, queue_capacity: usize) -> Self {
+        self.inner.runtime.queue_capacity = queue_capacity.max(1);
+        self
+    }
+
+    pub fn enable_security(mut self, enabled: bool) -> Self {
+        self.inner.security.enabled = enabled;
+        self
+    }
+
+    pub fn build(self) -> SdkConfig {
+        self.inner
+    }
+}
+
+impl Default for SdkConfigBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientConfig {
+    #[serde(default)]
+    pub manifest_path: Option<PathBuf>,
+    #[serde(default = "default_executable_name")]
+    pub expected_executable_name: String,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            manifest_path: None,
+            expected_executable_name: default_executable_name(),
+        }
+    }
+}
+
+fn default_executable_name() -> String {
+    "NostaleClientX.exe".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    #[serde(default = "default_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default = "default_drop_on_backpressure")]
+    pub drop_on_backpressure: bool,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            queue_capacity: default_queue_capacity(),
+            drop_on_backpressure: default_drop_on_backpressure(),
+        }
+    }
+}
+
+fn default_queue_capacity() -> usize {
+    1024
+}
+
+fn default_drop_on_backpressure() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default = "default_log_path")]
+    pub path: PathBuf,
+    #[serde(default = "default_log_level")]
+    pub level: String,
+    #[serde(default)]
+    pub console_enabled: bool,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            path: default_log_path(),
+            level: default_log_level(),
+            console_enabled: false,
+        }
+    }
+}
+
+fn default_log_path() -> PathBuf {
+    PathBuf::from("dist/arcane-sdk.log")
+}
+
+fn default_log_level() -> String {
+    "info".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeaturesConfig {
+    #[serde(default)]
+    pub character: CharacterFeatureConfig,
+    #[serde(default)]
+    pub connection: ToggleConfig,
+    #[serde(default)]
+    pub discord: DiscordFeatureConfig,
+    #[serde(default)]
+    pub map: ToggleConfig,
+    #[serde(default)]
+    pub game_file: ToggleConfig,
+    #[serde(default)]
+    pub battle_pass: BattlePassFeatureConfig,
+    #[serde(default)]
+    pub packet: ToggleConfig,
+    #[serde(default)]
+    pub raid_list: ToggleConfig,
+    #[serde(default)]
+    pub ui: UiFeatureConfig,
+}
+
+impl Default for FeaturesConfig {
+    fn default() -> Self {
+        Self {
+            character: CharacterFeatureConfig::default(),
+            connection: ToggleConfig::enabled(),
+            discord: DiscordFeatureConfig::default(),
+            map: ToggleConfig::enabled(),
+            game_file: ToggleConfig::enabled(),
+            battle_pass: BattlePassFeatureConfig::default(),
+            packet: ToggleConfig::enabled(),
+            raid_list: ToggleConfig::enabled(),
+            ui: UiFeatureConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterFeatureConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub role_name_override_enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub wing_override_enabled: bool,
+}
+
+impl Default for CharacterFeatureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            role_name_override_enabled: true,
+            wing_override_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddonsConfig {
+    #[serde(default)]
+    pub ranked_widget: ToggleConfig,
+    #[serde(default)]
+    pub motion_emote: ToggleConfig,
+}
+
+impl Default for AddonsConfig {
+    fn default() -> Self {
+        Self {
+            ranked_widget: ToggleConfig::enabled(),
+            motion_emote: ToggleConfig::enabled(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToggleConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+impl ToggleConfig {
+    pub fn enabled() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl Default for ToggleConfig {
+    fn default() -> Self {
+        Self::enabled()
+    }
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiFeatureConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub login_layout_enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub standard_info_resize_enabled: bool,
+}
+
+impl Default for UiFeatureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            login_layout_enabled: true,
+            standard_info_resize_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscordFeatureConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub application_id: u64,
+}
+
+impl Default for DiscordFeatureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            application_id: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BattlePassFeatureConfig {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mission_text_overrides: BTreeMap<i32, MissionTextOverride>,
+}
+
+impl Default for BattlePassFeatureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mission_text_overrides: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissionTextOverride {
+    pub description_template: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub verify_on_start: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            verify_on_start: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_builder_overrides_queue_capacity() {
+        let config = SdkConfigBuilder::new()
+            .with_runtime_queue_capacity(64)
+            .enable_security(true)
+            .build();
+        assert_eq!(config.runtime.queue_capacity, 64);
+        assert!(config.security.enabled);
+    }
+}

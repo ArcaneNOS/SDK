@@ -79,6 +79,14 @@
     "offset_in_func": 117,
     "resolved_va": "0x005413F9"
   },
+  "BattlePassAnsiAssign": {
+    "ghidra_func": "FUN_00405af4",
+    "offset_in_func": 0,
+    "resolved_va": "0x00405AF4"
+  },
+  "BattlePassRowRender": {
+    "resolved_va": "0x005CEFA8"
+  },
   "RarityTextStyle": {
     "ghidra_func": "FUN_0073374c",
     "offset_in_func": 30,
@@ -130,9 +138,19 @@
     "resolved_va": "0x006ED032"
   },
   "KeyBind": {
-    "ghidra_func": "FUN_007788d4",
+    "ghidra_func": "FUN_0077BDDC",
     "offset_in_func": 76,
-    "resolved_va": "0x00778920"
+    "resolved_va": "0x0077BE28"
+  },
+  "KeyBindRelease": {
+    "ghidra_func": "FUN_0077BE34",
+    "offset_in_func": 51,
+    "resolved_va": "0x0077BE67"
+  },
+  "KeyBindReleaseFunction": {
+    "ghidra_func": "FUN_0077BE34",
+    "offset_in_func": 0,
+    "resolved_va": "0x0077BE34"
   },
   "ColorFog": {
     "ghidra_func": "FUN_0054468c",
@@ -201,7 +219,7 @@
   },
   "_struct_offsets": {
     "NewCharacterStandardInfoWidget": {
-      "source_file": "ClientModding/Api/CustomClasses/Wrappers/Widgets/NewCharacterStandardInfoWidget.cpp",
+      "source_file": "scripts/pattern_mapping.json",
       "offsets": [
         {
           "name": "kCurrentTabOffset",
@@ -256,24 +274,14 @@
       ]
     }
   },
-  "ArkWdgOverlayShowCallsite": {
-    "ghidra_func": "FUN_00583890",
-    "offset_in_func": 3203,
-    "resolved_va": "0x00584513"
-  },
-  "ArkWdgOverlayHideCallsite": {
-    "ghidra_func": "FUN_005870f8",
-    "offset_in_func": 109,
-    "resolved_va": "0x00587165"
-  },
   "WinsockSend": {
     "ghidra_func": "FUN_004dac00",
-    "offset_in_func": 44,
-    "resolved_va": "0x004DAC2C"
+    "offset_in_func": 0,
+    "resolved_va": "0x004DACC8"
   },
   "WinsockRecv": {
     "ghidra_func": "FUN_004dabb8",
-    "offset_in_func": 44,
-    "resolved_va": "0x004DABE4"
+    "offset_in_func": 0,
+    "resolved_va": "0x004DAC80"
   }
 }

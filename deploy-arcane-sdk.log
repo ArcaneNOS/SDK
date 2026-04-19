@@ -1,0 +1,23 @@
+[2026-04-19 02:52:33] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 02:53:00] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 03:28:13] Deployed C:\Users\Erwann\Documents\SDK\dist\EWSF.EWS -> C:\Arcane\EWSF.EWS
+[2026-04-19 03:28:13] Arcane SDK deployment finished.
+[2026-04-19 03:28:13] Deployed C:\Users\Erwann\Documents\SDK\dist\EWSF.EWS -> C:\Arcane\EWSF.EWS
+[2026-04-19 03:28:13] Removed legacy artifact C:\Arcane\arcane_sdk_dll.dll
+[2026-04-19 03:28:13] Removed legacy artifact C:\Arcane\arcane_sdk_dll.pdb
+[2026-04-19 03:28:13] Removed legacy artifact C:\Arcane\arcane_splash_helper.exe
+[2026-04-19 03:28:13] Arcane SDK deployment finished.
+[2026-04-19 03:51:58] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 04:24:46] Deployed C:\Users\Erwann\Documents\SDK\dist\EWSF.EWS -> C:\Arcane\EWSF.EWS
+[2026-04-19 04:24:46] Arcane SDK deployment finished.
+[2026-04-19 04:29:05] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 04:29:05] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (2925568 bytes) -> C:\Arcane\EWSF.EWS
+[2026-04-19 04:29:05] Arcane SDK deployment finished.
+[2026-04-19 05:55:10] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 05:55:46] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (2927104 bytes) -> C:\Arcane\EWSF.EWS
+[2026-04-19 05:55:46] Deployed C:\Users\Erwann\Documents\SDK\manifests\client.toml (13546 bytes) -> C:\Arcane\manifests\client.toml
+[2026-04-19 05:55:46] Arcane SDK deployment finished.
+[2026-04-19 06:32:24] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 06:32:39] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (2934272 bytes) -> C:\Arcane\EWSF.EWS
+[2026-04-19 06:32:39] Deployed C:\Users\Erwann\Documents\SDK\manifests\client.toml (14231 bytes) -> C:\Arcane\manifests\client.toml
+[2026-04-19 06:32:39] Arcane SDK deployment finished.

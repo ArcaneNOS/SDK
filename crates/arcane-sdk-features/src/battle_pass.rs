@@ -1,0 +1,769 @@
+use arcane_sdk_runtime::{
+    BattlePassFeatureConfig, Feature, FeatureInitContext, GameContext, LifecycleEvent,
+    MissionTextOverride, PacketDirection, SdkEvent, default_ini_candidates,
+    packet::{PacketDecoder, PacketEnvelope},
+};
+use parking_lot::RwLock;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const TYPE_44_STRING_PARAMETER: i16 = 44;
+const EMBEDDED_BATTLE_PASS_CONFIG: &str = include_str!("../../../config/BattlePassConfig.ini");
+
+#[derive(Debug, Clone, Default)]
+pub struct BattlePassTemplateCatalog {
+    pub source: Option<String>,
+    pub templates: BTreeMap<i32, MissionTextOverride>,
+}
+
+impl BattlePassTemplateCatalog {
+    pub fn load_default() -> Self {
+        let candidates = default_ini_candidates("BattlePassConfig.ini");
+        let (source, document) = match arcane_sdk_runtime::IniDocument::load_first(
+            candidates.into_iter().collect::<Vec<_>>(),
+        ) {
+            Ok(Some(loaded)) => (loaded.path.display().to_string(), loaded.document),
+            Ok(None) | Err(_) => (
+                "embedded:BattlePassConfig.ini".to_owned(),
+                arcane_sdk_runtime::IniDocument::parse(EMBEDDED_BATTLE_PASS_CONFIG),
+            ),
+        };
+
+        let mut catalog = Self {
+            source: Some(source),
+            ..Self::default()
+        };
+
+        if let Some(section) = document.section("missiontextoverrides") {
+            for (mission_type, description_template) in section {
+                let Ok(mission_type) = mission_type.parse::<i32>() else {
+                    continue;
+                };
+                catalog.templates.insert(
+                    mission_type,
+                    MissionTextOverride {
+                        description_template: description_template.clone(),
+                    },
+                );
+            }
+        }
+
+        catalog
+    }
+
+    pub fn render_description(&self, row: &BattlePassMissionRow) -> Option<String> {
+        self.render_description_fields(
+            row.mission_type,
+            row.mission_group,
+            row.current_value,
+            row.target_value,
+            row.parameter.numeric_value().unwrap_or_default(),
+            row.raw_status_value,
+            row.parameter.text_value().unwrap_or_default(),
+        )
+    }
+
+    pub fn render_description_fields(
+        &self,
+        mission_type: i16,
+        mission_group: i16,
+        current_value: i32,
+        target_value: i32,
+        param_value: i32,
+        raw_status_value: i32,
+        param_text: &str,
+    ) -> Option<String> {
+        let template = self.templates.get(&(mission_type as i32))?;
+        let mut description = template.description_template.clone();
+        for (token, value) in [
+            ("{type}", mission_type.to_string()),
+            ("{group}", mission_group_name(mission_group).to_owned()),
+            ("{current}", current_value.to_string()),
+            ("{target}", target_value.to_string()),
+            ("{param}", param_value.to_string()),
+            ("{raw_status}", raw_status_value.to_string()),
+            ("{param_text}", param_text.to_owned()),
+        ] {
+            description = description.replace(token, &value);
+        }
+        Some(description)
+    }
+
+    pub fn render_native_description(
+        &self,
+        row: &arcane_sdk_bindings::BattlePassMissionRow,
+    ) -> Option<String> {
+        let param_text = read_native_ansi_text(row.param_text);
+        self.render_description_fields(
+            row.mission_type,
+            row.mission_group,
+            row.current_value,
+            row.target_value,
+            row.param_value,
+            row.raw_status_value,
+            param_text.as_str(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattlePassMissionRowState {
+    Completed,
+    InProgress,
+    Unavailable,
+    Expired,
+    Locked,
+    Reserved,
+}
+
+impl BattlePassMissionRowState {
+    fn from_raw_values(raw_status_value: i32, current_value: i32, target_value: i32) -> Self {
+        match raw_status_value {
+            -999 => Self::Locked,
+            -998 => Self::Completed,
+            -997 => Self::Expired,
+            _ if current_value < target_value && current_value == -1 => Self::Unavailable,
+            _ if current_value < target_value => Self::InProgress,
+            _ => Self::Completed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BattlePassMissionParameter {
+    Number(i32),
+    Text(String),
+}
+
+impl BattlePassMissionParameter {
+    pub fn numeric_value(&self) -> Option<i32> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Text(_) => None,
+        }
+    }
+
+    pub fn text_value(&self) -> Option<&str> {
+        match self {
+            Self::Number(_) => None,
+            Self::Text(value) => Some(value.as_str()),
+        }
+    }
+}
+
+impl Default for BattlePassMissionParameter {
+    fn default() -> Self {
+        Self::Number(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BattlePassMissionRow {
+    pub mission_select_id: i16,
+    pub mission_type: i16,
+    pub mission_group: i16,
+    pub row_state: BattlePassMissionRowState,
+    pub current_value: i32,
+    pub target_value: i32,
+    pub parameter: BattlePassMissionParameter,
+    pub aux_icon_value: i32,
+    pub aux_icon_variant: i32,
+    pub raw_status_value: i32,
+}
+
+impl BattlePassMissionRow {
+    fn new(
+        mission_select_id: i16,
+        mission_type: i16,
+        mission_group: i16,
+        current_value: i32,
+        target_value: i32,
+        parameter: BattlePassMissionParameter,
+        aux_icon_value: i32,
+        raw_status_value: i32,
+        aux_icon_variant: i32,
+    ) -> Self {
+        Self {
+            mission_select_id,
+            mission_type,
+            mission_group,
+            row_state: BattlePassMissionRowState::from_raw_values(
+                raw_status_value,
+                current_value,
+                target_value,
+            ),
+            current_value,
+            target_value,
+            parameter,
+            aux_icon_value,
+            aux_icon_variant,
+            raw_status_value,
+        }
+    }
+
+    fn refresh_state(&mut self) {
+        self.row_state = BattlePassMissionRowState::from_raw_values(
+            self.raw_status_value,
+            self.current_value,
+            self.target_value,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BattlePassMissionPanelSnapshot {
+    pub panel_enabled: bool,
+    pub bp_bar_max: i32,
+    pub header_u3: i32,
+    pub header_u4: i32,
+    pub header_u0_minutes: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattlePassRewardState {
+    Locked,
+    Claimable,
+    Claimed,
+    Unknown(i16),
+}
+
+impl BattlePassRewardState {
+    fn from_code(value: i16) -> Self {
+        match value {
+            0 => Self::Locked,
+            1 => Self::Claimable,
+            2 => Self::Claimed,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BattlePassRewardRow {
+    pub page_no: i16,
+    pub free_item_vnum: i16,
+    pub free_item_count: i16,
+    pub free_state: BattlePassRewardState,
+    pub free_style_flag: bool,
+    pub premium_item_vnum: i16,
+    pub premium_item_count: i16,
+    pub premium_state: BattlePassRewardState,
+    pub premium_style_flag: bool,
+    pub row_style_flag: i16,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BattlePassRewardTrackSnapshot {
+    pub bp_points: i32,
+    pub premium_track_access: bool,
+    pub rows: Vec<BattlePassRewardRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattlePassAuxiliaryMode {
+    Default,
+    Mode1,
+    Mode2,
+}
+
+impl Default for BattlePassAuxiliaryMode {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BattlePassAuxiliarySnapshot {
+    pub mode: BattlePassAuxiliaryMode,
+    pub values: Vec<i16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BattlePassOpenStatePayload {
+    Clear,
+    SetMode(BattlePassAuxiliaryMode),
+    Values(Vec<i16>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BattlePassStateSnapshot {
+    pub mission_panel: BattlePassMissionPanelSnapshot,
+    pub missions: Vec<BattlePassMissionRow>,
+    pub rewards: BattlePassRewardTrackSnapshot,
+    pub auxiliary: BattlePassAuxiliarySnapshot,
+}
+
+#[derive(Clone, Default)]
+pub struct BattlePassState {
+    inner: Arc<RwLock<BattlePassStateSnapshot>>,
+}
+
+impl BattlePassState {
+    pub fn snapshot(&self) -> BattlePassStateSnapshot {
+        self.inner.read().clone()
+    }
+
+    pub fn apply_open_state(&self, update: BattlePassOpenStatePayload) {
+        let mut snapshot = self.inner.write();
+        match update {
+            BattlePassOpenStatePayload::Clear => {
+                snapshot.auxiliary.mode = BattlePassAuxiliaryMode::Default;
+                snapshot.auxiliary.values.clear();
+            }
+            BattlePassOpenStatePayload::SetMode(mode) => {
+                snapshot.auxiliary.mode = mode;
+            }
+            BattlePassOpenStatePayload::Values(values) => {
+                snapshot.auxiliary.values = values;
+            }
+        }
+    }
+
+    fn replace_missions(&self, update: BattlePassMissionListUpdate) {
+        let mut snapshot = self.inner.write();
+        snapshot.mission_panel = BattlePassMissionPanelSnapshot {
+            panel_enabled: update.panel_enabled,
+            bp_bar_max: update.bp_bar_max,
+            header_u3: update.header_u3,
+            header_u4: update.header_u4,
+            header_u0_minutes: snapshot.mission_panel.header_u0_minutes,
+        };
+        snapshot.missions = update.missions;
+    }
+
+    fn append_missions(&self, update: BattlePassMissionAppendUpdate) {
+        self.inner.write().missions.extend(update.missions);
+    }
+
+    fn apply_reward_track(&self, update: BattlePassRewardTrackUpdate) {
+        let mut snapshot = self.inner.write();
+        snapshot.rewards.bp_points = update.bp_points;
+        snapshot.rewards.premium_track_access = update.premium_track_access;
+        if let Some(rows) = update.rows {
+            snapshot.rewards.rows = rows;
+        }
+    }
+
+    fn apply_timer_update(&self, update: BattlePassTimerUpdate) {
+        let mut snapshot = self.inner.write();
+        snapshot.mission_panel.header_u0_minutes = Some(update.header_u0);
+        for (row, raw_status_value) in snapshot.missions.iter_mut().zip(update.row_raw_statuses) {
+            row.raw_status_value = raw_status_value;
+            row.refresh_state();
+        }
+    }
+}
+
+pub fn apply_battle_pass_packet(
+    state: &BattlePassState,
+    _catalog: &BattlePassTemplateCatalog,
+    packet: &PacketEnvelope,
+) -> anyhow::Result<bool> {
+    match packet.header.as_str() {
+        "bpo" => {
+            state.apply_open_state(BattlePassOpenStateUpdate::decode(packet)?.payload);
+            Ok(true)
+        }
+        "bpm" => {
+            state.replace_missions(BattlePassMissionListUpdate::decode(packet)?);
+            Ok(true)
+        }
+        "bpm2" => {
+            state.append_missions(BattlePassMissionAppendUpdate::decode(packet)?);
+            Ok(true)
+        }
+        "bpp" => {
+            state.apply_reward_track(BattlePassRewardTrackUpdate::decode(packet)?);
+            Ok(true)
+        }
+        "bpt" => {
+            state.apply_timer_update(BattlePassTimerUpdate::decode(packet)?);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub struct BattlePassFeature {
+    templates: BattlePassTemplateCatalog,
+    state: BattlePassState,
+}
+
+impl BattlePassFeature {
+    pub fn new(config: BattlePassFeatureConfig) -> Self {
+        let mut templates = BattlePassTemplateCatalog::load_default();
+        templates
+            .templates
+            .extend(config.mission_text_overrides.clone());
+        Self {
+            templates,
+            state: BattlePassState::default(),
+        }
+    }
+}
+
+impl Feature for BattlePassFeature {
+    fn name(&self) -> &'static str {
+        "BattlePassFeature"
+    }
+
+    fn init(&mut self, ctx: &mut FeatureInitContext<'_>) -> anyhow::Result<()> {
+        ctx.register_service(self.state.clone());
+        ctx.register_service(self.templates.clone());
+        for header in ["bpo", "bpm", "bpm2", "bpp", "bpt"] {
+            ctx.subscribe_packet(PacketDirection::Received, header);
+        }
+        Ok(())
+    }
+
+    fn handle_event(&mut self, _ctx: &GameContext, event: &SdkEvent) -> anyhow::Result<()> {
+        match event {
+            SdkEvent::Lifecycle(LifecycleEvent::RuntimeReady) => {
+                log::info!(
+                    "Battle pass feature loaded {} mission templates{}",
+                    self.templates.templates.len(),
+                    self.templates
+                        .source
+                        .as_ref()
+                        .map(|source| format!(" from {source}"))
+                        .unwrap_or_default()
+                );
+            }
+            SdkEvent::Packet(packet) => {
+                if let Err(error) = apply_battle_pass_packet(&self.state, &self.templates, packet) {
+                    log::warn!(
+                        "Battle pass feature ignored malformed {} packet: {error:#}",
+                        packet.header
+                    );
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BattlePassOpenStateUpdate {
+    payload: BattlePassOpenStatePayload,
+}
+
+impl PacketDecoder for BattlePassOpenStateUpdate {
+    fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
+        anyhow::ensure!(packet.header == "bpo", "expected bpo packet");
+        let tokens: Vec<_> = packet.raw.split_whitespace().collect();
+        anyhow::ensure!(tokens.len() >= 2, "bpo packet is too short");
+        let control = parse_i16(tokens[1])?;
+        let payload = match control {
+            -2 => BattlePassOpenStatePayload::Clear,
+            -3 => BattlePassOpenStatePayload::SetMode(BattlePassAuxiliaryMode::Mode1),
+            -4 => BattlePassOpenStatePayload::SetMode(BattlePassAuxiliaryMode::Mode2),
+            _ => BattlePassOpenStatePayload::Values(
+                tokens[1..]
+                    .iter()
+                    .map(|token| parse_i16(token))
+                    .collect::<anyhow::Result<Vec<_>>>()?,
+            ),
+        };
+        Ok(Self { payload })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BattlePassMissionListUpdate {
+    panel_enabled: bool,
+    bp_bar_max: i32,
+    header_u3: i32,
+    header_u4: i32,
+    missions: Vec<BattlePassMissionRow>,
+}
+
+impl PacketDecoder for BattlePassMissionListUpdate {
+    fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
+        anyhow::ensure!(packet.header == "bpm", "expected bpm packet");
+        let tokens: Vec<_> = packet.raw.split_whitespace().collect();
+        anyhow::ensure!(tokens.len() >= 6, "bpm packet is too short");
+
+        let mission_count = parse_usize(tokens[1])?;
+        let missions = parse_mission_rows(&tokens[6..], mission_count)?;
+        Ok(Self {
+            panel_enabled: parse_i32(tokens[2])? != 0,
+            bp_bar_max: parse_i32(tokens[3])?,
+            header_u3: parse_i32(tokens[4])?,
+            header_u4: parse_i32(tokens[5])?,
+            missions,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BattlePassMissionAppendUpdate {
+    missions: Vec<BattlePassMissionRow>,
+}
+
+impl PacketDecoder for BattlePassMissionAppendUpdate {
+    fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
+        anyhow::ensure!(packet.header == "bpm2", "expected bpm2 packet");
+        let tokens: Vec<_> = packet.raw.split_whitespace().collect();
+        let row_count = tokens.len().saturating_sub(1) / 9;
+        Ok(Self {
+            missions: parse_mission_rows(&tokens[1..], row_count)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BattlePassRewardTrackUpdate {
+    bp_points: i32,
+    premium_track_access: bool,
+    rows: Option<Vec<BattlePassRewardRow>>,
+}
+
+impl PacketDecoder for BattlePassRewardTrackUpdate {
+    fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
+        anyhow::ensure!(packet.header == "bpp", "expected bpp packet");
+        let tokens: Vec<_> = packet.raw.split_whitespace().collect();
+        anyhow::ensure!(tokens.len() >= 4, "bpp packet is too short");
+
+        let row_count_or_sentinel = parse_i32(tokens[1])?;
+        let bp_points = parse_i32(tokens[2])?;
+        let premium_track_access = parse_i32(tokens[3])? != 0;
+        if row_count_or_sentinel == 999 {
+            return Ok(Self {
+                bp_points,
+                premium_track_access,
+                rows: None,
+            });
+        }
+
+        let row_count = usize::try_from(row_count_or_sentinel.max(0))?;
+        let row_tokens = &tokens[4..];
+        anyhow::ensure!(
+            row_tokens.len() >= row_count * 8,
+            "bpp packet does not contain {row_count} reward rows"
+        );
+
+        let mut rows = Vec::with_capacity(row_count);
+        for chunk in row_tokens.chunks(8).take(row_count) {
+            let free_item_signed = parse_i16(chunk[1])?;
+            let premium_item_signed = parse_i16(chunk[3])?;
+            rows.push(BattlePassRewardRow {
+                page_no: parse_i16(chunk[0])?,
+                free_item_vnum: free_item_signed.abs(),
+                free_item_count: parse_i16(chunk[2])?,
+                free_state: BattlePassRewardState::from_code(parse_i16(chunk[5])?),
+                free_style_flag: free_item_signed < 1,
+                premium_item_vnum: premium_item_signed.abs(),
+                premium_item_count: parse_i16(chunk[4])?,
+                premium_state: BattlePassRewardState::from_code(parse_i16(chunk[6])?),
+                premium_style_flag: premium_item_signed < 1,
+                row_style_flag: parse_i16(chunk[7])?,
+            });
+        }
+
+        Ok(Self {
+            bp_points,
+            premium_track_access,
+            rows: Some(rows),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BattlePassTimerUpdate {
+    header_u0: i32,
+    row_raw_statuses: Vec<i32>,
+}
+
+impl PacketDecoder for BattlePassTimerUpdate {
+    fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
+        anyhow::ensure!(packet.header == "bpt", "expected bpt packet");
+        let tokens: Vec<_> = packet.raw.split_whitespace().collect();
+        anyhow::ensure!(tokens.len() >= 2, "bpt packet is too short");
+        Ok(Self {
+            header_u0: parse_i32(tokens[1])?,
+            row_raw_statuses: tokens[2..]
+                .iter()
+                .map(|token| parse_i32(token))
+                .collect::<anyhow::Result<Vec<_>>>()?,
+        })
+    }
+}
+
+fn parse_mission_rows(
+    tokens: &[&str],
+    row_count: usize,
+) -> anyhow::Result<Vec<BattlePassMissionRow>> {
+    anyhow::ensure!(
+        tokens.len() >= row_count * 9,
+        "mission packet does not contain {row_count} complete rows"
+    );
+
+    let mut missions = Vec::with_capacity(row_count);
+    for chunk in tokens.chunks(9).take(row_count) {
+        let mission_type = parse_i16(chunk[1])?;
+        let parameter = if mission_type == TYPE_44_STRING_PARAMETER {
+            BattlePassMissionParameter::Text(chunk[5].to_owned())
+        } else {
+            BattlePassMissionParameter::Number(parse_i32(chunk[5])?)
+        };
+
+        missions.push(BattlePassMissionRow::new(
+            parse_i16(chunk[0])?,
+            mission_type,
+            parse_i16(chunk[2])?,
+            parse_i32(chunk[3])?,
+            parse_i32(chunk[4])?,
+            parameter,
+            parse_i32(chunk[6])?,
+            parse_i32(chunk[7])?,
+            parse_i32(chunk[8])?,
+        ));
+    }
+    Ok(missions)
+}
+
+fn read_native_ansi_text(pointer: *mut i8) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+
+    unsafe { std::ffi::CStr::from_ptr(pointer) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn mission_group_name(value: i16) -> &'static str {
+    match value {
+        0 => "Daily",
+        1 => "Weekly",
+        2 => "Seasonal",
+        _ => "Unknown",
+    }
+}
+
+fn parse_i16(token: &str) -> anyhow::Result<i16> {
+    Ok(token.parse::<i16>()?)
+}
+
+fn parse_i32(token: &str) -> anyhow::Result<i32> {
+    Ok(token.parse::<i32>()?)
+}
+
+fn parse_usize(token: &str) -> anyhow::Result<usize> {
+    Ok(token.parse::<usize>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arcane_sdk_runtime::{PacketDirection, packet::PacketEnvelope};
+
+    #[test]
+    fn bpm_packet_replaces_rows_and_templates_render() {
+        let packet = PacketEnvelope::from_raw(
+            PacketDirection::Received,
+            "bpm 2 1 450 7 9 100 44 2 3 10 SecretLab 20 -998 1 101 30 0 -1 50 12 5 -999 0",
+        );
+        let catalog = BattlePassTemplateCatalog {
+            source: None,
+            templates: BTreeMap::from([(
+                44,
+                MissionTextOverride {
+                    description_template: "Type {type} {group} {param_text}".to_owned(),
+                },
+            )]),
+        };
+        let state = BattlePassState::default();
+
+        assert!(apply_battle_pass_packet(&state, &catalog, &packet).expect("packet should apply"));
+
+        let snapshot = state.snapshot();
+        assert!(snapshot.mission_panel.panel_enabled);
+        assert_eq!(snapshot.missions.len(), 2);
+        assert_eq!(
+            catalog.render_description(&snapshot.missions[0]).as_deref(),
+            Some("Type 44 Seasonal SecretLab")
+        );
+        assert_eq!(
+            snapshot.missions[0].row_state,
+            BattlePassMissionRowState::Completed
+        );
+        assert_eq!(
+            snapshot.missions[1].row_state,
+            BattlePassMissionRowState::Locked
+        );
+    }
+
+    #[test]
+    fn bpp_progress_only_update_keeps_existing_rows() {
+        let full_packet = PacketEnvelope::from_raw(
+            PacketDirection::Received,
+            "bpp 1 120 1 5 -200 2 300 4 1 2 0",
+        );
+        let progress_only_packet =
+            PacketEnvelope::from_raw(PacketDirection::Received, "bpp 999 180 0");
+        let state = BattlePassState::default();
+        let catalog = BattlePassTemplateCatalog::default();
+
+        apply_battle_pass_packet(&state, &catalog, &full_packet).expect("full packet should apply");
+        apply_battle_pass_packet(&state, &catalog, &progress_only_packet)
+            .expect("progress-only packet should apply");
+
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.rewards.bp_points, 180);
+        assert!(!snapshot.rewards.premium_track_access);
+        assert_eq!(snapshot.rewards.rows.len(), 1);
+        assert!(snapshot.rewards.rows[0].free_style_flag);
+    }
+
+    #[test]
+    fn bpt_packet_updates_rows_positionally() {
+        let state = BattlePassState::default();
+        state.replace_missions(BattlePassMissionListUpdate {
+            panel_enabled: true,
+            bp_bar_max: 1,
+            header_u3: 2,
+            header_u4: 3,
+            missions: vec![
+                BattlePassMissionRow::new(
+                    1,
+                    30,
+                    0,
+                    2,
+                    10,
+                    BattlePassMissionParameter::Number(1),
+                    0,
+                    0,
+                    0,
+                ),
+                BattlePassMissionRow::new(
+                    2,
+                    31,
+                    0,
+                    10,
+                    10,
+                    BattlePassMissionParameter::Number(1),
+                    0,
+                    0,
+                    0,
+                ),
+            ],
+        });
+
+        let packet = PacketEnvelope::from_raw(PacketDirection::Received, "bpt 1440 -997 -998");
+        apply_battle_pass_packet(&state, &BattlePassTemplateCatalog::default(), &packet)
+            .expect("timer packet should apply");
+
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.mission_panel.header_u0_minutes, Some(1440));
+        assert_eq!(
+            snapshot.missions[0].row_state,
+            BattlePassMissionRowState::Expired
+        );
+        assert_eq!(
+            snapshot.missions[1].row_state,
+            BattlePassMissionRowState::Completed
+        );
+    }
+}

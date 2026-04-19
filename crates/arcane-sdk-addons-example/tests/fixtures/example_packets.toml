@@ -1,0 +1,14 @@
+[[events]]
+direction = "received"
+header = "ark_rkd"
+raw = "ark_rkd 120 101^Alice^99^Archer^2100^50^10|202^Bob^95^Mage^2000^45^12"
+
+[[events]]
+direction = "sent"
+header = "guri"
+raw = "guri 10 0 4321 9988"
+
+[[events]]
+direction = "received"
+header = "mapout"
+raw = "mapout"
