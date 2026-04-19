@@ -14,53 +14,12 @@ const TLBS_WIDGET_VISIBLE_OFFSET: usize = 0x18;
 const TLBS_WIDGET_HANDLING_CLICK_OFFSET: usize = 0x19;
 const TLBS_WIDGET_CHILDREN_OFFSET: usize = 0x20;
 const TEW_CUSTOM_PANEL_IMAGE_PADDING_OFFSET: usize = 0x91;
-const TEW_LABEL_TEXT_OFFSET: usize = 0x88;
 
 const TLIST_ITEMS_OFFSET: usize = 0x04;
 const TLIST_LENGTH_OFFSET: usize = 0x08;
 
 const ROOT_WIDGET_SCAN_LIMIT: usize = 0x80;
 const MAX_CHILDREN: usize = 4096;
-const CHARACTER_CREATE_TEXT_MAX_CHARS: usize = 256;
-const CHARACTER_CREATE_DESCRIPTION_TOP_OFFSET: usize = 0x160;
-const CHARACTER_CREATE_DESCRIPTION_BOTTOM_OFFSET: usize = 0x164;
-const CHARACTER_CREATE_CARD_STATE_BASE_OFFSET: usize = 0x84;
-const CHARACTER_CREATE_CARD_STATE_STRIDE: usize = 0xAC;
-const CHARACTER_CREATE_CARD_STATE_COUNT: usize = 4;
-const CHARACTER_CREATE_CARD_PRIMARY_LEVEL_OFFSET: usize = 0x08;
-const CHARACTER_CREATE_CARD_SECONDARY_LEVEL_OFFSET: usize = 0x09;
-const CHARACTER_CREATE_ORIG_LEVEL: u8 = 80;
-const CHARACTER_CREATE_TARGET_LEVEL: u8 = 56;
-const CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES: [u8; 7] =
-    [0x8A, 0x84, 0xBB, 0x8C, 0x00, 0x00, 0x00];
-const CHARACTER_CREATE_LEVEL_READ_SECONDARY_BYTES: [u8; 7] =
-    [0x8A, 0x84, 0xBB, 0x8D, 0x00, 0x00, 0x00];
-const CHARACTER_CREATE_LEVEL_FORCE_BYTES: [u8; 7] = [
-    0xB0,
-    CHARACTER_CREATE_TARGET_LEVEL,
-    0x90,
-    0x90,
-    0x90,
-    0x90,
-    0x90,
-];
-
-const CHARACTER_CREATE_LV80_TEXT: [u16; 5] = [0x004C, 0x0076, 0x002E, 0x0038, 0x0030];
-const CHARACTER_CREATE_LV56_TEXT: [u16; 5] = [0x004C, 0x0076, 0x002E, 0x0035, 0x0036];
-const CHARACTER_CREATE_LV80_TEXT_LOWER: [u16; 5] = [0x006C, 0x0076, 0x002E, 0x0038, 0x0030];
-const CHARACTER_CREATE_LV56_TEXT_LOWER: [u16; 5] = [0x006C, 0x0076, 0x002E, 0x0035, 0x0036];
-const CHARACTER_CREATE_LEVEL80_TEXT: [u16; 8] = [
-    0x004C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0038, 0x0030,
-];
-const CHARACTER_CREATE_LEVEL56_TEXT: [u16; 8] = [
-    0x004C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0035, 0x0036,
-];
-const CHARACTER_CREATE_LEVEL80_TEXT_LOWER: [u16; 8] = [
-    0x006C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0038, 0x0030,
-];
-const CHARACTER_CREATE_LEVEL56_TEXT_LOWER: [u16; 8] = [
-    0x006C, 0x0065, 0x0076, 0x0065, 0x006C, 0x0020, 0x0035, 0x0036,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
@@ -142,12 +101,6 @@ pub struct LoginLayoutPatchResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CharacterCreationPatchResult {
-    pub widget_address: usize,
-    pub patched_count: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StandardInfoPatchResult {
     pub widget_address: usize,
     pub width_before: i16,
@@ -161,25 +114,16 @@ pub struct LoginLayoutBindings {
     client: Arc<VerifiedClient>,
     root_widget_vtable: Option<usize>,
     server_select_vtable: Option<usize>,
-    character_new_vtable: Option<usize>,
-    label_vtable: Option<usize>,
-    labels_vtable: Option<usize>,
 }
 
 impl LoginLayoutBindings {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
         let root_widget_vtable = client.resolve_class_vtable("TGameRootWidget");
         let server_select_vtable = client.resolve_class_vtable("TNTNewServerSelectWidget2");
-        let character_new_vtable = client.resolve_class_vtable("TCharacterNewWidget");
-        let label_vtable = client.resolve_class_vtable("TEWLabel");
-        let labels_vtable = client.resolve_class_vtable("TEWLabels");
         Self {
             client,
             root_widget_vtable,
             server_select_vtable,
-            character_new_vtable,
-            label_vtable,
-            labels_vtable,
         }
     }
 
@@ -254,137 +198,6 @@ impl LoginLayoutBindings {
             delta_x,
             target_center_x,
         })
-    }
-
-    pub fn patch_character_creation_level_formatter(&self) -> bool {
-        self.patch_character_creation_level_formatter_site(
-            "CharCreateLevelFormatDualPrimary",
-            &CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES,
-        ) && self.patch_character_creation_level_formatter_site(
-            "CharCreateLevelFormatDualSecondary",
-            &CHARACTER_CREATE_LEVEL_READ_SECONDARY_BYTES,
-        ) && self.patch_character_creation_level_formatter_site(
-            "CharCreateLevelFormatSinglePrimary",
-            &CHARACTER_CREATE_LEVEL_READ_PRIMARY_BYTES,
-        )
-    }
-
-    pub fn patch_character_creation_level_text(&self) -> Option<CharacterCreationPatchResult> {
-        let character_new_vtable = self.character_new_vtable?;
-        let root_widget = self.find_root_widget()?;
-        let character_new = self.find_widget_recursive(root_widget, character_new_vtable, 0)?;
-        self.patch_character_creation_widget(character_new)
-    }
-
-    pub fn patch_character_creation_widget(
-        &self,
-        character_new: usize,
-    ) -> Option<CharacterCreationPatchResult> {
-        if !self.is_widget_like(character_new) {
-            return None;
-        }
-
-        let mut patched_count = 0usize;
-        patched_count += self.patch_character_creation_level_data(character_new);
-
-        if let Some(label_vtable) = self.label_vtable {
-            let mut labels = Vec::new();
-            self.collect_widgets_by_vtable_recursive(character_new, label_vtable, 0, &mut labels);
-            for label in labels {
-                let Some(text_address) = self
-                    .client
-                    .try_read_value::<usize>(label + TEW_LABEL_TEXT_OFFSET)
-                else {
-                    continue;
-                };
-                if self.patch_character_create_text_buffer(text_address) {
-                    patched_count += 1;
-                }
-            }
-        }
-
-        if let Some(labels_vtable) = self.labels_vtable {
-            let mut label_groups = Vec::new();
-            self.collect_widgets_by_vtable_recursive(
-                character_new,
-                labels_vtable,
-                0,
-                &mut label_groups,
-            );
-            for labels in label_groups {
-                patched_count += self.patch_labels_text_lines(labels, 128);
-            }
-        }
-
-        for widget_offset in [
-            CHARACTER_CREATE_DESCRIPTION_TOP_OFFSET,
-            CHARACTER_CREATE_DESCRIPTION_BOTTOM_OFFSET,
-        ] {
-            let Some(widget) = self.read_embedded_widget(character_new, widget_offset) else {
-                continue;
-            };
-            patched_count += self.patch_labels_text_lines(widget, 16);
-        }
-
-        Some(CharacterCreationPatchResult {
-            widget_address: character_new,
-            patched_count,
-        })
-    }
-
-    fn patch_character_creation_level_data(&self, character_new: usize) -> usize {
-        let mut patched_count = 0usize;
-        for index in 0..CHARACTER_CREATE_CARD_STATE_COUNT {
-            let slot_base = character_new
-                + CHARACTER_CREATE_CARD_STATE_BASE_OFFSET
-                + index * CHARACTER_CREATE_CARD_STATE_STRIDE;
-            patched_count += usize::from(self.patch_character_creation_level_byte(
-                slot_base + CHARACTER_CREATE_CARD_PRIMARY_LEVEL_OFFSET,
-            ));
-            patched_count += usize::from(self.patch_character_creation_level_byte(
-                slot_base + CHARACTER_CREATE_CARD_SECONDARY_LEVEL_OFFSET,
-            ));
-        }
-        patched_count
-    }
-
-    fn patch_character_creation_level_byte(&self, address: usize) -> bool {
-        let Some(value) = self.client.try_read_value::<u8>(address) else {
-            return false;
-        };
-        if value != CHARACTER_CREATE_ORIG_LEVEL {
-            return false;
-        }
-
-        unsafe {
-            self.client
-                .write_value::<u8>(address, CHARACTER_CREATE_TARGET_LEVEL);
-        }
-        true
-    }
-
-    fn patch_character_creation_level_formatter_site(
-        &self,
-        symbol_name: &str,
-        expected_bytes: &[u8; 7],
-    ) -> bool {
-        let Some(address) = self.client.resolve_symbol_location(symbol_name) else {
-            return false;
-        };
-        self.patch_code_bytes(address, expected_bytes, &CHARACTER_CREATE_LEVEL_FORCE_BYTES)
-    }
-
-    fn patch_code_bytes(&self, address: usize, expected: &[u8], desired: &[u8]) -> bool {
-        let Some(current) = self.client.image_slice(address, expected.len()) else {
-            return false;
-        };
-        if current == desired {
-            return true;
-        }
-        if current != expected {
-            return false;
-        }
-        unsafe { self.patch_memory(address, desired) }
     }
 
     fn compute_target_center(&self, server_select: usize, child_slots: &[usize]) -> Option<i16> {
@@ -473,59 +286,6 @@ impl LoginLayoutBindings {
         None
     }
 
-    unsafe fn patch_memory(&self, address: usize, bytes: &[u8]) -> bool {
-        let mut old_protect = 0;
-        if unsafe {
-            VirtualProtect(
-                address as *const _,
-                bytes.len(),
-                PAGE_EXECUTE_READWRITE,
-                &mut old_protect,
-            )
-        } == 0
-        {
-            return false;
-        }
-
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
-        }
-
-        let mut restore_protect = 0;
-        let _ = unsafe {
-            VirtualProtect(
-                address as *const _,
-                bytes.len(),
-                old_protect,
-                &mut restore_protect,
-            )
-        };
-        true
-    }
-
-    fn collect_widgets_by_vtable_recursive(
-        &self,
-        root: usize,
-        target_vtable: usize,
-        depth: usize,
-        out: &mut Vec<usize>,
-    ) {
-        if root == 0 || target_vtable == 0 || depth > 12 || !self.is_widget_like(root) {
-            return;
-        }
-
-        if self.client.try_read_pointer(root) == Some(target_vtable) {
-            out.push(root);
-        }
-
-        let Some(children) = self.child_slots(root) else {
-            return;
-        };
-        for child in children {
-            self.collect_widgets_by_vtable_recursive(child, target_vtable, depth + 1, out);
-        }
-    }
-
     fn hide_widget_tree(&self, widget: usize, depth: usize) {
         if widget == 0 || depth > 10 || !self.is_widget_like(widget) {
             return;
@@ -572,113 +332,6 @@ impl LoginLayoutBindings {
             children.push(child);
         }
         Some(children)
-    }
-
-    fn read_embedded_widget(&self, widget: usize, offset: usize) -> Option<usize> {
-        let child = self.client.try_read_value::<usize>(widget + offset)?;
-        self.is_widget_like(child).then_some(child)
-    }
-
-    fn patch_labels_text_lines(&self, labels: usize, max_lines: usize) -> usize {
-        let Some(line_count) = self
-            .client
-            .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)
-        else {
-            return 0;
-        };
-        if line_count <= 0 || line_count as usize > max_lines {
-            return 0;
-        }
-
-        let Some(positions) = self
-            .client
-            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)
-        else {
-            return 0;
-        };
-        if positions == 0 {
-            return 0;
-        }
-
-        let mut patched_count = 0usize;
-        for index in 0..line_count as usize {
-            let Some(position) = self
-                .client
-                .try_read_value::<TextPosition>(positions + index * size_of::<TextPosition>())
-            else {
-                continue;
-            };
-            if self.patch_character_create_text_buffer(position.text_address()) {
-                patched_count += 1;
-            }
-        }
-
-        patched_count
-    }
-
-    fn patch_character_create_text_buffer(&self, text_address: usize) -> bool {
-        if text_address == 0 {
-            return false;
-        }
-
-        let mut text = self.read_utf16_string(text_address, CHARACTER_CREATE_TEXT_MAX_CHARS);
-        if text.is_empty() {
-            return false;
-        }
-
-        let mut changed = false;
-        changed |= replace_fixed_length_utf16(
-            &mut text,
-            &CHARACTER_CREATE_LV80_TEXT,
-            &CHARACTER_CREATE_LV56_TEXT,
-        );
-        changed |= replace_fixed_length_utf16(
-            &mut text,
-            &CHARACTER_CREATE_LV80_TEXT_LOWER,
-            &CHARACTER_CREATE_LV56_TEXT_LOWER,
-        );
-        changed |= replace_fixed_length_utf16(
-            &mut text,
-            &CHARACTER_CREATE_LEVEL80_TEXT,
-            &CHARACTER_CREATE_LEVEL56_TEXT,
-        );
-        changed |= replace_fixed_length_utf16(
-            &mut text,
-            &CHARACTER_CREATE_LEVEL80_TEXT_LOWER,
-            &CHARACTER_CREATE_LEVEL56_TEXT_LOWER,
-        );
-        if !changed {
-            return false;
-        }
-
-        for (index, ch) in text.into_iter().enumerate() {
-            unsafe {
-                self.client
-                    .write_value::<u16>(text_address + index * size_of::<u16>(), ch);
-            }
-        }
-        true
-    }
-
-    fn read_utf16_string(&self, address: usize, max_chars: usize) -> Vec<u16> {
-        if address == 0 {
-            return Vec::new();
-        }
-
-        let mut text = Vec::new();
-        for index in 0..max_chars {
-            let Some(ch) = self
-                .client
-                .try_read_value::<u16>(address + index * size_of::<u16>())
-            else {
-                break;
-            };
-            if ch == 0 {
-                break;
-            }
-            text.push(ch);
-        }
-        text
     }
 
     fn is_widget_like(&self, widget: usize) -> bool {
@@ -749,22 +402,6 @@ impl LoginLayoutBindings {
         border.bot_right_y += inc_y;
         self.write_border(widget, border)
     }
-}
-
-fn replace_fixed_length_utf16(text: &mut [u16], needle: &[u16], replacement: &[u16]) -> bool {
-    if needle.is_empty() || needle.len() != replacement.len() || text.len() < needle.len() {
-        return false;
-    }
-
-    let mut changed = false;
-    for index in 0..=text.len() - needle.len() {
-        if &text[index..index + needle.len()] != needle {
-            continue;
-        }
-        text[index..index + replacement.len()].copy_from_slice(replacement);
-        changed = true;
-    }
-    changed
 }
 
 const STANDARD_INFO_DEFAULT_WIDTH: i16 = 0x251;

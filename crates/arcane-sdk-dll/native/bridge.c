@@ -11,7 +11,6 @@ extern int arcane_handle_motion_dispatch_from_ptr(void* item_wrapper);
 extern int arcane_handle_motion_skill_event_from_ptr(void* skill_struct);
 extern void arcane_apply_battle_pass_row(uintptr_t widget_address, void* row, uintptr_t row_index);
 extern void arcane_post_create_standard_info_widget(void* widget);
-extern void arcane_post_update_character_create_widget(void* widget);
 extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player_object);
 extern void arcane_draw_extra_left_reputation_icon(uint32_t layout_pointer, uint32_t player_object);
 extern int arcane_resolve_wing_pre_override(int style_id, int level);
@@ -71,8 +70,6 @@ static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_return = 0;
 static uintptr_t g_standard_info_ctor_original = 0;
-static uintptr_t g_character_create_ctor_original = 0;
-static uintptr_t g_character_create_update_original = 0;
 static uintptr_t g_wing_pre_out_of_range = 0;
 static uintptr_t g_wing_pre_jump_table = 0;
 static uintptr_t g_wing_tail_success = 0;
@@ -88,7 +85,6 @@ static uint16_t g_key_bind_release_key_code = 0;
 static uint8_t g_key_bind_release_modifier = 0;
 static uint8_t g_custom_emote_dispatch_handled = 0;
 static uint8_t g_motion_dispatch_handled = 0;
-static uintptr_t g_character_create_update_widget = 0;
 static int32_t g_wing_pre_override_result = (int32_t)0x80000000u;
 static int32_t g_wing_override_result = (int32_t)0x80000000u;
 
@@ -835,11 +831,6 @@ static void __cdecl arcane_dispatch_standard_info_created(void* widget)
     arcane_post_create_standard_info_widget(widget);
 }
 
-static void __cdecl arcane_dispatch_character_create_updated(void* widget)
-{
-    arcane_post_update_character_create_widget(widget);
-}
-
 static void __cdecl arcane_dispatch_motion_skill_event(void* skill_struct)
 {
     (void)arcane_handle_motion_skill_event_from_ptr(skill_struct);
@@ -1076,45 +1067,6 @@ __declspec(naked) void arcane_standard_info_ctor_hook(void)
 
         push eax
         call arcane_dispatch_standard_info_created
-        add esp, 4
-
-        popfd
-        popad
-        ret
-    }
-}
-
-__declspec(naked) void arcane_character_create_ctor_hook(void)
-{
-    __asm
-    {
-        call dword ptr[g_character_create_ctor_original]
-
-        pushad
-        pushfd
-
-        push eax
-        call arcane_dispatch_character_create_updated
-        add esp, 4
-
-        popfd
-        popad
-        ret
-    }
-}
-
-__declspec(naked) void arcane_character_create_update_hook(void)
-{
-    __asm
-    {
-        mov g_character_create_update_widget, eax
-        call dword ptr[g_character_create_update_original]
-
-        pushad
-        pushfd
-
-        push dword ptr[g_character_create_update_widget]
-        call arcane_dispatch_character_create_updated
         add esp, 4
 
         popfd
@@ -1453,58 +1405,6 @@ ArcaneJumpHookHandle* arcane_install_standard_info_ctor_hook(void* target)
     }
 
     return arcane_install_call_hook(callsite, arcane_standard_info_ctor_hook, 5);
-}
-
-ArcaneJumpHookHandle* arcane_install_character_create_ctor_hook(void* target)
-{
-    int32_t relative_address;
-    uint8_t* callsite;
-
-    if (target == NULL)
-    {
-        return NULL;
-    }
-
-    callsite = arcane_resolve_call_target((uint8_t*)target, 0, 0);
-    if (callsite == NULL)
-    {
-        return NULL;
-    }
-
-    relative_address = *(int32_t*)((uintptr_t)callsite + 1);
-    g_character_create_ctor_original = (uintptr_t)callsite + 5 + relative_address;
-    if (g_character_create_ctor_original == 0)
-    {
-        return NULL;
-    }
-
-    return arcane_install_call_hook(callsite, arcane_character_create_ctor_hook, 5);
-}
-
-ArcaneJumpHookHandle* arcane_install_character_create_update_hook(void* target)
-{
-    int32_t relative_address;
-    uint8_t* callsite;
-
-    if (target == NULL)
-    {
-        return NULL;
-    }
-
-    callsite = arcane_resolve_call_target((uint8_t*)target, 0, 0);
-    if (callsite == NULL)
-    {
-        return NULL;
-    }
-
-    relative_address = *(int32_t*)((uintptr_t)callsite + 1);
-    g_character_create_update_original = (uintptr_t)callsite + 5 + relative_address;
-    if (g_character_create_update_original == 0)
-    {
-        return NULL;
-    }
-
-    return arcane_install_call_hook(callsite, arcane_character_create_update_hook, 5);
 }
 
 ArcaneJumpHookHandle* arcane_install_motion_skill_event_hook(void* target)

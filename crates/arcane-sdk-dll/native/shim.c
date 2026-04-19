@@ -300,6 +300,39 @@ static DWORD WINAPI arcane_thread_proc(LPVOID param)
     return code;
 }
 
+static void arcane_start_worker_once(void)
+{
+    HANDLE thread_handle = NULL;
+
+    if (InterlockedCompareExchange(&g_worker_started, 1, 0) != 0)
+    {
+        return;
+    }
+
+    if (!GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            (LPCSTR)&FreeNostaleSplash,
+            &g_pinned_module_handle))
+    {
+        g_worker_started = 0;
+        return;
+    }
+
+    thread_handle = CreateThread(NULL, 0, arcane_thread_proc, g_module_handle, 0, NULL);
+    if (thread_handle == NULL)
+    {
+        g_worker_started = 0;
+        if (g_pinned_module_handle != NULL)
+        {
+            FreeLibrary(g_pinned_module_handle);
+            g_pinned_module_handle = NULL;
+        }
+        return;
+    }
+
+    CloseHandle(thread_handle);
+}
+
 static __declspec(noinline) void arcane_show_impl(void)
 {
     if (arcane_should_enable_backend())
@@ -308,15 +341,17 @@ static __declspec(noinline) void arcane_show_impl(void)
         {
             arcane_process_attach(g_module_handle);
         }
-        arcane_show_stock_splash();
     }
     arcane_on_show_nostale_splash(g_module_handle);
+    if (arcane_should_enable_backend())
+    {
+        arcane_start_worker_once();
+        arcane_show_stock_splash();
+    }
 }
 
 static __declspec(noinline) void arcane_free_impl(void)
 {
-    HANDLE thread_handle = NULL;
-
     if (arcane_should_enable_backend())
     {
         if (InterlockedCompareExchange(&g_process_attach_forwarded, 1, 0) == 0)
@@ -324,23 +359,9 @@ static __declspec(noinline) void arcane_free_impl(void)
             arcane_process_attach(g_module_handle);
         }
         arcane_free_stock_splash();
+        arcane_start_worker_once();
     }
     arcane_on_free_nostale_splash(g_module_handle);
-
-    if (InterlockedCompareExchange(&g_worker_started, 1, 0) == 0)
-    {
-        if (GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                (LPCSTR)&FreeNostaleSplash,
-                &g_pinned_module_handle))
-        {
-            thread_handle = CreateThread(NULL, 0, arcane_thread_proc, g_module_handle, 0, NULL);
-            if (thread_handle != NULL)
-            {
-                CloseHandle(thread_handle);
-            }
-        }
-    }
 }
 
 __declspec(dllexport) void __declspec(naked) ShowNostaleSplash(void)

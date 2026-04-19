@@ -67,40 +67,6 @@ deref_depth = 0
 ghidra_func = "FUN_00775b3c"
 offset_in_func = 232
 
-[symbols.CharCreateCtorCallsite]
-resolved_va = 0x00773FC2
-deref_depth = 0
-ghidra_func = "FUN_00773e54"
-offset_in_func = 366
-
-[symbols.CharCreateCardUpdateCallsite]
-resolved_va = 0x0077453F
-deref_depth = 0
-ghidra_func = "FUN_00774538"
-offset_in_func = 7
-
-[symbols.CharCreateLevelFormatDualPrimary]
-resolved_va = 0x0076D034
-deref_depth = 0
-ghidra_func = "FUN_0076c9ac"
-offset_in_func = 2184
-
-[symbols.CharCreateLevelFormatDualSecondary]
-resolved_va = 0x0076D05F
-deref_depth = 0
-ghidra_func = "FUN_0076c9ac"
-offset_in_func = 2227
-
-[symbols.CharCreateLevelFormatSinglePrimary]
-resolved_va = 0x0076D0B2
-deref_depth = 0
-ghidra_func = "FUN_0076c9ac"
-offset_in_func = 2310
-
-[symbols.CharCreateLevelDefaultTextGlobal]
-resolved_va = 0x0078DD34
-deref_depth = 0
-
 [symbols.ColorFog]
 resolved_va = 0x0058BE58
 deref_depth = 2

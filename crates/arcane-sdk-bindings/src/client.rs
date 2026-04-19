@@ -1,5 +1,7 @@
 use crate::manifest::{ClientManifest, ManifestSymbol, SingletonEntry};
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io::Read;
@@ -7,6 +9,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::slice;
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows_sys::Win32::System::Memory::{
@@ -83,6 +86,7 @@ impl ClientBindings {
         Ok(VerifiedClient {
             manifest: self.manifest.clone(),
             executable,
+            cache: Arc::new(VerifiedClientCache::default()),
         })
     }
 }
@@ -91,6 +95,13 @@ impl ClientBindings {
 pub struct VerifiedClient {
     pub manifest: ClientManifest,
     pub executable: CurrentExecutable,
+    cache: Arc<VerifiedClientCache>,
+}
+
+#[derive(Debug, Default)]
+struct VerifiedClientCache {
+    class_vtables: Mutex<HashMap<String, Option<usize>>>,
+    singleton_locations: Mutex<HashMap<String, Option<usize>>>,
 }
 
 impl VerifiedClient {
@@ -115,9 +126,20 @@ impl VerifiedClient {
     }
 
     pub fn resolve_singleton_location(&self, name: &str) -> Option<usize> {
+        let mut cache = self.cache.singleton_locations.lock();
+        if let Some(cached) = cache.get(name) {
+            return *cached;
+        }
+
         let entry = self.manifest.singleton(name)?;
         let vtable = self.resolve_class_vtable(&entry.class_name)?;
-        self.find_global_for_vtable(vtable, entry.indirection)
+        let resolved = self.find_global_for_vtable(vtable, entry.indirection);
+        if let Some(address) = resolved {
+            cache.insert(name.to_owned(), Some(address));
+        } else {
+            cache.remove(name);
+        }
+        resolved
     }
 
     pub fn resolve_singleton(&self, name: &str) -> Option<usize> {
@@ -196,6 +218,11 @@ impl VerifiedClient {
     }
 
     pub fn resolve_class_vtable(&self, class_name: &str) -> Option<usize> {
+        let mut cache = self.cache.class_vtables.lock();
+        if let Some(cached) = cache.get(class_name) {
+            return *cached;
+        }
+
         let class_name_len = u8::try_from(class_name.len()).ok()?;
         let mut pattern = Vec::with_capacity(class_name.len() + 1);
         pattern.push(class_name_len);
@@ -206,7 +233,9 @@ impl VerifiedClient {
         let pattern_address = self.executable.base_address + pattern_offset;
         let metadata_address =
             find_class_metadata_reference(self.executable.base_address, pattern_address)?;
-        self.try_read_pointer(metadata_address)
+        let resolved = self.try_read_pointer(metadata_address);
+        cache.insert(class_name.to_owned(), resolved);
+        resolved
     }
 
     pub fn find_global_for_vtable(&self, vtable: usize, indirection: u8) -> Option<usize> {
@@ -308,6 +337,7 @@ impl VerifiedClient {
             slice::from_raw_parts(section_headers as *const ImageSectionHeader, section_count)
         })
     }
+
 }
 
 #[derive(Debug, Clone)]
@@ -601,15 +631,7 @@ fn is_readable(address: usize, size: usize) -> bool {
     };
     let mut cursor = address;
     while cursor < end {
-        let mut info = MEMORY_BASIC_INFORMATION {
-            BaseAddress: std::ptr::null_mut(),
-            AllocationBase: std::ptr::null_mut(),
-            AllocationProtect: 0,
-            RegionSize: 0,
-            State: 0,
-            Protect: 0,
-            Type: 0,
-        };
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let queried = unsafe {
             VirtualQuery(
                 cursor as *const c_void,

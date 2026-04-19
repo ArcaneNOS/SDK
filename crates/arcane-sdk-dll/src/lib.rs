@@ -5,7 +5,7 @@ use arcane_sdk_addons_example::{
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow, ClientBindings, ClientManifest, ClientPacketGateway, InstalledTrampoline,
-    LayoutValidator, LoginLayoutBindings, StandardInfoBindings,
+    LayoutValidator, StandardInfoBindings,
 };
 use arcane_sdk_features::{
     BattlePassTemplateCatalog, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog,
@@ -13,7 +13,7 @@ use arcane_sdk_features::{
 };
 use arcane_sdk_runtime::{
     KeyBindEvent, LifecycleEvent, PacketDirection, SdkAppBuilder, SdkConfig, SdkEvent,
-    SdkRuntimeHandle, SdkRuntimeRunner, logging,
+    SdkRuntimeHandle, SdkRuntimeRunner, ServiceRegistry, logging,
 };
 use arcane_sdk_security::{InstalledTransportHooks, install_security, install_transport_crypto};
 use once_cell::sync::Lazy;
@@ -69,8 +69,6 @@ static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
 static BOOTSTRAP_LOG_TIMERS: Lazy<ParkingMutex<BTreeMap<PathBuf, Instant>>> =
     Lazy::new(|| ParkingMutex::new(BTreeMap::new()));
-static CHARACTER_CREATE_TEXT_STORAGE: Lazy<ParkingMutex<Vec<u8>>> =
-    Lazy::new(|| ParkingMutex::new(Vec::new()));
 static WING_PRE_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
 static WING_TAIL_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
 
@@ -175,12 +173,6 @@ unsafe extern "C" {
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
-    fn arcane_install_character_create_ctor_hook(
-        target: *mut c_void,
-    ) -> *mut ArcaneJumpHookHandle;
-    fn arcane_install_character_create_update_hook(
-        target: *mut c_void,
-    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_emote_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_wing_pre_resolve_hook(
         target: *mut c_void,
@@ -255,21 +247,6 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
-    unsafe fn install_character_create_ctor(target: *mut c_void) -> anyhow::Result<Self> {
-        let handle = unsafe { arcane_install_character_create_ctor_hook(target) };
-        let handle = NonNull::new(handle)
-            .with_context(|| format!("failed installing character-create ctor hook at {target:p}"))?;
-        Ok(Self { handle })
-    }
-
-    unsafe fn install_character_create_update(target: *mut c_void) -> anyhow::Result<Self> {
-        let handle = unsafe { arcane_install_character_create_update_hook(target) };
-        let handle = NonNull::new(handle).with_context(|| {
-            format!("failed installing character-create update hook at {target:p}")
-        })?;
-        Ok(Self { handle })
-    }
-
     unsafe fn install_emote_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_emote_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -321,8 +298,6 @@ struct NativeHooks {
     _key_bind_release: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
-    _character_create_ctor: Option<InstalledJumpHook>,
-    _character_create_update: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
     _wing_pre_resolve: Option<InstalledJumpHook>,
@@ -359,8 +334,8 @@ struct BootstrapState {
     bootstrap_log_path: PathBuf,
     config: SdkConfig,
     verified_client: Arc<VerifiedClient>,
+    services: ServiceRegistry,
     standard_info_constructor_patch_applied: bool,
-    login_layout_bindings: Option<LoginLayoutBindings>,
 }
 
 #[derive(Default)]
@@ -372,6 +347,7 @@ struct HostState {
     process_attach_seen: bool,
     runtime_enabled: Option<bool>,
     runtime_started: bool,
+    runtime_ready_sent: bool,
     free_phase_complete: bool,
     bootstrap: Option<BootstrapState>,
     nscli_catalog: Option<NscliCatalog>,
@@ -566,6 +542,7 @@ impl ArcaneHost {
             return;
         }
         self.enqueue_or_buffer(QueuedEvent::Lifecycle(LifecycleEvent::FreeNostaleSplash));
+        self.enqueue_runtime_ready_if_possible();
     }
 
     fn forward_packet(&self, direction: PacketDirection, raw: String) {
@@ -640,6 +617,30 @@ impl ArcaneHost {
         }
     }
 
+    fn enqueue_runtime_ready_if_possible(&self) {
+        let (handle, bootstrap_log_path) = {
+            let mut state = self.state.lock().expect("host mutex poisoned");
+            if !state.runtime_started || !state.free_phase_complete || state.runtime_ready_sent {
+                return;
+            }
+            state.runtime_ready_sent = true;
+            (
+                state.runtime_handle.clone(),
+                state
+                    .bootstrap
+                    .as_ref()
+                    .map(|bootstrap| bootstrap.bootstrap_log_path.clone()),
+            )
+        };
+
+        if let Some(handle) = handle {
+            let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeReady);
+        }
+        if let Some(path) = bootstrap_log_path {
+            append_bootstrap_log(&path, "runtime ready signaled");
+        }
+    }
+
     fn prepare_show_phase(&self) -> anyhow::Result<()> {
         let module_handle = {
             let state = self.state.lock().expect("host mutex poisoned");
@@ -700,32 +701,6 @@ impl ArcaneHost {
             .validate_ported_core_layouts()
             .context("ported layout validation failed")?;
 
-        let login_layout_bindings = (config.features.ui.enabled
-            && config.features.ui.login_layout_enabled)
-            .then(|| LoginLayoutBindings::new(verified_client.clone()));
-        if let Some(bindings) = login_layout_bindings.as_ref() {
-            if bindings.patch_character_creation_level_formatter() {
-                let message = "show phase character creation level formatter forced to Lv.56";
-                append_bootstrap_log(&bootstrap_log_path, message);
-                log::info!("{message}");
-            } else {
-                append_bootstrap_log(
-                    &bootstrap_log_path,
-                    "show phase character creation level formatter pending manifest symbols",
-                );
-            }
-        }
-        if patch_character_creation_default_level_text(verified_client.as_ref()) {
-            let message = "show phase character creation default badge text forced to Lv.56";
-            append_bootstrap_log(&bootstrap_log_path, message);
-            log::info!("{message}");
-        } else {
-            append_bootstrap_log(
-                &bootstrap_log_path,
-                "show phase character creation default badge text patch pending manifest symbols",
-            );
-        }
-
         let mut standard_info_constructor_patch_applied = false;
         if config.features.ui.enabled && config.features.ui.standard_info_resize_enabled {
             let standard_info = StandardInfoBindings::new(verified_client.clone());
@@ -747,13 +722,14 @@ impl ArcaneHost {
         install_example_addons(&mut builder, &config);
         install_security(&mut builder, &config);
         let (handle, runner) = builder.build()?;
+        let services = runner.context().services().clone();
 
         let bootstrap = BootstrapState {
             bootstrap_log_path: bootstrap_log_path.clone(),
             config,
             verified_client,
+            services,
             standard_info_constructor_patch_applied,
-            login_layout_bindings,
         };
 
         let mut state = self.state.lock().expect("host mutex poisoned");
@@ -791,35 +767,13 @@ impl ArcaneHost {
                 .context("show phase did not prepare bootstrap state")?;
             append_bootstrap_log(&bootstrap.bootstrap_log_path, "free phase begin");
 
-            let widget_handler = bootstrap
-                .verified_client
-                .resolve_singleton("TLBSWidgetHandler")
-                .context("TLBSWidgetHandler singleton is not available during free phase")?;
-            let scene_manager = bootstrap
-                .verified_client
-                .resolve_singleton("TSceneManager")
-                .context("TSceneManager singleton is not available during free phase")?;
-            let item_data_list = bootstrap
-                .verified_client
-                .resolve_singleton("TNTCItemDataList")
-                .context("TNTCItemDataList singleton is not available during free phase")?;
-            append_bootstrap_log(
-                &bootstrap.bootstrap_log_path,
-                &format!(
-                    "free phase verified singletons TLBSWidgetHandler=0x{widget_handler:08X} TSceneManager=0x{scene_manager:08X} TNTCItemDataList=0x{item_data_list:08X}"
-                ),
-            );
-
-            let runner = state
-                .runtime_runner
-                .as_ref()
-                .context("runtime runner is not prepared")?;
             let install_packet_hooks = should_install_packet_hooks(&bootstrap.config);
+            let services = bootstrap.services.clone();
 
             let packet_gateway = if install_packet_hooks {
                 let gateway = ClientPacketGateway::from_client(bootstrap.verified_client.as_ref())
                     .context("failed preparing packet gateway")?;
-                runner.context().services().insert(gateway.clone());
+                services.insert(gateway.clone());
                 Some(gateway)
             } else {
                 append_bootstrap_log(
@@ -832,8 +786,8 @@ impl ArcaneHost {
             let motion_dispatcher = if bootstrap.config.addons.motion_emote.enabled {
                 match (
                     packet_gateway.clone(),
-                    runner.context().services().get::<PlayerCharacterState>(),
-                    runner.context().services().get::<MotionEmoteCatalog>(),
+                    services.get::<PlayerCharacterState>(),
+                    services.get::<MotionEmoteCatalog>(),
                 ) {
                     (Some(packet_gateway), Some(player_state), Some(motion_catalog)) => {
                         let client = MotionEmoteClient::new(
@@ -843,8 +797,8 @@ impl ArcaneHost {
                         );
                         let dispatcher =
                             MotionEmoteDispatcher::new(client.clone(), motion_catalog.hotkeys());
-                        runner.context().services().insert(client);
-                        runner.context().services().insert(dispatcher.clone());
+                        services.insert(client);
+                        services.insert(dispatcher.clone());
                         Some(dispatcher)
                     }
                     _ => {
@@ -858,29 +812,19 @@ impl ArcaneHost {
                 None
             };
 
-            let nscli_catalog = runner
-                .context()
-                .services()
+            let nscli_catalog = services
                 .get::<NscliCatalog>()
                 .map(|service| service.as_ref().clone());
-            let motion_client = runner
-                .context()
-                .services()
+            let motion_client = services
                 .get::<MotionEmoteClient>()
                 .map(|service| service.as_ref().clone());
-            let battle_pass_templates = runner
-                .context()
-                .services()
+            let battle_pass_templates = services
                 .get::<BattlePassTemplateCatalog>()
                 .map(|service| service.as_ref().clone());
-            let role_display_catalog = runner
-                .context()
-                .services()
+            let role_display_catalog = services
                 .get::<RoleDisplayCatalog>()
                 .map(|service| service.as_ref().clone());
-            let wing_display_catalog = runner
-                .context()
-                .services()
+            let wing_display_catalog = services
                 .get::<WingDisplayCatalog>()
                 .map(|service| service.as_ref().clone());
 
@@ -912,10 +856,6 @@ impl ArcaneHost {
                     .role_name_override_enabled,
             bootstrap.config.features.ui.enabled
                 && bootstrap.config.features.ui.standard_info_resize_enabled,
-            bootstrap.config.features.ui.enabled
-                && bootstrap.config.features.ui.login_layout_enabled,
-            bootstrap.config.features.ui.enabled
-                && bootstrap.config.features.ui.login_layout_enabled,
             motion_client.is_some(),
             motion_client.is_some(),
             false,
@@ -939,7 +879,20 @@ impl ArcaneHost {
             ROLE_DISPLAY_RUNTIME.clear();
         }
         if let Some(catalog) = nscli_catalog.as_ref() {
-            capture_live_nscli_list_if_present(bootstrap.verified_client.as_ref(), catalog);
+            let client = bootstrap.verified_client.clone();
+            let catalog = catalog.clone();
+            let bootstrap_log_path = bootstrap.bootstrap_log_path.clone();
+            thread::spawn(move || {
+                let started = Instant::now();
+                capture_live_nscli_list_if_present(client.as_ref(), &catalog);
+                append_bootstrap_log(
+                    &bootstrap_log_path,
+                    &format!(
+                        "background NScli catalog capture finished in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                );
+            });
         }
         if let Some(catalog) = battle_pass_templates
             .as_ref()
@@ -985,39 +938,10 @@ impl ArcaneHost {
         }
 
         if bootstrap.config.features.ui.login_layout_enabled {
-            if let Some(bindings) = bootstrap.login_layout_bindings.as_ref() {
-                match bindings.patch_login_server_select_layout() {
-                    Some(result) => {
-                        let message = format!(
-                            "free phase login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
-                            result.widget_address,
-                            result.removed_count,
-                            result.centered_count,
-                            result.delta_x,
-                            result.target_center_x
-                        );
-                        append_bootstrap_log(&bootstrap.bootstrap_log_path, &message);
-                        log::info!("{message}");
-                    }
-                    None => {
-                        append_bootstrap_log(
-                            &bootstrap.bootstrap_log_path,
-                            "free phase login layout patch pending target widget",
-                        );
-                    }
-                }
-
-                if let Some(result) = bindings.patch_character_creation_level_text() {
-                    if result.patched_count != 0 {
-                        let message = format!(
-                            "free phase character creation text patched widget=0x{:08X} updated={}",
-                            result.widget_address, result.patched_count
-                        );
-                        append_bootstrap_log(&bootstrap.bootstrap_log_path, &message);
-                        log::info!("{message}");
-                    }
-                }
-            }
+            append_bootstrap_log(
+                &bootstrap.bootstrap_log_path,
+                "free phase login layout deferred to runtime",
+            );
         }
 
         if bootstrap.config.features.ui.standard_info_resize_enabled
@@ -1077,63 +1001,68 @@ impl ArcaneHost {
             return Ok(());
         }
 
-        let mut pre_runtime_login_layout_logged = false;
-        let mut pre_runtime_character_create_logged = false;
-        let mut wait_for_free_phase = || -> Option<(PathBuf, SdkRuntimeHandle, SdkRuntimeRunner, VecDeque<QueuedEvent>)> {
+        let wait_for_runtime_bootstrap =
+            || -> Option<(PathBuf, SdkRuntimeHandle, SdkRuntimeRunner, VecDeque<QueuedEvent>, bool)> {
             for _ in 0..500 {
-                let bootstrap = {
+                let has_bootstrap = {
                     let mut state = self.state.lock().expect("host mutex poisoned");
-                    if let (Some(bootstrap), true, Some(handle), Some(runner)) = (
+                    if let (Some(bootstrap), Some(handle), Some(runner)) = (
                         state.bootstrap.clone(),
-                        state.free_phase_complete,
                         state.runtime_handle.clone(),
                         state.runtime_runner.take(),
                     ) {
                         let pending_events = std::mem::take(&mut state.pending_events);
                         state.runtime_started = true;
+                        let free_phase_complete = state.free_phase_complete;
                         return Some((
                             bootstrap.bootstrap_log_path.clone(),
                             handle,
                             runner,
                             pending_events,
+                            free_phase_complete,
                         ));
                     }
-                    state.bootstrap.clone()
+                    state.bootstrap.is_some()
                 };
 
-                if let Some(bootstrap) = bootstrap.as_ref() {
-                    self.apply_pre_runtime_ui_patches(
-                        bootstrap,
-                        &mut pre_runtime_login_layout_logged,
-                        &mut pre_runtime_character_create_logged,
-                    );
+                if has_bootstrap {
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
+
                 thread::sleep(Duration::from_millis(10));
             }
             None
         };
 
-        let (bootstrap_log_path, handle, runner, pending_events) = {
-            wait_for_free_phase()
-                .context("free phase was not completed before main thread start")?
+        let (bootstrap_log_path, handle, runner, pending_events, free_phase_complete) = {
+            wait_for_runtime_bootstrap()
+                .context("show phase was not completed before main thread start")?
         };
-
-        append_bootstrap_log(
-            &bootstrap_log_path,
-            "main thread waiting 50 ms before entering runtime loop",
-        );
-        thread::sleep(Duration::from_millis(50));
 
         for event in pending_events {
             let _ = dispatch_event(&handle, event);
         }
         let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeStarted);
-        let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeReady);
+        if free_phase_complete {
+            {
+                let mut state = self.state.lock().expect("host mutex poisoned");
+                state.runtime_ready_sent = true;
+            }
+            let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeReady);
+            append_bootstrap_log(&bootstrap_log_path, "runtime ready signaled");
+        } else {
+            append_bootstrap_log(
+                &bootstrap_log_path,
+                "runtime started before free phase completion; waiting to signal ready",
+            );
+        }
         append_bootstrap_log(&bootstrap_log_path, "runtime loop starting");
 
         let result = runner.run();
         let mut state = self.state.lock().expect("host mutex poisoned");
         state.runtime_started = false;
+        state.runtime_ready_sent = false;
         state.free_phase_complete = false;
         state.bootstrap = None;
         state.runtime_handle = None;
@@ -1151,53 +1080,6 @@ impl ArcaneHost {
         BATTLE_PASS_RUNTIME.clear();
         append_bootstrap_log(&bootstrap_log_path, "runtime shut down");
         result
-    }
-
-    fn apply_pre_runtime_ui_patches(
-        &self,
-        bootstrap: &BootstrapState,
-        login_layout_logged: &mut bool,
-        character_create_logged: &mut bool,
-    ) {
-        if !bootstrap.config.features.ui.enabled
-            || !bootstrap.config.features.ui.login_layout_enabled
-        {
-            return;
-        }
-
-        let Some(bindings) = bootstrap.login_layout_bindings.as_ref() else {
-            return;
-        };
-
-        if let Some(result) = bindings.patch_login_server_select_layout() {
-            if !*login_layout_logged {
-                append_bootstrap_log(
-                    &bootstrap.bootstrap_log_path,
-                    &format!(
-                        "pre-runtime login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
-                        result.widget_address,
-                        result.removed_count,
-                        result.centered_count,
-                        result.delta_x,
-                        result.target_center_x
-                    ),
-                );
-                *login_layout_logged = true;
-            }
-        }
-
-        if let Some(result) = bindings.patch_character_creation_level_text() {
-            if result.patched_count != 0 && !*character_create_logged {
-                append_bootstrap_log(
-                    &bootstrap.bootstrap_log_path,
-                    &format!(
-                        "pre-runtime character creation text patched widget=0x{:08X} updated={}",
-                        result.widget_address, result.patched_count
-                    ),
-                );
-                *character_create_logged = true;
-            }
-        }
     }
 
     fn runtime_enabled(&self) -> bool {
@@ -1336,8 +1218,6 @@ fn install_native_hooks(
     install_battle_pass_render: bool,
     install_role_name_draw: bool,
     install_standard_info_ctor: bool,
-    install_character_create_ctor: bool,
-    install_character_create_update: bool,
     install_motion_dispatch: bool,
     install_motion_skill_event: bool,
     install_custom_emote_dispatch: bool,
@@ -1521,38 +1401,6 @@ fn install_native_hooks(
         None
     };
 
-    let character_create_ctor = if install_character_create_ctor {
-        let target = client
-            .resolve_symbol("CharCreateCtorCallsite")
-            .context("manifest is missing CharCreateCtorCallsite")?;
-        match unsafe { InstalledJumpHook::install_character_create_ctor(target as *mut c_void) } {
-            Ok(hook) => Some(hook),
-            Err(error) => {
-                log::warn!(
-                    "Character-create ctor hook unavailable at 0x{target:08X}: {error:#}"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let character_create_update = if install_character_create_update {
-        let target = client
-            .resolve_symbol("CharCreateCardUpdateCallsite")
-            .context("manifest is missing CharCreateCardUpdateCallsite")?;
-        match unsafe { InstalledJumpHook::install_character_create_update(target as *mut c_void) } {
-            Ok(hook) => Some(hook),
-            Err(error) => {
-                log::warn!("Character-create update hook unavailable at 0x{target:08X}: {error:#}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     let motion_skill_event = if install_motion_skill_event {
         log::warn!(
             "Motion skill event hook disabled pending live-client revalidation of the fastcall register contract"
@@ -1614,8 +1462,6 @@ fn install_native_hooks(
         _key_bind_release: key_bind_release,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
-        _character_create_ctor: character_create_ctor,
-        _character_create_update: character_create_update,
         _motion_skill_event: motion_skill_event,
         _custom_emote_dispatch: custom_emote_dispatch,
         _wing_pre_resolve: wing_pre_resolve,
@@ -1695,9 +1541,6 @@ unsafe fn populate_nscli_catalog(catalog: &NscliCatalog, list: *const RawNscliLi
 
         let vnum = unsafe { (*entry).vnum };
         let value = unsafe { (*entry).value as *mut c_char };
-        if !value.is_null() {
-            let _ = unsafe { patch_character_creation_nscli_value(vnum, value) };
-        }
         let text = if value.is_null() {
             String::new()
         } else {
@@ -1707,27 +1550,6 @@ unsafe fn populate_nscli_catalog(catalog: &NscliCatalog, list: *const RawNscliLi
         };
         catalog.insert(vnum, text);
     }
-}
-
-unsafe fn patch_character_creation_nscli_value(vnum: i32, value: *mut c_char) -> bool {
-    const CHARACTER_CREATE_DESCRIPTION_VNUMS: [i32; 4] = [4994, 4996, 4998, 5000];
-
-    if !CHARACTER_CREATE_DESCRIPTION_VNUMS.contains(&vnum) {
-        return false;
-    }
-
-    let Ok(text) = unsafe { CStr::from_ptr(value) }.to_str() else {
-        return false;
-    };
-    let Some(index) = text.find("%d") else {
-        return false;
-    };
-
-    unsafe {
-        *value.add(index) = b'5' as c_char;
-        *value.add(index + 1) = b'6' as c_char;
-    }
-    true
 }
 
 #[unsafe(no_mangle)]
@@ -1813,29 +1635,6 @@ fn store_delphi_ansi_text(storage: &mut Vec<u8>, text: &str) -> *const c_char {
     storage.extend_from_slice(bytes);
     storage.push(0);
     unsafe { storage.as_ptr().add(size_of::<u32>()) as *const c_char }
-}
-
-fn patch_character_creation_default_level_text(client: &VerifiedClient) -> bool {
-    let Some(assign_addr) = client.resolve_symbol("BattlePassAnsiAssign") else {
-        return false;
-    };
-    let Some(global_slot_location) =
-        client.resolve_symbol_location("CharCreateLevelDefaultTextGlobal")
-    else {
-        return false;
-    };
-    let Some(destination) = client.try_read_value::<usize>(global_slot_location) else {
-        return false;
-    };
-    if destination == 0 {
-        return false;
-    }
-
-    let mut storage = CHARACTER_CREATE_TEXT_STORAGE.lock();
-    let delphi_text = store_delphi_ansi_text(&mut storage, "Lv.56");
-    unsafe {
-        arcane_native_assign_ansi_string(assign_addr as *mut c_void, destination, delphi_text) != 0
-    }
 }
 
 fn role_lookup_candidates(raw_role: u16) -> [u16; 4] {
@@ -2392,28 +2191,6 @@ pub extern "C" fn arcane_post_create_standard_info_widget(widget: *mut c_void) {
             );
         }
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn arcane_post_update_character_create_widget(widget: *mut c_void) {
-    let verified_client = {
-        let state = HOST.state.lock().expect("host mutex poisoned");
-        state
-            .bootstrap
-            .as_ref()
-            .map(|bootstrap| bootstrap.verified_client.clone())
-    };
-    let Some(verified_client) = verified_client else {
-        return;
-    };
-
-    let widget = widget as usize;
-    if widget == 0 {
-        return;
-    }
-
-    let bindings = LoginLayoutBindings::new(verified_client);
-    let _ = bindings.patch_character_creation_widget(widget);
 }
 
 #[unsafe(no_mangle)]

@@ -19,8 +19,8 @@ pub use manifest::{
     SingletonEntry,
 };
 pub use ui::{
-    CharacterCreationPatchResult, LoginLayoutBindings, LoginLayoutPatchResult,
-    StandardInfoBindings, StandardInfoPatchResult, WidgetBorder,
+    LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
+    WidgetBorder,
 };
 
 #[cfg(windows)]

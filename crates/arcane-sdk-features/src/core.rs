@@ -1,6 +1,6 @@
 use arcane_sdk_bindings::{
-    CharacterCreationPatchResult, LoginLayoutBindings, LoginLayoutPatchResult,
-    StandardInfoBindings, StandardInfoPatchResult, VerifiedClient,
+    LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
+    VerifiedClient,
 };
 use arcane_sdk_runtime::{
     DiscordFeatureConfig, GameContext, UiFeatureConfig, default_ini_candidates,
@@ -277,23 +277,39 @@ impl PlayerCharacterState {
         snapshot.instance_address = None;
         snapshot.character_id = None;
 
-        if snapshot.singleton_address.is_none() {
-            snapshot.singleton_address =
-                self.client.resolve_singleton_location("TPlayerObjManager");
+        for _ in 0..2 {
+            if snapshot.singleton_address.is_none() {
+                snapshot.singleton_address =
+                    self.client.resolve_singleton_location("TPlayerObjManager");
+            }
+
+            let Some(singleton_address) = snapshot.singleton_address else {
+                return;
+            };
+            let Some(instance_address) = self
+                .client
+                .follow_indirection_checked(singleton_address, self.singleton_indirection)
+            else {
+                snapshot.singleton_address = None;
+                continue;
+            };
+
+            snapshot.instance_address = Some(instance_address);
+            let Some(character_id) = self.client.try_read_value::<i32>(instance_address + 0x24)
+            else {
+                snapshot.singleton_address = None;
+                snapshot.instance_address = None;
+                continue;
+            };
+
+            if character_id > 0 {
+                snapshot.character_id = Some(character_id);
+                return;
+            }
+
+            snapshot.singleton_address = None;
+            snapshot.instance_address = None;
         }
-
-        let Some(singleton_address) = snapshot.singleton_address else {
-            return;
-        };
-        let Some(instance_address) = self
-            .client
-            .follow_indirection_checked(singleton_address, self.singleton_indirection)
-        else {
-            return;
-        };
-
-        snapshot.instance_address = Some(instance_address);
-        snapshot.character_id = self.client.try_read_value::<i32>(instance_address + 0x24);
     }
 
     pub fn snapshot(&self) -> PlayerCharacterSnapshot {
@@ -686,10 +702,6 @@ impl UiFeature {
             Some(result) => self.record_login_layout_success(result),
             None => self.record_login_layout_idle(),
         }
-
-        if let Some(result) = bindings.patch_character_creation_level_text() {
-            self.record_character_creation_patch_success(result);
-        }
     }
 
     fn record_login_layout_success(&mut self, result: LoginLayoutPatchResult) {
@@ -713,16 +725,6 @@ impl UiFeature {
             log::debug!("Login layout target widget is no longer present");
         }
         self.state.snapshot.write().login_layout_active = false;
-    }
-
-    fn record_character_creation_patch_success(&mut self, result: CharacterCreationPatchResult) {
-        if result.patched_count != 0 {
-            log::info!(
-                "Character creation text patched widget=0x{:08X} updated={}",
-                result.widget_address,
-                result.patched_count
-            );
-        }
     }
 
     fn apply_standard_info_patch(&mut self) {
@@ -780,9 +782,6 @@ impl Feature for UiFeature {
         }
         if self.config.login_layout_enabled {
             let bindings = LoginLayoutBindings::new(ctx.client().clone());
-            if bindings.patch_character_creation_level_formatter() {
-                log::info!("Character creation level formatter forced to Lv.56");
-            }
             self.login_layout.bindings = Some(bindings);
             ctx.schedule_in(LOGIN_LAYOUT_PATCH_KEY, Duration::ZERO)?;
         }
