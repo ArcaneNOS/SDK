@@ -67,6 +67,22 @@ deref_depth = 0
 ghidra_func = "FUN_00775b3c"
 offset_in_func = 232
 
+[symbols.CharCreateCtorLevel80Literal]
+resolved_va = 0x00769A4C
+deref_depth = 0
+
+[symbols.CharCreateCtorLevel81Literal]
+resolved_va = 0x00769A5C
+deref_depth = 0
+
+[symbols.CharCreateRefreshLevel80Literal]
+resolved_va = 0x0076A098
+deref_depth = 0
+
+[symbols.CharCreateRefreshLevel81Literal]
+resolved_va = 0x0076A0A8
+deref_depth = 0
+
 [symbols.ColorFog]
 resolved_va = 0x0058BE58
 deref_depth = 2

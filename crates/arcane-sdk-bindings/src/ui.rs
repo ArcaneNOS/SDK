@@ -109,6 +109,12 @@ pub struct StandardInfoPatchResult {
     pub grown_widget_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterCreationBadgeLiteralPatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+}
+
 #[derive(Clone)]
 pub struct LoginLayoutBindings {
     client: Arc<VerifiedClient>,
@@ -402,6 +408,94 @@ impl LoginLayoutBindings {
         border.bot_right_y += inc_y;
         self.write_border(widget, border)
     }
+}
+
+#[derive(Clone)]
+pub struct CharacterCreationBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl CharacterCreationBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn patch_level_badge_literals_to_56(
+        &self,
+    ) -> Option<CharacterCreationBadgeLiteralPatchResult> {
+        const TARGETS: [(&str, &str); 4] = [
+            ("CharCreateCtorLevel80Literal", "Lv.80"),
+            ("CharCreateCtorLevel81Literal", "Lv.81"),
+            ("CharCreateRefreshLevel80Literal", "Lv.80"),
+            ("CharCreateRefreshLevel81Literal", "Lv.81"),
+        ];
+
+        let mut patched_count = 0usize;
+        let mut already_patched_count = 0usize;
+        for (symbol, expected) in TARGETS {
+            match self.patch_utf16_literal(symbol, expected, "Lv.56")? {
+                Utf16LiteralPatchState::Patched => patched_count += 1,
+                Utf16LiteralPatchState::AlreadyPatched => already_patched_count += 1,
+            }
+        }
+
+        Some(CharacterCreationBadgeLiteralPatchResult {
+            patched_count,
+            already_patched_count,
+        })
+    }
+
+    fn patch_utf16_literal(
+        &self,
+        symbol: &str,
+        expected: &str,
+        desired: &str,
+    ) -> Option<Utf16LiteralPatchState> {
+        let address = self.client.resolve_symbol_location(symbol)?;
+
+        let expected = Self::encode_utf16_literal(expected);
+        let desired = Self::encode_utf16_literal(desired);
+        if expected.len() != desired.len() {
+            return None;
+        }
+
+        let mut current = vec![0u16; expected.len()];
+        for (index, slot) in current.iter_mut().enumerate() {
+            *slot = self
+                .client
+                .try_read_value::<u16>(address + index * size_of::<u16>())?;
+        }
+
+        if current == desired {
+            return Some(Utf16LiteralPatchState::AlreadyPatched);
+        }
+        if current != expected {
+            return None;
+        }
+
+        let mut bytes = Vec::with_capacity(desired.len() * size_of::<u16>());
+        for code_unit in desired {
+            bytes.extend_from_slice(&code_unit.to_le_bytes());
+        }
+
+        if !unsafe { patch_memory(address, &bytes) } {
+            return None;
+        }
+
+        Some(Utf16LiteralPatchState::Patched)
+    }
+
+    fn encode_utf16_literal(text: &str) -> Vec<u16> {
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Utf16LiteralPatchState {
+    Patched,
+    AlreadyPatched,
 }
 
 const STANDARD_INFO_DEFAULT_WIDTH: i16 = 0x251;
@@ -2287,32 +2381,36 @@ impl StandardInfoBindings {
     }
 
     unsafe fn patch_memory(&self, address: usize, bytes: &[u8]) -> bool {
-        let mut old_protect = 0;
-        if unsafe {
-            VirtualProtect(
-                address as *const _,
-                bytes.len(),
-                PAGE_EXECUTE_READWRITE,
-                &mut old_protect,
-            )
-        } == 0
-        {
-            return false;
-        }
-
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
-        }
-
-        let mut restore_protect = 0;
-        let _ = unsafe {
-            VirtualProtect(
-                address as *const _,
-                bytes.len(),
-                old_protect,
-                &mut restore_protect,
-            )
-        };
-        true
+        unsafe { patch_memory(address, bytes) }
     }
+}
+
+unsafe fn patch_memory(address: usize, bytes: &[u8]) -> bool {
+    let mut old_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            address as *const _,
+            bytes.len(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old_protect,
+        )
+    } == 0
+    {
+        return false;
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+    }
+
+    let mut restore_protect = 0;
+    let _ = unsafe {
+        VirtualProtect(
+            address as *const _,
+            bytes.len(),
+            old_protect,
+            &mut restore_protect,
+        )
+    };
+    true
 }

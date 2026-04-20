@@ -4,8 +4,8 @@ use arcane_sdk_addons_example::{
 };
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
-    BattlePassMissionRow, ClientBindings, ClientManifest, ClientPacketGateway, InstalledTrampoline,
-    LayoutValidator, StandardInfoBindings,
+    BattlePassMissionRow, CharacterCreationBindings, ClientBindings, ClientManifest,
+    ClientPacketGateway, InstalledTrampoline, LayoutValidator, StandardInfoBindings,
 };
 use arcane_sdk_features::{
     BattlePassTemplateCatalog, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog,
@@ -700,6 +700,23 @@ impl ArcaneHost {
         LayoutValidator::new(verified_client.manifest())
             .validate_ported_core_layouts()
             .context("ported layout validation failed")?;
+
+        if config.features.ui.enabled {
+            let character_creation = CharacterCreationBindings::new(verified_client.clone());
+            if let Some(result) = character_creation.patch_level_badge_literals_to_56() {
+                let message = format!(
+                    "show phase character creation badge literals forced to Lv.56 patched={} already_patched={}",
+                    result.patched_count, result.already_patched_count
+                );
+                append_bootstrap_log(&bootstrap_log_path, &message);
+                log::info!("{message}");
+            } else {
+                append_bootstrap_log(
+                    &bootstrap_log_path,
+                    "show phase character creation badge literal patch pending manifest symbols or literal mismatch",
+                );
+            }
+        }
 
         let mut standard_info_constructor_patch_applied = false;
         if config.features.ui.enabled && config.features.ui.standard_info_resize_enabled {
