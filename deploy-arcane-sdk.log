@@ -33,3 +33,11 @@
 [2026-04-19 21:25:11] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (3446272 bytes) -> C:\Arcane\EWSF.EWS
 [2026-04-19 21:25:11] Deployed C:\Users\Erwann\Documents\SDK\manifests\client.toml (14229 bytes) -> C:\Arcane\manifests\client.toml
 [2026-04-19 21:25:11] Arcane SDK deployment finished.
+[2026-04-19 23:24:41] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 23:25:21] Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.
+[2026-04-19 23:26:12] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (3452928 bytes) -> C:\Arcane\EWSF.EWS
+[2026-04-19 23:26:12] Deployed C:\Users\Erwann\Documents\SDK\manifests\client.toml (14229 bytes) -> C:\Arcane\manifests\client.toml
+[2026-04-19 23:26:12] Arcane SDK deployment finished.
+[2026-04-19 23:26:12] Deployed C:\Users\Erwann\Documents\SDK\target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll (3452928 bytes) -> C:\Arcane\EWSF.EWS
+[2026-04-19 23:26:12] Deployed C:\Users\Erwann\Documents\SDK\manifests\client.toml (14229 bytes) -> C:\Arcane\manifests\client.toml
+[2026-04-19 23:26:12] Arcane SDK deployment finished.

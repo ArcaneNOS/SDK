@@ -1,4 +1,4 @@
-use crate::aead::SessionAead;
+use crate::aead::{DirectionalKeyMaterial, SessionAead};
 use anyhow::Context;
 use hkdf::Hkdf;
 use once_cell::sync::Lazy;
@@ -15,7 +15,7 @@ use std::slice;
 use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Networking::WinSock::{
     FD_SET, INVALID_SOCKET, SEND_RECV_FLAGS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, TIMEVAL,
-    WSAEWOULDBLOCK, WSAGetLastError, getpeername, getsockname, select,
+    WSAEWOULDBLOCK, WSAGetLastError, WSASetLastError, MSG_PEEK, getpeername, getsockname, select,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAKEY_BLOB,
@@ -30,11 +30,17 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 const SEND_WRAPPER_CALL_OFFSETS: &[usize] = &[0x29, 0x5F];
 const RECV_WRAPPER_CALL_OFFSETS: &[usize] = &[0x28];
 const RAW_BUFFER_CAPACITY: usize = 0x10000;
-const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 16;
-const HANDSHAKE_MAGIC: &[u8; 4] = b"KEYS";
-const HANDSHAKE_ACK: &[u8; 8] = b"KEYVALID";
-const HKDF_SALT: &[u8] = b"NostaleAEAD-v2";
-const HKDF_INFO: &[u8] = b"session-key";
+const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 24;
+const SERVER_HELLO_MAGIC: &[u8; 4] = b"ATS1";
+const CLIENT_HELLO_MAGIC: &[u8; 4] = b"ATC1";
+const HANDSHAKE_ACK: &[u8; 4] = b"ATA1";
+const SERVER_HELLO_SIZE: usize = 4 + 32 + 64;
+const CLIENT_HELLO_SIZE: usize = 4 + 256;
+const HKDF_SALT: &[u8] = b"ArcaneTransport-v3";
+const CLIENT_TO_SERVER_KEY_INFO: &[u8] = b"arcane-transport-v3/c2s/key";
+const SERVER_TO_CLIENT_KEY_INFO: &[u8] = b"arcane-transport-v3/s2c/key";
+const CLIENT_TO_SERVER_NONCE_INFO: &[u8] = b"arcane-transport-v3/c2s/nonce";
+const SERVER_TO_CLIENT_NONCE_INFO: &[u8] = b"arcane-transport-v3/s2c/nonce";
 
 const RSA_MODULUS: [u8; 256] = [
     0xC0, 0x72, 0x70, 0x62, 0x96, 0x8B, 0xF4, 0xC0, 0x47, 0x47, 0x1C, 0xCD, 0x2D, 0x99, 0x9B, 0xFA,
@@ -61,7 +67,6 @@ type SendFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PCSTR, i32, SEND_RECV_FLAGS) -> i32;
 type RecvFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PSTR, i32, SEND_RECV_FLAGS) -> i32;
-
 static TRANSPORT: Lazy<Mutex<TransportRuntime>> =
     Lazy::new(|| Mutex::new(TransportRuntime::default()));
 pub struct InstalledTransportHooks {
@@ -154,6 +159,12 @@ struct GeneratedEcdhKey {
     public_xy: [u8; 64],
 }
 
+#[derive(Clone, Copy)]
+struct DerivedSessionKeys {
+    client_to_server: DirectionalKeyMaterial,
+    server_to_client: DirectionalKeyMaterial,
+}
+
 pub fn install_transport_crypto(
     send_wrapper: usize,
     recv_wrapper: usize,
@@ -195,7 +206,6 @@ pub fn install_transport_crypto(
 
     let original_send = unsafe { transmute::<usize, SendFn>(real_send) };
     let original_recv = unsafe { transmute::<usize, RecvFn>(real_recv) };
-
     {
         let mut runtime = TRANSPORT.lock();
         runtime.original_send = Some(original_send);
@@ -219,85 +229,53 @@ impl ConnectionState {
         if socket != self.last_socket {
             self.reset_for_socket(socket, peer, local);
             log::debug!(
-                "Transport AEAD reset for socket=0x{socket:08X}, peer_port={}, local_port={}, peer_known={}, local_known={}",
+                "Transport AEAD reset for new socket=0x{socket:08X}, peer_port={}, local_port={}",
                 peer.as_ref()
                     .map(|peer| u16::from_be(peer.port))
                     .unwrap_or_default(),
                 local
                     .as_ref()
                     .map(|local| u16::from_be(local.port))
-                    .unwrap_or_default(),
-                peer.is_some(),
-                local.is_some()
+                    .unwrap_or_default()
             );
             return;
         }
 
+        self.update_socket_metadata(peer, local);
+    }
+
+    fn update_socket_metadata(&mut self, peer: Option<PeerInfo>, local: Option<PeerInfo>) {
         if let Some(local) = local {
             if !self.last_local_known {
                 self.last_local_known = true;
                 self.last_local_addr = local.addr;
                 self.last_local_port = local.port;
             } else if local.addr != self.last_local_addr || local.port != self.last_local_port {
-                log::warn!(
-                    "Transport AEAD local endpoint changed on socket=0x{socket:08X} (old_port={}, new_port={}); resetting session",
+                log::debug!(
+                    "Transport AEAD local endpoint updated (old_port={}, new_port={}); keeping live session",
                     u16::from_be(self.last_local_port),
                     u16::from_be(local.port)
                 );
-                self.reset_for_socket(socket, peer, Some(local));
-                return;
+                self.last_local_addr = local.addr;
+                self.last_local_port = local.port;
             }
         }
 
-        let Some(peer) = peer else {
-            return;
-        };
-
-        if !self.last_peer_known {
-            self.last_peer_known = true;
-            self.last_peer_addr = peer.addr;
-            self.last_peer_port = peer.port;
-            log::info!(
-                "Transport AEAD adopted peer info for socket=0x{socket:08X}, port={} without resetting the live session",
-                u16::from_be(peer.port)
-            );
-            return;
-        }
-
-        if peer.addr != self.last_peer_addr || peer.port != self.last_peer_port {
-            if self.should_preserve_session_for_peer_change(peer, local) {
-                let old_port = u16::from_be(self.last_peer_port);
-                let new_port = u16::from_be(peer.port);
+        if let Some(peer) = peer {
+            if !self.last_peer_known {
+                self.last_peer_known = true;
                 self.last_peer_addr = peer.addr;
                 self.last_peer_port = peer.port;
-                log::info!(
-                    "Transport AEAD tolerated proxy port flip on socket=0x{socket:08X} (old_port={old_port}, new_port={new_port}); keeping live session"
+            } else if peer.addr != self.last_peer_addr || peer.port != self.last_peer_port {
+                log::debug!(
+                    "Transport AEAD peer endpoint updated (old_port={}, new_port={}); keeping live session",
+                    u16::from_be(self.last_peer_port),
+                    u16::from_be(peer.port)
                 );
-                return;
+                self.last_peer_addr = peer.addr;
+                self.last_peer_port = peer.port;
             }
-
-            log::warn!(
-                "Transport AEAD peer changed on socket=0x{socket:08X} (old_port={}, new_port={}); resetting session",
-                u16::from_be(self.last_peer_port),
-                u16::from_be(peer.port)
-            );
-            self.reset_for_socket(socket, Some(peer), local);
         }
-    }
-
-    fn should_preserve_session_for_peer_change(
-        &self,
-        peer: PeerInfo,
-        local: Option<PeerInfo>,
-    ) -> bool {
-        if !self.handshake_done || self.session.is_none() || peer.addr != self.last_peer_addr {
-            return false;
-        }
-
-        local.is_none_or(|local| {
-            !self.last_local_known
-                || (local.addr == self.last_local_addr && local.port == self.last_local_port)
-        })
     }
 
     fn reset_for_socket(
@@ -341,6 +319,7 @@ impl ConnectionState {
         &mut self,
         output: windows_sys::core::PSTR,
         requested_len: usize,
+        consume: bool,
     ) -> Option<i32> {
         if self.recv_plain_off >= self.recv_plain_len {
             return None;
@@ -355,10 +334,12 @@ impl ConnectionState {
                 to_copy,
             );
         }
-        self.recv_plain_off += to_copy;
-        if self.recv_plain_off >= self.recv_plain_len {
-            self.recv_plain_off = 0;
-            self.recv_plain_len = 0;
+        if consume {
+            self.recv_plain_off += to_copy;
+            if self.recv_plain_off >= self.recv_plain_len {
+                self.recv_plain_off = 0;
+                self.recv_plain_len = 0;
+            }
         }
         Some(to_copy as i32)
     }
@@ -399,25 +380,163 @@ impl ConnectionState {
             )
     }
 
-    fn find_recv_resync_offset(&self) -> Option<(usize, usize)> {
-        let session = self.session.as_ref()?.clone();
-        if self.recv_raw_len < 2 + 16 {
+    fn begins_with_server_hello(&self) -> bool {
+        self.recv_raw_len >= SERVER_HELLO_SIZE
+            && self.recv_raw_buf[..SERVER_HELLO_MAGIC.len()] == *SERVER_HELLO_MAGIC
+    }
+
+    fn take_buffered_server_hello(&mut self) -> Option<[u8; SERVER_HELLO_SIZE]> {
+        if !self.begins_with_server_hello() {
             return None;
         }
 
-        for skip in 1..=self.recv_raw_len.saturating_sub(2 + 16) {
-            let candidate = &self.recv_raw_buf[skip..self.recv_raw_len];
-            let BufferedFrameState::Complete(total) = classify_buffered_frame(candidate) else {
-                continue;
+        let mut hello = [0u8; SERVER_HELLO_SIZE];
+        hello.copy_from_slice(&self.recv_raw_buf[..SERVER_HELLO_SIZE]);
+        self.drop_raw_prefix(SERVER_HELLO_SIZE);
+        Some(hello)
+    }
+
+    fn peek_ciphertext_plaintext(
+        &self,
+        original_recv: RecvFn,
+        socket: SOCKET,
+        requested_len: usize,
+    ) -> anyhow::Result<Option<Vec<u8>>> {
+        if !self.handshake_done {
+            return Ok(None);
+        }
+
+        let mut candidate = Vec::with_capacity(RAW_BUFFER_CAPACITY);
+        candidate.extend_from_slice(&self.recv_raw_buf[..self.recv_raw_len]);
+
+        if candidate.len() < RAW_BUFFER_CAPACITY {
+            let mut peek_buf = vec![0u8; RAW_BUFFER_CAPACITY - candidate.len()];
+            let peeked = unsafe {
+                original_recv(
+                    socket,
+                    peek_buf.as_mut_ptr().cast(),
+                    peek_buf.len() as i32,
+                    MSG_PEEK,
+                )
             };
 
-            let mut probe = session.clone();
-            if probe.decrypt_recv_frame(&candidate[..total]).is_ok() {
-                return Some((skip, total));
+            if peeked < 0 {
+                let wsa_error = unsafe { WSAGetLastError() };
+                if wsa_error == WSAEWOULDBLOCK {
+                    return Ok(None);
+                }
+                anyhow::bail!("MSG_PEEK failed with WSA error {wsa_error}");
+            }
+
+            if peeked == 0 {
+                return Ok(None);
+            }
+
+            candidate.extend_from_slice(&peek_buf[..peeked as usize]);
+        }
+
+        let mut session = self
+            .session
+            .clone()
+            .context("session key is missing for peek receive path")?;
+        let mut processed = 0usize;
+        let mut plaintext = Vec::new();
+
+        while processed < candidate.len() && plaintext.len() < requested_len {
+            let frame = &candidate[processed..];
+            let total = match classify_buffered_frame(frame) {
+                BufferedFrameState::NeedMore => break,
+                BufferedFrameState::Complete(total) => total,
+                BufferedFrameState::InvalidHeader(wire_len) => {
+                    anyhow::bail!(
+                        "received invalid AEAD frame header while peeking on socket=0x{socket:08X}: wire_len={wire_len}, raw_len={}, prefix={}",
+                        candidate.len(),
+                        hex_prefix(frame, 16)
+                    );
+                }
+            };
+
+            let decrypted = session
+                .decrypt_recv_frame(&frame[..total])
+                .with_context(|| {
+                    format!(
+                        "AEAD receive decryption failed while peeking on socket=0x{socket:08X} (raw_len={}, frame_len={}, prefix={})",
+                        candidate.len(),
+                        total,
+                        hex_prefix(frame, 16)
+                    )
+                })?;
+            plaintext.extend_from_slice(&decrypted);
+            processed += total;
+        }
+
+        if plaintext.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(plaintext))
+    }
+
+    fn process_buffered_recv_frames(&mut self, socket: SOCKET) -> anyhow::Result<()> {
+        let mut processed = 0usize;
+        if self.handshake_done {
+            while processed < self.recv_raw_len {
+                let candidate = &self.recv_raw_buf[processed..self.recv_raw_len];
+                let total = match classify_buffered_frame(candidate) {
+                    BufferedFrameState::NeedMore => break,
+                    BufferedFrameState::Complete(total) => total,
+                    BufferedFrameState::InvalidHeader(wire_len) => {
+                        anyhow::bail!(
+                            "received invalid AEAD frame header on socket=0x{socket:08X}: wire_len={wire_len}, raw_len={}, prefix={}",
+                            self.recv_raw_len,
+                            hex_prefix(candidate, 16)
+                        );
+                    }
+                };
+
+                let frame = self.recv_raw_buf[processed..processed + total].to_vec();
+                let expected_recv_sequence = self
+                    .session
+                    .as_ref()
+                    .map(|session| session.recv_sequence())
+                    .unwrap_or_default();
+                let plaintext = self
+                    .session
+                    .as_mut()
+                    .context("session key is missing for receive path")?
+                    .decrypt_recv_frame(&frame)
+                    .with_context(|| {
+                        format!(
+                            "AEAD receive decryption failed on socket=0x{socket:08X} (raw_len={}, frame_len={}, recv_sequence={}, prefix={})",
+                            self.recv_raw_len,
+                            total,
+                            expected_recv_sequence,
+                            hex_prefix(&frame, 16)
+                        )
+                    })?;
+                self.append_plaintext(&plaintext)?;
+                processed += total;
+            }
+        } else if self.recv_raw_len != 0
+            && self.recv_raw_buf[..self.recv_raw_len.min(SERVER_HELLO_MAGIC.len())]
+                != SERVER_HELLO_MAGIC[..self.recv_raw_len.min(SERVER_HELLO_MAGIC.len())]
+        {
+            anyhow::bail!(
+                "received unexpected pre-handshake payload on socket=0x{socket:08X}: prefix={}",
+                hex_prefix(&self.recv_raw_buf[..self.recv_raw_len], 16)
+            );
+        }
+
+        if processed > 0 {
+            self.recv_raw_len -= processed;
+            let remaining_raw_len = self.recv_raw_len;
+            if remaining_raw_len > 0 {
+                self.recv_raw_buf
+                    .copy_within(processed..processed + remaining_raw_len, 0);
             }
         }
 
-        None
+        Ok(())
     }
 }
 
@@ -564,9 +683,22 @@ fn transport_send_impl(
         .or_insert_with(ConnectionState::default);
     connection.check_connection(socket);
 
+    if connection.handshake_done {
+        if let Some(server_hello) = peek_pending_server_hello(original_recv, socket)? {
+            log::info!(
+                "Transport AEAD observed a fresh server hello on socket=0x{socket:08X}; restarting the session"
+            );
+            connection.clear_crypto();
+            perform_handshake(connection, socket, original_send, original_recv, Some(server_hello))
+                .context("failed restarting transport session after a fresh server hello")?;
+        }
+    }
+
     if !connection.handshake_done {
         log::info!("Rust transport handshake start for send socket=0x{socket:08X}");
-        if let Err(error) = perform_handshake(connection, socket, original_send, original_recv) {
+        if let Err(error) =
+            perform_handshake(connection, socket, original_send, original_recv, None)
+        {
             connection.clear_crypto();
             anyhow::bail!("send-side handshake failed: {error:#}");
         }
@@ -598,13 +730,17 @@ fn transport_recv_impl(
     flags: SEND_RECV_FLAGS,
 ) -> anyhow::Result<i32> {
     let mut runtime = TRANSPORT.lock();
+    let original_send = runtime
+        .original_send
+        .context("transport send hook is not initialized")?;
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
 
-    if flags != 0 || len <= 0 || buffer.is_null() {
+    if (flags != 0 && flags != MSG_PEEK) || len <= 0 || buffer.is_null() {
         return Ok(unsafe { original_recv(socket, buffer, len, flags) });
     }
+    let is_peek = flags == MSG_PEEK;
 
     let connection = runtime
         .connections
@@ -612,84 +748,51 @@ fn transport_recv_impl(
         .or_insert_with(ConnectionState::default);
     connection.check_connection(socket);
 
-    if !connection.handshake_done {
+    if is_peek {
+        if let Some(copied) = connection.copy_plain_to_user(buffer, len as usize, false) {
+            return Ok(copied);
+        }
+
+        if let Some(plaintext) =
+            connection.peek_ciphertext_plaintext(original_recv, socket, len as usize)?
+        {
+            let to_copy = plaintext.len().min(len as usize);
+            unsafe {
+                copy_nonoverlapping(plaintext.as_ptr(), buffer.cast::<u8>(), to_copy);
+            }
+            return Ok(to_copy as i32);
+        }
+
+        if connection.handshake_done {
+            unsafe {
+                WSASetLastError(WSAEWOULDBLOCK);
+            }
+            return Ok(SOCKET_ERROR);
+        }
+
         return Ok(unsafe { original_recv(socket, buffer, len, flags) });
     }
 
-    if let Some(copied) = connection.copy_plain_to_user(buffer, len as usize) {
-        return Ok(copied);
-    }
-
     loop {
-        let mut processed = 0usize;
-        while processed < connection.recv_raw_len {
-            let candidate = &connection.recv_raw_buf[processed..connection.recv_raw_len];
-            let total = match classify_buffered_frame(candidate) {
-                BufferedFrameState::NeedMore => break,
-                BufferedFrameState::Complete(total) => total,
-                BufferedFrameState::InvalidHeader(wire_len) => {
-                    if processed == 0 {
-                        if let Some((skip, resynced_total)) = connection.find_recv_resync_offset() {
-                            log::warn!(
-                                "transport recv resynchronized socket=0x{socket:08X} by dropping {skip} raw byte(s) before a {resynced_total}-byte AEAD frame"
-                            );
-                            connection.drop_raw_prefix(skip);
-                            processed = 0;
-                            continue;
-                        }
-                    }
-
-                    anyhow::bail!(
-                        "received invalid AEAD frame header on socket=0x{socket:08X}: wire_len={wire_len}, raw_len={}, prefix={}",
-                        connection.recv_raw_len,
-                        hex_prefix(candidate, 16)
-                    );
-                }
-            };
-
-            let frame = connection.recv_raw_buf[processed..processed + total].to_vec();
-            let plaintext = match connection
-                .session
-                .as_mut()
-                .context("session key is missing for receive path")?
-                .decrypt_recv_frame(&frame)
-            {
-                Ok(plaintext) => plaintext,
-                Err(error) => {
-                    if processed == 0 {
-                        if let Some((skip, resynced_total)) = connection.find_recv_resync_offset() {
-                            log::warn!(
-                                "transport recv resynchronized socket=0x{socket:08X} after AEAD failure by dropping {skip} raw byte(s) before a {resynced_total}-byte frame"
-                            );
-                            connection.drop_raw_prefix(skip);
-                            processed = 0;
-                            continue;
-                        }
-                    }
-
-                    anyhow::bail!(
-                        "AEAD receive decryption failed on socket=0x{socket:08X} (raw_len={}, frame_len={}, prefix={}): {error:#}",
-                        connection.recv_raw_len,
-                        total,
-                        hex_prefix(&frame, 16)
-                    );
-                }
-            };
-            connection.append_plaintext(&plaintext)?;
-            processed += total;
+        if let Some(copied) = connection.copy_plain_to_user(buffer, len as usize, true) {
+            return Ok(copied);
         }
 
-        if processed > 0 {
-            connection.recv_raw_len -= processed;
-            let remaining_raw_len = connection.recv_raw_len;
-            if remaining_raw_len > 0 {
-                connection
-                    .recv_raw_buf
-                    .copy_within(processed..processed + remaining_raw_len, 0);
+        if let Some(server_hello) = connection.take_buffered_server_hello() {
+            if connection.handshake_done {
+                log::info!(
+                    "Transport AEAD detected a buffered server hello on socket=0x{socket:08X}; restarting the session"
+                );
+                connection.clear_crypto();
             }
+
+            perform_handshake(connection, socket, original_send, original_recv, Some(server_hello))
+                .context("failed completing handshake from a buffered server hello")?;
+            continue;
         }
 
-        if let Some(copied) = connection.copy_plain_to_user(buffer, len as usize) {
+        connection.process_buffered_recv_frames(socket)?;
+        if let Some(copied) = connection.copy_plain_to_user(buffer, len as usize, true) {
             return Ok(copied);
         }
 
@@ -705,7 +808,7 @@ fn transport_recv_impl(
                     .add(connection.recv_raw_len)
                     .cast(),
                 space as i32,
-                flags,
+                0,
             )
         };
 
@@ -736,7 +839,7 @@ fn classify_buffered_frame(raw: &[u8]) -> BufferedFrameState {
     }
 
     let wire_len = u16::from_be_bytes([raw[0], raw[1]]);
-    if wire_len < 16 {
+    if wire_len < 24 {
         return BufferedFrameState::InvalidHeader(wire_len);
     }
 
@@ -764,17 +867,31 @@ fn perform_handshake(
     socket: SOCKET,
     original_send: SendFn,
     original_recv: RecvFn,
+    initial_server_hello: Option<[u8; SERVER_HELLO_SIZE]>,
 ) -> anyhow::Result<()> {
-    let mut server_hello = [0u8; 96];
+    let server_hello = match initial_server_hello {
+        Some(server_hello) => server_hello,
+        None => {
+            let mut server_hello = [0u8; SERVER_HELLO_SIZE];
+            anyhow::ensure!(
+                recv_exact(original_recv, socket, &mut server_hello)?,
+                "failed receiving server hello"
+            );
+            server_hello
+        }
+    };
+
     anyhow::ensure!(
-        recv_exact(original_recv, socket, &mut server_hello)?,
-        "failed receiving server hello"
+        &server_hello[..SERVER_HELLO_MAGIC.len()] == SERVER_HELLO_MAGIC,
+        "invalid server hello magic"
     );
 
     let mut server_challenge = [0u8; 32];
     let mut server_public = [0u8; 64];
-    server_challenge.copy_from_slice(&server_hello[..32]);
-    server_public.copy_from_slice(&server_hello[32..96]);
+    server_challenge.copy_from_slice(
+        &server_hello[SERVER_HELLO_MAGIC.len()..SERVER_HELLO_MAGIC.len() + 32],
+    );
+    server_public.copy_from_slice(&server_hello[SERVER_HELLO_MAGIC.len() + 32..SERVER_HELLO_SIZE]);
     log::debug!("transport server hello received");
 
     let client_random = generate_session_random()?;
@@ -787,28 +904,25 @@ fn perform_handshake(
     payload[64..128].copy_from_slice(&ecdh_key.public_xy);
 
     let ciphertext = rsa_encrypt_payload(&payload)?;
-    let mut handshake = [0u8; 260];
-    handshake[..4].copy_from_slice(HANDSHAKE_MAGIC);
+    let mut handshake = [0u8; CLIENT_HELLO_SIZE];
+    handshake[..CLIENT_HELLO_MAGIC.len()].copy_from_slice(CLIENT_HELLO_MAGIC);
     handshake[4..].copy_from_slice(&ciphertext);
     anyhow::ensure!(
         send_all(original_send, socket, &handshake)?,
-        "failed sending KEYS handshake payload"
+        "failed sending client hello payload"
     );
 
     let shared_secret = compute_shared_secret(&ecdh_key.secret, &server_public)?;
-    let mut ikm = [0u8; 96];
-    ikm[..32].copy_from_slice(&shared_secret);
-    ikm[32..64].copy_from_slice(&client_random);
-    ikm[64..96].copy_from_slice(&server_challenge);
-
-    let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), &ikm);
-    let mut session_key = [0u8; 32];
-    hkdf.expand(HKDF_INFO, &mut session_key)
-        .map_err(|_| anyhow::anyhow!("HKDF session-key expansion failed"))?;
+    let keys = derive_session_keys(&shared_secret, &client_random, &server_challenge)?;
     log::debug!("transport session material derived");
 
-    let mut session = SessionAead::new(session_key);
-    let mut ack_frame = [0u8; 26];
+    let mut session = SessionAead::new(
+        keys.client_to_server.key,
+        keys.client_to_server.nonce_prefix,
+        keys.server_to_client.key,
+        keys.server_to_client.nonce_prefix,
+    );
+    let mut ack_frame = [0u8; 30];
     anyhow::ensure!(
         recv_exact(original_recv, socket, &mut ack_frame)?,
         "failed receiving handshake ack"
@@ -831,6 +945,75 @@ fn perform_handshake(
 
     log::info!("Rust transport handshake completed for socket=0x{socket:08X}");
     Ok(())
+}
+
+fn peek_pending_server_hello(
+    original_recv: RecvFn,
+    socket: SOCKET,
+) -> anyhow::Result<Option<[u8; SERVER_HELLO_SIZE]>> {
+    if !wait_for_read(socket, 0)? {
+        return Ok(None);
+    }
+
+    let mut peeked = [0u8; SERVER_HELLO_SIZE];
+    let peeked_len =
+        unsafe { original_recv(socket, peeked.as_mut_ptr().cast(), SERVER_HELLO_SIZE as i32, MSG_PEEK) };
+    if peeked_len < SERVER_HELLO_SIZE as i32 {
+        return Ok(None);
+    }
+
+    if &peeked[..SERVER_HELLO_MAGIC.len()] != SERVER_HELLO_MAGIC {
+        return Ok(None);
+    }
+
+    anyhow::ensure!(
+        recv_exact(original_recv, socket, &mut peeked)?,
+        "failed consuming a pending server hello"
+    );
+    Ok(Some(peeked))
+}
+
+fn derive_session_keys(
+    shared_secret: &[u8; 32],
+    client_random: &[u8; 32],
+    server_challenge: &[u8; 32],
+) -> anyhow::Result<DerivedSessionKeys> {
+    let mut ikm = [0u8; 96];
+    ikm[..32].copy_from_slice(shared_secret);
+    ikm[32..64].copy_from_slice(client_random);
+    ikm[64..96].copy_from_slice(server_challenge);
+
+    let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), &ikm);
+    let mut client_to_server_key = [0u8; 32];
+    let mut server_to_client_key = [0u8; 32];
+    let mut client_to_server_nonce_prefix = [0u8; 4];
+    let mut server_to_client_nonce_prefix = [0u8; 4];
+
+    hkdf.expand(CLIENT_TO_SERVER_KEY_INFO, &mut client_to_server_key)
+        .map_err(|_| anyhow::anyhow!("HKDF client-to-server key expansion failed"))?;
+    hkdf.expand(SERVER_TO_CLIENT_KEY_INFO, &mut server_to_client_key)
+        .map_err(|_| anyhow::anyhow!("HKDF server-to-client key expansion failed"))?;
+    hkdf.expand(
+        CLIENT_TO_SERVER_NONCE_INFO,
+        &mut client_to_server_nonce_prefix,
+    )
+    .map_err(|_| anyhow::anyhow!("HKDF client-to-server nonce expansion failed"))?;
+    hkdf.expand(
+        SERVER_TO_CLIENT_NONCE_INFO,
+        &mut server_to_client_nonce_prefix,
+    )
+    .map_err(|_| anyhow::anyhow!("HKDF server-to-client nonce expansion failed"))?;
+
+    Ok(DerivedSessionKeys {
+        client_to_server: DirectionalKeyMaterial::new(
+            client_to_server_key,
+            client_to_server_nonce_prefix,
+        ),
+        server_to_client: DirectionalKeyMaterial::new(
+            server_to_client_key,
+            server_to_client_nonce_prefix,
+        ),
+    })
 }
 
 fn generate_session_random() -> anyhow::Result<[u8; 32]> {
@@ -1128,4 +1311,191 @@ fn ensure_status(status: NTSTATUS, operation: &str) -> anyhow::Result<()> {
         "{operation} failed with NTSTATUS 0x{status:08X}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aead::encrypt_frame_with_material;
+
+    fn test_material(byte: u8, prefix: [u8; 4]) -> DirectionalKeyMaterial {
+        DirectionalKeyMaterial::new([byte; 32], prefix)
+    }
+
+    fn make_peer(addr: u32, port_host: u16) -> PeerInfo {
+        PeerInfo {
+            addr,
+            port: port_host.to_be(),
+        }
+    }
+
+    fn established_connection() -> ConnectionState {
+        ConnectionState {
+            last_socket: 0xF94,
+            last_peer_known: true,
+            last_peer_addr: 0x0102_0304,
+            last_peer_port: 4000u16.to_be(),
+            last_local_known: true,
+            last_local_addr: 0x7F00_0001,
+            last_local_port: 50557u16.to_be(),
+            handshake_done: true,
+            first_recv_after_handshake: false,
+            session: Some(SessionAead::new(
+                [0x11; 32],
+                [0x10, 0x11, 0x12, 0x13],
+                [0x22; 32],
+                [0x20, 0x21, 0x22, 0x23],
+            )),
+            recv_raw_buf: [0; RAW_BUFFER_CAPACITY],
+            recv_raw_len: 0,
+            recv_plain_buf: [0; RAW_BUFFER_CAPACITY],
+            recv_plain_len: 0,
+            recv_plain_off: 0,
+        }
+    }
+
+    #[test]
+    fn endpoint_updates_keep_the_live_session() {
+        let mut connection = established_connection();
+        let peer = make_peer(0x0102_0304, 4001);
+        let jittered_local = make_peer(0x7F00_0001, 50558);
+
+        connection.update_socket_metadata(Some(peer), Some(jittered_local));
+
+        assert!(connection.handshake_done);
+        assert!(connection.session.is_some());
+        assert_eq!(connection.last_local_port, 50558u16.to_be());
+        assert_eq!(connection.last_peer_port, 4001u16.to_be());
+    }
+
+    #[test]
+    fn new_socket_resets_the_session() {
+        let mut connection = established_connection();
+        let peer = make_peer(0x0102_0304, 4100);
+        let local = make_peer(0x7F00_0001, 60500);
+
+        connection.reset_for_socket(0xFA0, Some(peer), Some(local));
+
+        assert!(!connection.handshake_done);
+        assert!(connection.session.is_none());
+        assert_eq!(connection.last_socket, 0xFA0);
+        assert_eq!(connection.last_local_port, 60500u16.to_be());
+        assert_eq!(connection.last_peer_port, 4100u16.to_be());
+    }
+
+    #[test]
+    fn buffered_server_hello_is_extracted() {
+        let mut connection = ConnectionState::default();
+        let mut server_hello = [0u8; SERVER_HELLO_SIZE];
+        server_hello[..SERVER_HELLO_MAGIC.len()].copy_from_slice(SERVER_HELLO_MAGIC);
+        server_hello[SERVER_HELLO_MAGIC.len()..SERVER_HELLO_MAGIC.len() + 32]
+            .copy_from_slice(&[0xAA; 32]);
+        server_hello[SERVER_HELLO_MAGIC.len() + 32..].copy_from_slice(&[0xBB; 64]);
+
+        connection.recv_raw_buf[..SERVER_HELLO_SIZE].copy_from_slice(&server_hello);
+        connection.recv_raw_len = SERVER_HELLO_SIZE;
+
+        let extracted = connection
+            .take_buffered_server_hello()
+            .expect("server hello should be extracted");
+        assert_eq!(extracted, server_hello);
+        assert_eq!(connection.recv_raw_len, 0);
+    }
+
+    #[test]
+    fn derive_session_keys_separates_directions() {
+        let derived = derive_session_keys(&[0x11; 32], &[0x22; 32], &[0x33; 32])
+            .expect("session keys should derive");
+
+        assert_ne!(derived.client_to_server.key, derived.server_to_client.key);
+        assert_ne!(
+            derived.client_to_server.nonce_prefix,
+            derived.server_to_client.nonce_prefix
+        );
+    }
+
+    #[test]
+    fn recv_material_can_build_a_server_frame() {
+        let session = SessionAead::new(
+            [0x11; 32],
+            [0x10, 0x11, 0x12, 0x13],
+            [0x22; 32],
+            [0x20, 0x21, 0x22, 0x23],
+        );
+        let mut recv_sequence = 0;
+        let frame = encrypt_frame_with_material(
+            session.recv_material(),
+            &mut recv_sequence,
+            b"walk 12 34 56",
+        )
+        .expect("server frame should encrypt");
+
+        assert_eq!(recv_sequence, 1);
+        assert_eq!(u16::from_be_bytes([frame[0], frame[1]]) as usize, frame.len() - 2);
+    }
+
+    #[test]
+    fn known_material_matches_expected_wire_prefix() {
+        let material = test_material(0x42, [0x10, 0x20, 0x30, 0x40]);
+        let mut sequence = 0;
+        let frame = encrypt_frame_with_material(material, &mut sequence, b"AKA1")
+            .expect("frame should encrypt");
+
+        assert_eq!(&hex_prefix(&frame, 10), "00-1C-00-00-00-00-00-00-00-00");
+    }
+
+    #[test]
+    fn peek_copy_does_not_consume_plaintext() {
+        let mut connection = ConnectionState::default();
+        connection.recv_plain_buf[..7].copy_from_slice(b"NsTeST ");
+        connection.recv_plain_len = 7;
+
+        let mut peek_buf = [0u8; 4];
+        let peeked = connection
+            .copy_plain_to_user(peek_buf.as_mut_ptr().cast(), peek_buf.len(), false)
+            .expect("peek should copy bytes");
+        assert_eq!(peeked, 4);
+        assert_eq!(&peek_buf, b"NsTe");
+        assert_eq!(connection.recv_plain_off, 0);
+        assert_eq!(connection.recv_plain_len, 7);
+
+        let mut read_buf = [0u8; 7];
+        let read = connection
+            .copy_plain_to_user(read_buf.as_mut_ptr().cast(), read_buf.len(), true)
+            .expect("real read should consume bytes");
+        assert_eq!(read, 7);
+        assert_eq!(&read_buf, b"NsTeST ");
+        assert_eq!(connection.recv_plain_off, 0);
+        assert_eq!(connection.recv_plain_len, 0);
+    }
+
+    #[test]
+    fn buffered_complete_frame_is_returned_before_next_socket_read() {
+        let mut connection = established_connection();
+        let material = connection
+            .session
+            .as_ref()
+            .expect("session")
+            .recv_material();
+        let mut sequence = 0;
+        let frame = encrypt_frame_with_material(material, &mut sequence, b"NsTeST ")
+            .expect("frame should encrypt");
+        connection.recv_raw_buf[..frame.len()].copy_from_slice(&frame);
+        connection.recv_raw_len = frame.len();
+
+        connection
+            .process_buffered_recv_frames(connection.last_socket)
+            .expect("buffered frame should decrypt");
+
+        let mut out = [0u8; 7];
+        let copied = connection
+            .copy_plain_to_user(out.as_mut_ptr().cast(), out.len(), true)
+            .expect("plaintext should be available");
+
+        assert_eq!(copied, 7);
+        assert_eq!(&out, b"NsTeST ");
+        assert_eq!(connection.recv_raw_len, 0);
+        assert_eq!(connection.recv_plain_len, 0);
+    }
+
 }

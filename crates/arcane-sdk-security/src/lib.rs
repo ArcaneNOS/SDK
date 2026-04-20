@@ -2,7 +2,7 @@ pub mod aead;
 pub mod integrity;
 pub mod transport;
 
-pub use aead::{SessionAead, build_nonce};
+pub use aead::SessionAead;
 pub use integrity::TextSectionIntegrity;
 pub use transport::{InstalledTransportHooks, install_transport_crypto};
 
