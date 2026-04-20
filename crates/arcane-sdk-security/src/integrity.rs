@@ -17,6 +17,11 @@ pub struct TextSectionIntegrity {
 impl TextSectionIntegrity {
     pub fn capture_current_module(anchor: *const c_void) -> anyhow::Result<Self> {
         let module = module_from_address(anchor)?;
+        Self::capture_loaded_module(module)
+    }
+
+    pub fn capture_loaded_module(module: HMODULE) -> anyhow::Result<Self> {
+        anyhow::ensure!(!module.is_null(), "module handle is null");
         let (text_base, text_size) = loaded_text_section(module)?;
         let expected_hash = hash_region(text_base, text_size);
         Ok(Self {

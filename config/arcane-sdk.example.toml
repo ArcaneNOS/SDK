@@ -51,5 +51,9 @@ enabled = true
 enabled = true
 
 [security]
-enabled = false
-verify_on_start = false
+enabled = true
+verify_on_start = true
+block_debugger = true
+block_suspicious_modules = true
+block_virtual_machine = true
+scan_interval_ms = 500

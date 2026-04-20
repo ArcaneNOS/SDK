@@ -325,6 +325,18 @@ pub struct SecurityConfig {
     pub enabled: bool,
     #[serde(default)]
     pub verify_on_start: bool,
+    #[serde(default = "default_enabled")]
+    pub block_debugger: bool,
+    #[serde(default = "default_enabled")]
+    pub block_suspicious_modules: bool,
+    #[serde(default)]
+    pub block_virtual_machine: bool,
+    #[serde(default = "default_security_scan_interval_ms")]
+    pub scan_interval_ms: u64,
+    #[serde(default = "default_suspicious_module_names")]
+    pub suspicious_module_names: Vec<String>,
+    #[serde(default)]
+    pub allowed_hypervisor_vendors: Vec<String>,
 }
 
 impl Default for SecurityConfig {
@@ -332,8 +344,36 @@ impl Default for SecurityConfig {
         Self {
             enabled: false,
             verify_on_start: false,
+            block_debugger: true,
+            block_suspicious_modules: true,
+            block_virtual_machine: false,
+            scan_interval_ms: default_security_scan_interval_ms(),
+            suspicious_module_names: default_suspicious_module_names(),
+            allowed_hypervisor_vendors: Vec::new(),
         }
     }
+}
+
+fn default_security_scan_interval_ms() -> u64 {
+    500
+}
+
+fn default_suspicious_module_names() -> Vec<String> {
+    [
+        "cheatengine.dll",
+        "cheatengine-i386.dll",
+        "cheatengine-x86_64.dll",
+        "frida-agent.dll",
+        "frida-gadget.dll",
+        "scylla.dll",
+        "scylla_hide.dll",
+        "TitanEngine.dll",
+        "x32dbg.dll",
+        "x64dbg.dll",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 #[cfg(test)]
@@ -348,5 +388,20 @@ mod tests {
             .build();
         assert_eq!(config.runtime.queue_capacity, 64);
         assert!(config.security.enabled);
+    }
+
+    #[test]
+    fn security_defaults_include_hardening_blocklist() {
+        let config = SdkConfig::default();
+        assert!(config.security.block_debugger);
+        assert!(config.security.block_suspicious_modules);
+        assert_eq!(config.security.scan_interval_ms, 500);
+        assert!(
+            config
+                .security
+                .suspicious_module_names
+                .iter()
+                .any(|name| name == "frida-gadget.dll")
+        );
     }
 }
