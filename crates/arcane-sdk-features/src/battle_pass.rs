@@ -6,9 +6,11 @@ use arcane_sdk_runtime::{
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use zeroize::Zeroize;
 
 const TYPE_44_STRING_PARAMETER: i16 = 44;
-const EMBEDDED_BATTLE_PASS_CONFIG: &str = include_str!("../../../config/BattlePassConfig.ini");
+const EMBEDDED_BATTLE_PASS_CONFIG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_battle_pass_config.bin"));
 
 #[derive(Debug, Clone, Default)]
 pub struct BattlePassTemplateCatalog {
@@ -18,8 +20,10 @@ pub struct BattlePassTemplateCatalog {
 
 impl BattlePassTemplateCatalog {
     pub fn load_default() -> Self {
-        let source = "embedded:BattlePassConfig.ini".to_owned();
-        let document = arcane_sdk_runtime::IniDocument::parse(EMBEDDED_BATTLE_PASS_CONFIG);
+        let source = "<embedded>".to_owned();
+        let mut embedded = decode_embedded_config_text(EMBEDDED_BATTLE_PASS_CONFIG);
+        let document = arcane_sdk_runtime::IniDocument::parse(&embedded);
+        embedded.zeroize();
 
         let mut catalog = Self {
             source: Some(source),
@@ -96,6 +100,20 @@ impl BattlePassTemplateCatalog {
             param_text.as_str(),
         )
     }
+}
+
+fn decode_embedded_config_text(blob: &[u8]) -> String {
+    let mut decoded = blob.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= embedded_blob_mask(index);
+    }
+    let text = String::from_utf8(decoded.clone()).expect("embedded config blob must be utf-8");
+    decoded.zeroize();
+    text
+}
+
+fn embedded_blob_mask(index: usize) -> u8 {
+    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

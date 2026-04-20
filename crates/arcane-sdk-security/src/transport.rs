@@ -26,21 +26,37 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use zeroize::Zeroize;
 
 const SEND_WRAPPER_CALL_OFFSETS: &[usize] = &[0x29, 0x5F];
 const RECV_WRAPPER_CALL_OFFSETS: &[usize] = &[0x28];
 const RAW_BUFFER_CAPACITY: usize = 0x10000;
 const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 24;
-const SERVER_HELLO_MAGIC: &[u8; 4] = b"ATS1";
-const CLIENT_HELLO_MAGIC: &[u8; 4] = b"ATC1";
-const HANDSHAKE_ACK: &[u8; 4] = b"ATA1";
+const SERVER_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x47, 0x36];
+const CLIENT_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x57, 0x36];
+const HANDSHAKE_ACK: &[u8; 4] = &[0x3B, 0x31, 0x55, 0x36];
 const SERVER_HELLO_SIZE: usize = 4 + 32 + 64;
 const CLIENT_HELLO_SIZE: usize = 4 + 256;
-const HKDF_SALT: &[u8] = b"ArcaneTransport-v3";
-const CLIENT_TO_SERVER_KEY_INFO: &[u8] = b"arcane-transport-v3/c2s/key";
-const SERVER_TO_CLIENT_KEY_INFO: &[u8] = b"arcane-transport-v3/s2c/key";
-const CLIENT_TO_SERVER_NONCE_INFO: &[u8] = b"arcane-transport-v3/c2s/nonce";
-const SERVER_TO_CLIENT_NONCE_INFO: &[u8] = b"arcane-transport-v3/s2c/nonce";
+const HKDF_SALT: &[u8] = &[
+    0x3B, 0x17, 0x77, 0x66, 0x58, 0x44, 0x84, 0xB1, 0x93, 0xF3, 0xFF, 0xCF, 0xC1, 0x2B, 0x3C,
+    0x56, 0x1C, 0x26,
+];
+const CLIENT_TO_SERVER_KEY_INFO: &[u8] = &[
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
+    0x0F, 0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x89, 0xE8, 0xC5,
+];
+const SERVER_TO_CLIENT_KEY_INFO: &[u8] = &[
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
+    0x0F, 0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x89, 0xE8, 0xC5,
+];
+const CLIENT_TO_SERVER_NONCE_INFO: &[u8] = &[
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
+    0x0F, 0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
+];
+const SERVER_TO_CLIENT_NONCE_INFO: &[u8] = &[
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
+    0x0F, 0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
+];
 
 const RSA_MODULUS: [u8; 256] = [
     0xC0, 0x72, 0x70, 0x62, 0x96, 0x8B, 0xF4, 0xC0, 0x47, 0x47, 0x1C, 0xCD, 0x2D, 0x99, 0x9B, 0xFA,
@@ -159,10 +175,30 @@ struct GeneratedEcdhKey {
     public_xy: [u8; 64],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DerivedSessionKeys {
     client_to_server: DirectionalKeyMaterial,
     server_to_client: DirectionalKeyMaterial,
+}
+
+fn decode_protocol_tag(encoded: &[u8; 4]) -> [u8; 4] {
+    let mut decoded = *encoded;
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= protocol_mask(index);
+    }
+    decoded
+}
+
+fn decode_protocol_bytes(encoded: &[u8]) -> Vec<u8> {
+    let mut decoded = encoded.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= protocol_mask(index);
+    }
+    decoded
+}
+
+fn protocol_mask(index: usize) -> u8 {
+    0x5D ^ (((index.wrapping_mul(17)).wrapping_add(0x27)) & 0xFF) as u8
 }
 
 pub fn install_transport_crypto(
@@ -324,6 +360,8 @@ impl ConnectionState {
         self.handshake_done = false;
         self.first_recv_after_handshake = false;
         self.session = None;
+        self.recv_raw_buf.zeroize();
+        self.recv_plain_buf.zeroize();
         self.recv_raw_len = 0;
         self.recv_plain_len = 0;
         self.recv_plain_off = 0;
@@ -395,8 +433,9 @@ impl ConnectionState {
     }
 
     fn begins_with_server_hello(&self) -> bool {
+        let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
         self.recv_raw_len >= SERVER_HELLO_SIZE
-            && self.recv_raw_buf[..SERVER_HELLO_MAGIC.len()] == *SERVER_HELLO_MAGIC
+            && self.recv_raw_buf[..server_hello_magic.len()] == server_hello_magic
     }
 
     fn take_buffered_server_hello(&mut self) -> Option<[u8; SERVER_HELLO_SIZE]> {
@@ -531,14 +570,17 @@ impl ConnectionState {
                 self.append_plaintext(&plaintext)?;
                 processed += total;
             }
-        } else if self.recv_raw_len != 0
-            && self.recv_raw_buf[..self.recv_raw_len.min(SERVER_HELLO_MAGIC.len())]
-                != SERVER_HELLO_MAGIC[..self.recv_raw_len.min(SERVER_HELLO_MAGIC.len())]
-        {
+        } else {
+            let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
+            if self.recv_raw_len != 0
+                && self.recv_raw_buf[..self.recv_raw_len.min(server_hello_magic.len())]
+                    != server_hello_magic[..self.recv_raw_len.min(server_hello_magic.len())]
+            {
             anyhow::bail!(
                 "received unexpected pre-handshake payload on socket=0x{socket:08X}: prefix={}",
                 hex_prefix(&self.recv_raw_buf[..self.recv_raw_len], 16)
             );
+            }
         }
 
         if processed > 0 {
@@ -883,6 +925,9 @@ fn perform_handshake(
     original_recv: RecvFn,
     initial_server_hello: Option<[u8; SERVER_HELLO_SIZE]>,
 ) -> anyhow::Result<()> {
+    let mut server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
+    let mut client_hello_magic = decode_protocol_tag(CLIENT_HELLO_MAGIC);
+    let mut handshake_ack = decode_protocol_tag(HANDSHAKE_ACK);
     let server_hello = match initial_server_hello {
         Some(server_hello) => server_hello,
         None => {
@@ -896,19 +941,19 @@ fn perform_handshake(
     };
 
     anyhow::ensure!(
-        &server_hello[..SERVER_HELLO_MAGIC.len()] == SERVER_HELLO_MAGIC,
+        &server_hello[..server_hello_magic.len()] == server_hello_magic,
         "invalid server hello magic"
     );
 
     let mut server_challenge = [0u8; 32];
     let mut server_public = [0u8; 64];
     server_challenge.copy_from_slice(
-        &server_hello[SERVER_HELLO_MAGIC.len()..SERVER_HELLO_MAGIC.len() + 32],
+        &server_hello[server_hello_magic.len()..server_hello_magic.len() + 32],
     );
-    server_public.copy_from_slice(&server_hello[SERVER_HELLO_MAGIC.len() + 32..SERVER_HELLO_SIZE]);
+    server_public.copy_from_slice(&server_hello[server_hello_magic.len() + 32..SERVER_HELLO_SIZE]);
     log::debug!("transport server hello received");
 
-    let client_random = generate_session_random()?;
+    let mut client_random = generate_session_random()?;
     let ecdh_key = generate_ecdh_keypair()?;
     log::debug!("transport client hello prepared");
 
@@ -917,17 +962,18 @@ fn perform_handshake(
     payload[32..64].copy_from_slice(&server_challenge);
     payload[64..128].copy_from_slice(&ecdh_key.public_xy);
 
-    let ciphertext = rsa_encrypt_payload(&payload)?;
+    let mut ciphertext = rsa_encrypt_payload(&payload)?;
     let mut handshake = [0u8; CLIENT_HELLO_SIZE];
-    handshake[..CLIENT_HELLO_MAGIC.len()].copy_from_slice(CLIENT_HELLO_MAGIC);
+    handshake[..client_hello_magic.len()].copy_from_slice(&client_hello_magic);
     handshake[4..].copy_from_slice(&ciphertext);
     anyhow::ensure!(
         send_all(original_send, socket, &handshake)?,
         "failed sending client hello payload"
     );
 
-    let shared_secret = compute_shared_secret(&ecdh_key.secret, &server_public)?;
+    let mut shared_secret = compute_shared_secret(&ecdh_key.secret, &server_public)?;
     let keys = derive_session_keys(&shared_secret, &client_random, &server_challenge)?;
+    shared_secret.zeroize();
     log::debug!("transport session material derived");
 
     let mut session = SessionAead::new(
@@ -946,9 +992,19 @@ fn perform_handshake(
         .decrypt_recv_frame(&ack_frame)
         .context("failed decrypting handshake ack")?;
     anyhow::ensure!(
-        ack_plain.as_slice() == HANDSHAKE_ACK,
+        ack_plain.as_slice() == handshake_ack,
         "unexpected handshake ack payload"
     );
+
+    server_challenge.zeroize();
+    server_public.zeroize();
+    client_random.zeroize();
+    payload.zeroize();
+    ciphertext.zeroize();
+    handshake.zeroize();
+    server_hello_magic.zeroize();
+    client_hello_magic.zeroize();
+    handshake_ack.zeroize();
 
     connection.session = Some(session);
     connection.handshake_done = true;
@@ -965,6 +1021,7 @@ fn peek_pending_server_hello(
     original_recv: RecvFn,
     socket: SOCKET,
 ) -> anyhow::Result<Option<[u8; SERVER_HELLO_SIZE]>> {
+    let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
     if !wait_for_read(socket, 0)? {
         return Ok(None);
     }
@@ -976,7 +1033,7 @@ fn peek_pending_server_hello(
         return Ok(None);
     }
 
-    if &peeked[..SERVER_HELLO_MAGIC.len()] != SERVER_HELLO_MAGIC {
+    if &peeked[..server_hello_magic.len()] != server_hello_magic {
         return Ok(None);
     }
 
@@ -997,28 +1054,27 @@ fn derive_session_keys(
     ikm[32..64].copy_from_slice(client_random);
     ikm[64..96].copy_from_slice(server_challenge);
 
-    let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), &ikm);
+    let mut hkdf_salt = decode_protocol_bytes(HKDF_SALT);
+    let hkdf = Hkdf::<Sha256>::new(Some(&hkdf_salt), &ikm);
     let mut client_to_server_key = [0u8; 32];
     let mut server_to_client_key = [0u8; 32];
     let mut client_to_server_nonce_prefix = [0u8; 4];
     let mut server_to_client_nonce_prefix = [0u8; 4];
+    let mut client_to_server_key_info = decode_protocol_bytes(CLIENT_TO_SERVER_KEY_INFO);
+    let mut server_to_client_key_info = decode_protocol_bytes(SERVER_TO_CLIENT_KEY_INFO);
+    let mut client_to_server_nonce_info = decode_protocol_bytes(CLIENT_TO_SERVER_NONCE_INFO);
+    let mut server_to_client_nonce_info = decode_protocol_bytes(SERVER_TO_CLIENT_NONCE_INFO);
 
-    hkdf.expand(CLIENT_TO_SERVER_KEY_INFO, &mut client_to_server_key)
+    hkdf.expand(&client_to_server_key_info, &mut client_to_server_key)
         .map_err(|_| anyhow::anyhow!("HKDF client-to-server key expansion failed"))?;
-    hkdf.expand(SERVER_TO_CLIENT_KEY_INFO, &mut server_to_client_key)
+    hkdf.expand(&server_to_client_key_info, &mut server_to_client_key)
         .map_err(|_| anyhow::anyhow!("HKDF server-to-client key expansion failed"))?;
-    hkdf.expand(
-        CLIENT_TO_SERVER_NONCE_INFO,
-        &mut client_to_server_nonce_prefix,
-    )
+    hkdf.expand(&client_to_server_nonce_info, &mut client_to_server_nonce_prefix)
     .map_err(|_| anyhow::anyhow!("HKDF client-to-server nonce expansion failed"))?;
-    hkdf.expand(
-        SERVER_TO_CLIENT_NONCE_INFO,
-        &mut server_to_client_nonce_prefix,
-    )
+    hkdf.expand(&server_to_client_nonce_info, &mut server_to_client_nonce_prefix)
     .map_err(|_| anyhow::anyhow!("HKDF server-to-client nonce expansion failed"))?;
 
-    Ok(DerivedSessionKeys {
+    let derived = DerivedSessionKeys {
         client_to_server: DirectionalKeyMaterial::new(
             client_to_server_key,
             client_to_server_nonce_prefix,
@@ -1027,7 +1083,14 @@ fn derive_session_keys(
             server_to_client_key,
             server_to_client_nonce_prefix,
         ),
-    })
+    };
+    hkdf_salt.zeroize();
+    client_to_server_key_info.zeroize();
+    server_to_client_key_info.zeroize();
+    client_to_server_nonce_info.zeroize();
+    server_to_client_nonce_info.zeroize();
+    ikm.zeroize();
+    Ok(derived)
 }
 
 fn generate_session_random() -> anyhow::Result<[u8; 32]> {
@@ -1105,6 +1168,7 @@ fn rsa_encrypt_payload(payload: &[u8; 128]) -> anyhow::Result<[u8; 256]> {
         "unexpected RSA ciphertext length"
     );
 
+    blob.zeroize();
     Ok(ciphertext)
 }
 
@@ -1139,6 +1203,8 @@ fn compute_shared_secret(
     let digest = Sha256::digest(raw);
     let mut hashed = [0u8; 32];
     hashed.copy_from_slice(&digest);
+    peer_sec1.zeroize();
+    raw.zeroize();
 
     Ok(hashed)
 }
@@ -1400,11 +1466,12 @@ mod tests {
     #[test]
     fn buffered_server_hello_is_extracted() {
         let mut connection = ConnectionState::default();
+        let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
         let mut server_hello = [0u8; SERVER_HELLO_SIZE];
-        server_hello[..SERVER_HELLO_MAGIC.len()].copy_from_slice(SERVER_HELLO_MAGIC);
-        server_hello[SERVER_HELLO_MAGIC.len()..SERVER_HELLO_MAGIC.len() + 32]
+        server_hello[..server_hello_magic.len()].copy_from_slice(&server_hello_magic);
+        server_hello[server_hello_magic.len()..server_hello_magic.len() + 32]
             .copy_from_slice(&[0xAA; 32]);
-        server_hello[SERVER_HELLO_MAGIC.len() + 32..].copy_from_slice(&[0xBB; 64]);
+        server_hello[server_hello_magic.len() + 32..].copy_from_slice(&[0xBB; 64]);
 
         connection.recv_raw_buf[..SERVER_HELLO_SIZE].copy_from_slice(&server_hello);
         connection.recv_raw_len = SERVER_HELLO_SIZE;
@@ -1438,7 +1505,7 @@ mod tests {
         );
         let mut recv_sequence = 0;
         let frame = encrypt_frame_with_material(
-            session.recv_material(),
+            &session.recv_material(),
             &mut recv_sequence,
             b"walk 12 34 56",
         )
@@ -1452,7 +1519,7 @@ mod tests {
     fn known_material_matches_expected_wire_prefix() {
         let material = test_material(0x42, [0x10, 0x20, 0x30, 0x40]);
         let mut sequence = 0;
-        let frame = encrypt_frame_with_material(material, &mut sequence, b"AKA1")
+        let frame = encrypt_frame_with_material(&material, &mut sequence, b"AKA1")
             .expect("frame should encrypt");
 
         assert_eq!(&hex_prefix(&frame, 10), "00-1C-00-00-00-00-00-00-00-00");
@@ -1492,7 +1559,7 @@ mod tests {
             .expect("session")
             .recv_material();
         let mut sequence = 0;
-        let frame = encrypt_frame_with_material(material, &mut sequence, b"NsTeST ")
+        let frame = encrypt_frame_with_material(&material, &mut sequence, b"NsTeST ")
             .expect("frame should encrypt");
         connection.recv_raw_buf[..frame.len()].copy_from_slice(&frame);
         connection.recv_raw_len = frame.len();

@@ -6,6 +6,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW, GetProcAddress,
 };
+const SYMBOL_PACKET_SEND: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2B, 0x3E, 0xD0, 0xF5];
+const SYMBOL_PACKET_RECV: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2A, 0x3E, 0xDD, 0xE7];
+const SYMBOL_PACKET_THIS: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2C, 0x33, 0xD7, 0xE2];
 
 type InstallTrampolineFn = unsafe extern "C" fn(
     target: *mut c_void,
@@ -83,13 +86,13 @@ pub struct ClientPacketGateway {
 impl ClientPacketGateway {
     pub fn from_client(client: &VerifiedClient) -> Result<Self, NativeBridgeError> {
         let send_address = client
-            .resolve_symbol("PacketSend")
+            .resolve_symbol_encoded(SYMBOL_PACKET_SEND)
             .ok_or(NativeBridgeError::MissingSymbol("PacketSend"))?;
         let recv_address = client
-            .resolve_symbol("PacketRecv")
+            .resolve_symbol_encoded(SYMBOL_PACKET_RECV)
             .ok_or(NativeBridgeError::MissingSymbol("PacketRecv"))?;
         let packet_this_location = client
-            .resolve_symbol_location("PacketThis")
+            .resolve_symbol_location_encoded(SYMBOL_PACKET_THIS)
             .ok_or(NativeBridgeError::MissingSymbol("PacketThis"))?;
 
         Ok(Self {

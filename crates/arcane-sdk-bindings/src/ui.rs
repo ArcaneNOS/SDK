@@ -20,6 +20,56 @@ const TLIST_LENGTH_OFFSET: usize = 0x08;
 
 const ROOT_WIDGET_SCAN_LIMIT: usize = 0x80;
 const MAX_CHILDREN: usize = 4096;
+const CLASS_TGAME_ROOT_WIDGET: &[u8] = &[
+    0xC2, 0xAE, 0xAD, 0x42, 0x67, 0x37, 0x17, 0x34, 0xCA, 0xC6, 0x9D, 0xB3, 0x4D, 0x68, 0x14,
+];
+const CLASS_TNT_NEW_SERVER_SELECT_WIDGET2: &[u8] = &[
+    0xC2, 0xA7, 0x98, 0x61, 0x67, 0x12, 0x2B, 0x3E, 0xCC, 0xE7, 0x91, 0xA5, 0x79, 0x68, 0x0C,
+    0x26, 0xC5, 0xCD, 0xCB, 0x96, 0xB6, 0x52, 0x6D, 0x1F, 0x7C,
+];
+const SINGLETON_TLBS_WIDGET_HANDLER: &[u8] = &[
+    0xC2, 0xA5, 0x8E, 0x7C, 0x55, 0x0C, 0x1C, 0x3C, 0xDB, 0xE5, 0xBC, 0xB6, 0x44, 0x69, 0x0C,
+    0x26, 0xD4,
+];
+const CLASS_TEW_CUSTOM_PANEL_WIDGET: &[u8] = &[
+    0xC2, 0xAC, 0x9B, 0x6C, 0x77, 0x16, 0x0C, 0x34, 0xD3, 0xC1, 0x95, 0xB9, 0x4F, 0x61, 0x37,
+    0x2A, 0xC2, 0xDE, 0xF9, 0x8B,
+];
+const SYMBOL_TNT_NEW_CHARACTER_STANDARD_INFO_WIDGET: &[u8] = &[
+    0xC2, 0xA7, 0x98, 0x61, 0x67, 0x12, 0x3B, 0x33, 0xDF, 0xE3, 0x95, 0xB4, 0x5E, 0x68, 0x12,
+    0x10, 0xD2, 0xD8, 0xF2, 0x9B, 0xB3, 0x47, 0x6C, 0x22, 0x20, 0xC7, 0xEB, 0xB0, 0x93, 0xB9,
+    0x57, 0x76, 0x02,
+];
+const SYMBOL_CHAR_CREATE_CTOR_LEVEL80_LITERAL: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xB7, 0xA3, 0x45, 0x7F, 0x2C,
+    0x26, 0xD0, 0xDC, 0xF0, 0xC7, 0xE2, 0x79, 0x61, 0x1F, 0x2B, 0xD3, 0xE5, 0x8B,
+];
+const SYMBOL_CHAR_CREATE_CTOR_LEVEL81_LITERAL: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xB7, 0xA3, 0x45, 0x7F, 0x2C,
+    0x26, 0xD0, 0xDC, 0xF0, 0xC7, 0xE3, 0x79, 0x61, 0x1F, 0x2B, 0xD3, 0xE5, 0x8B,
+];
+const SYMBOL_CHAR_CREATE_REFRESH_LEVEL80_LITERAL: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xA6, 0xB2, 0x4C, 0x7F, 0x05,
+    0x30, 0xCE, 0xF5, 0xF9, 0x89, 0xB7, 0x59, 0x30, 0x5B, 0x02, 0xC8, 0xF0, 0x82, 0x88, 0xBC,
+    0x5C,
+];
+const SYMBOL_CHAR_CREATE_REFRESH_LEVEL81_LITERAL: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xA6, 0xB2, 0x4C, 0x7F, 0x05,
+    0x30, 0xCE, 0xF5, 0xF9, 0x89, 0xB7, 0x59, 0x30, 0x5A, 0x02, 0xC8, 0xF0, 0x82, 0x88, 0xBC,
+    0x5C,
+];
+const SYMBOL_CHAR_INFO_BASE_OFFSET: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xFC, 0xF0, 0x87, 0xB2, 0x65, 0x6B, 0x06,
+    0x30, 0xC3, 0xCD,
+];
+const SYMBOL_CHAR_INFO_CENTER_WIDTH: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xFD, 0xF4, 0x9A, 0xA3, 0x4F, 0x7F, 0x37,
+    0x2A, 0xC2, 0xCD, 0xF4,
+];
+const SYMBOL_CHAR_INFO_RIGHT_PANEL_X: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xEC, 0xF8, 0x93, 0xBF, 0x5E, 0x5D, 0x01,
+    0x2D, 0xC3, 0xD5, 0xC4,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
@@ -124,8 +174,9 @@ pub struct LoginLayoutBindings {
 
 impl LoginLayoutBindings {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
-        let root_widget_vtable = client.resolve_class_vtable("TGameRootWidget");
-        let server_select_vtable = client.resolve_class_vtable("TNTNewServerSelectWidget2");
+        let root_widget_vtable = client.resolve_class_vtable_encoded(CLASS_TGAME_ROOT_WIDGET);
+        let server_select_vtable =
+            client.resolve_class_vtable_encoded(CLASS_TNT_NEW_SERVER_SELECT_WIDGET2);
         Self {
             client,
             root_widget_vtable,
@@ -234,7 +285,9 @@ impl LoginLayoutBindings {
     }
 
     fn find_root_widget(&self) -> Option<usize> {
-        let handler = self.client.resolve_singleton("TLBSWidgetHandler")?;
+        let handler = self
+            .client
+            .resolve_singleton_encoded(SINGLETON_TLBS_WIDGET_HANDLER)?;
         for offset in (0..ROOT_WIDGET_SCAN_LIMIT).step_by(size_of::<usize>()) {
             let candidate = self.client.try_read_value::<usize>(handler + offset)?;
             if self.is_root_widget_candidate(candidate) {
@@ -423,17 +476,17 @@ impl CharacterCreationBindings {
     pub fn patch_level_badge_literals_to_56(
         &self,
     ) -> Option<CharacterCreationBadgeLiteralPatchResult> {
-        const TARGETS: [(&str, &str); 4] = [
-            ("CharCreateCtorLevel80Literal", "Lv.80"),
-            ("CharCreateCtorLevel81Literal", "Lv.81"),
-            ("CharCreateRefreshLevel80Literal", "Lv.80"),
-            ("CharCreateRefreshLevel81Literal", "Lv.81"),
+        const TARGETS: [(&[u8], &str); 4] = [
+            (SYMBOL_CHAR_CREATE_CTOR_LEVEL80_LITERAL, "Lv.80"),
+            (SYMBOL_CHAR_CREATE_CTOR_LEVEL81_LITERAL, "Lv.81"),
+            (SYMBOL_CHAR_CREATE_REFRESH_LEVEL80_LITERAL, "Lv.80"),
+            (SYMBOL_CHAR_CREATE_REFRESH_LEVEL81_LITERAL, "Lv.81"),
         ];
 
         let mut patched_count = 0usize;
         let mut already_patched_count = 0usize;
-        for (symbol, expected) in TARGETS {
-            match self.patch_utf16_literal(symbol, expected, "Lv.56")? {
+        for (encoded_symbol, expected) in TARGETS {
+            match self.patch_utf16_literal(encoded_symbol, expected, "Lv.56")? {
                 Utf16LiteralPatchState::Patched => patched_count += 1,
                 Utf16LiteralPatchState::AlreadyPatched => already_patched_count += 1,
             }
@@ -447,11 +500,11 @@ impl CharacterCreationBindings {
 
     fn patch_utf16_literal(
         &self,
-        symbol: &str,
+        symbol: &[u8],
         expected: &str,
         desired: &str,
     ) -> Option<Utf16LiteralPatchState> {
-        let address = self.client.resolve_symbol_location(symbol)?;
+        let address = self.client.resolve_symbol_location_encoded(symbol)?;
 
         let expected = Self::encode_utf16_literal(expected);
         let desired = Self::encode_utf16_literal(desired);
@@ -646,7 +699,7 @@ pub struct StandardInfoBindings {
 impl StandardInfoBindings {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
         Self {
-            custom_panel_vtable: client.resolve_class_vtable("TEWCustomPanelWidget"),
+            custom_panel_vtable: client.resolve_class_vtable_encoded(CLASS_TEW_CUSTOM_PANEL_WIDGET),
             client,
             state: STANDARD_INFO_RUNTIME_STATE
                 .get_or_init(|| Arc::new(Mutex::new(StandardInfoRuntimeState::default())))
@@ -655,17 +708,21 @@ impl StandardInfoBindings {
     }
 
     pub fn patch_character_standard_info_constructor_layout(&self) -> bool {
-        let Some(base_offset_location) = self.client.resolve_symbol_location("CharInfoBaseOffset")
+        let Some(base_offset_location) = self
+            .client
+            .resolve_symbol_location_encoded(SYMBOL_CHAR_INFO_BASE_OFFSET)
         else {
             return false;
         };
         let Some(center_width_location) =
-            self.client.resolve_symbol_location("CharInfoCenterWidth")
+            self.client
+                .resolve_symbol_location_encoded(SYMBOL_CHAR_INFO_CENTER_WIDTH)
         else {
             return false;
         };
         let Some(right_panel_x_location) =
-            self.client.resolve_symbol_location("CharInfoRightPanelX")
+            self.client
+                .resolve_symbol_location_encoded(SYMBOL_CHAR_INFO_RIGHT_PANEL_X)
         else {
             return false;
         };
@@ -750,7 +807,7 @@ impl StandardInfoBindings {
 
     pub fn find_widget(&self) -> Option<usize> {
         self.client
-            .resolve_symbol("TNTNewCharacterStandardInfoWidget")
+            .resolve_symbol_encoded(SYMBOL_TNT_NEW_CHARACTER_STANDARD_INFO_WIDGET)
             .filter(|widget| self.is_widget_like(*widget))
     }
 

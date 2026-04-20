@@ -20,7 +20,9 @@ use once_cell::sync::Lazy;
 use parking_lot::{Mutex as ParkingMutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
+#[cfg(debug_assertions)]
 use std::fs::OpenOptions;
+#[cfg(debug_assertions)]
 use std::io::Write;
 use std::mem::size_of;
 use std::panic::{self, AssertUnwindSafe};
@@ -32,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HMODULE, SysAllocStringLen, SysFreeString};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+#[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -40,11 +43,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows_sys::core::BSTR;
+use zeroize::Zeroize;
 
 mod stock_splash;
 
-const EMBEDDED_SDK_CONFIG: &str = include_str!("../../../config/arcane-sdk.toml");
-const EMBEDDED_MANIFEST: &str = include_str!("../../../manifests/client.toml");
+const EMBEDDED_SDK_CONFIG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_sdk_config.bin"));
+const EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_manifest.bin"));
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
@@ -60,6 +65,82 @@ const MOTION_DISPATCH_WRAPPER_KIND_OFFSET: usize = 0x10;
 const MOTION_RUNTIME_STATE_SKILL_DATA_OFFSET: usize = 0x08;
 const MOTION_ITEM_ENTRY_ID_OFFSET: usize = 0x08;
 const MOTION_STATE_ENTRY_ID_OFFSET: usize = 0x1E;
+const SYMBOL_BATTLE_PASS_ANSI_ASSIGN: &[u8] = &[
+    0xD4, 0x88, 0xB8, 0x5B, 0x6E, 0x00, 0x28, 0x3A, 0xCD, 0xE2, 0xB5, 0xB9, 0x59, 0x64, 0x21,
+    0x30, 0xD5, 0xD0, 0xFB, 0x91,
+];
+const SYMBOL_WINSOCK_SEND: &[u8] = &[0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x08, 0xDB, 0xFF, 0x90];
+const SYMBOL_WINSOCK_RECV: &[u8] = &[0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x09, 0xDB, 0xF2, 0x82];
+const SYMBOL_PACKET_SEND: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2B, 0x3E, 0xD0, 0xF5];
+const SYMBOL_PACKET_RECV: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2A, 0x3E, 0xDD, 0xE7];
+const SYMBOL_NSCLI_DATA_NOS: &[u8] = &[
+    0xD8, 0xBA, 0xAF, 0x43, 0x6B, 0x21, 0x19, 0x2F, 0xDF, 0xDF, 0xBB, 0x84,
+];
+const SYMBOL_KEY_BIND: &[u8] = &[0xDD, 0x8C, 0xB5, 0x6D, 0x6B, 0x0B, 0x1C];
+const SYMBOL_BATTLE_PASS_ROW_RENDER: &[u8] = &[
+    0xD4, 0x88, 0xB8, 0x5B, 0x6E, 0x00, 0x28, 0x3A, 0xCD, 0xE2, 0xA6, 0xB8, 0x5D, 0x5F, 0x05,
+    0x2D, 0xC2, 0xDC, 0xEE,
+];
+const SYMBOL_PLAYER_NAME_COLOR_DRAW_SETUP: &[u8] = &[
+    0xC6, 0x85, 0xAD, 0x56, 0x67, 0x17, 0x36, 0x3A, 0xD3, 0xF4, 0xB7, 0xB8, 0x46, 0x62, 0x12,
+    0x07, 0xD4, 0xD8, 0xEB, 0xAC, 0xB7, 0x41, 0x7D, 0x1B,
+];
+const SYMBOL_CHAR_INFO_CREATE_CALLSITE: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xFD, 0xE3, 0x91, 0xB6, 0x5E, 0x68, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50,
+];
+const SYMBOL_EMOTE_DISPATCH_SWITCH: &[u8] = &[
+    0xD3, 0x84, 0xA3, 0x5B, 0x67, 0x21, 0x11, 0x28, 0xCE, 0xF0, 0x80, 0xB4, 0x42, 0x5E, 0x17,
+    0x2A, 0xD2, 0xDA, 0xF4,
+];
+const SYMBOL_WING_DISPLAY: &[u8] = &[0xC1, 0x80, 0xA2, 0x48, 0x46, 0x0C, 0x0B, 0x2B, 0xD2, 0xF0, 0x8D];
+const SYMBOL_WING_PRE_RESOLVE: &[u8] = &[
+    0xC1, 0x80, 0xA2, 0x48, 0x52, 0x17, 0x1D, 0x09, 0xDB, 0xE2, 0x9B, 0xBB, 0x5C, 0x68,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE2: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3A,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE3: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3B,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE4: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3C,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE5: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3D,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE6: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3E,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE7: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3F,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE8: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x30,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE9: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x31,
+];
+const SYMBOL_MOTION_DISPATCH_CALLSITE10: &[u8] = &[
+    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23,
+    0x22, 0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x39, 0x5B,
+];
+const CLASS_TNT_CONST_STRING_LIST: &[u8] = &[
+    0xC2, 0xA7, 0x98, 0x6C, 0x6D, 0x0B, 0x0B, 0x2F, 0xED, 0xE5, 0x86, 0xBE, 0x44, 0x6A, 0x2C,
+    0x2A, 0xD5, 0xCD,
+];
 
 static HOST: Lazy<ArcaneHost> = Lazy::new(ArcaneHost::default);
 static ROLE_DISPLAY_RUNTIME: Lazy<RoleDisplayRuntimeState> =
@@ -68,10 +149,25 @@ static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
 static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
+#[cfg(debug_assertions)]
 static BOOTSTRAP_LOG_TIMERS: Lazy<ParkingMutex<BTreeMap<PathBuf, Instant>>> =
     Lazy::new(|| ParkingMutex::new(BTreeMap::new()));
 static WING_PRE_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
 static WING_TAIL_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(debug_assertions)]
+macro_rules! bootstrap_log {
+    ($path:expr, $message:expr $(,)?) => {
+        append_bootstrap_log($path, $message);
+    };
+}
+
+#[cfg(not(debug_assertions))]
+macro_rules! bootstrap_log {
+    ($path:expr, $message:expr $(,)?) => {{
+        let _ = &$path;
+    }};
+}
 
 #[repr(C)]
 struct ArcaneJumpHookHandle {
@@ -638,7 +734,7 @@ impl ArcaneHost {
             let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeReady);
         }
         if let Some(path) = bootstrap_log_path {
-            append_bootstrap_log(&path, "runtime ready signaled");
+            bootstrap_log!(&path, "runtime ready signaled");
         }
     }
 
@@ -658,24 +754,26 @@ impl ArcaneHost {
 
         let module_dir = module_directory(module_handle)?;
         let bootstrap_log_path = module_dir.join("arcane-sdk.bootstrap.log");
-        append_bootstrap_log(&bootstrap_log_path, "show phase begin");
+        bootstrap_log!(&bootstrap_log_path, "show phase begin");
 
-        append_bootstrap_log(&bootstrap_log_path, "loading embedded sdk config");
-        let mut config = SdkConfig::from_toml_str(EMBEDDED_SDK_CONFIG)?;
+        bootstrap_log!(&bootstrap_log_path, "loading embedded sdk config");
+        let mut embedded_sdk_config = decode_embedded_utf8_blob(EMBEDDED_SDK_CONFIG)?;
+        let mut config = SdkConfig::from_toml_str(&embedded_sdk_config)?;
+        embedded_sdk_config.zeroize();
         config.logging.path = resolve_module_relative_path(&module_dir, &config.logging.path);
         logging::init(&config.logging.path, &config.logging.level)?;
-        append_bootstrap_log(
+        bootstrap_log!(
             &bootstrap_log_path,
             &format!("logger initialized at {}", config.logging.path.display()),
         );
 
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
         config.client.manifest_path = loaded_manifest.path.clone();
-        append_bootstrap_log(
+        bootstrap_log!(
             &bootstrap_log_path,
             &format!("manifest source={}", loaded_manifest.source),
         );
-        append_bootstrap_log(
+        bootstrap_log!(
             &bootstrap_log_path,
             &format!("target module={}", config.client.expected_executable_name),
         );
@@ -685,7 +783,7 @@ impl ArcaneHost {
                 .verify_loaded_module(Some(&config.client.expected_executable_name))
                 .context("client executable does not match the configured manifest")?,
         );
-        append_bootstrap_log(
+        bootstrap_log!(
             &bootstrap_log_path,
             &format!(
                 "client manifest verified path={} base=0x{:08X}",
@@ -705,10 +803,10 @@ impl ArcaneHost {
                     "show phase character creation badge literals forced to Lv.56 patched={} already_patched={}",
                     result.patched_count, result.already_patched_count
                 );
-                append_bootstrap_log(&bootstrap_log_path, &message);
+                bootstrap_log!(&bootstrap_log_path, &message);
                 log::info!("{message}");
             } else {
-                append_bootstrap_log(
+                bootstrap_log!(
                     &bootstrap_log_path,
                     "show phase character creation badge literal patch pending manifest symbols or literal mismatch",
                 );
@@ -720,11 +818,11 @@ impl ArcaneHost {
             let standard_info = StandardInfoBindings::new(verified_client.clone());
             if standard_info.patch_character_standard_info_constructor_layout() {
                 let message = "show phase standard info constructor layout patch prepared";
-                append_bootstrap_log(&bootstrap_log_path, message);
+                bootstrap_log!(&bootstrap_log_path, message);
                 log::info!("{message}");
                 standard_info_constructor_patch_applied = true;
             } else {
-                append_bootstrap_log(
+                bootstrap_log!(
                     &bootstrap_log_path,
                     "show phase standard info constructor layout patch pending manifest symbols",
                 );
@@ -753,7 +851,7 @@ impl ArcaneHost {
             state.runtime_runner = Some(runner);
         }
 
-        append_bootstrap_log(&bootstrap_log_path, "show phase prepared");
+        bootstrap_log!(&bootstrap_log_path, "show phase prepared");
         Ok(())
     }
 
@@ -779,7 +877,7 @@ impl ArcaneHost {
                 .bootstrap
                 .clone()
                 .context("show phase did not prepare bootstrap state")?;
-            append_bootstrap_log(&bootstrap.bootstrap_log_path, "free phase begin");
+            bootstrap_log!(&bootstrap.bootstrap_log_path, "free phase begin");
 
             let install_packet_hooks = should_install_packet_hooks(&bootstrap.config);
             let services = bootstrap.services.clone();
@@ -790,7 +888,7 @@ impl ArcaneHost {
                 services.insert(gateway.clone());
                 Some(gateway)
             } else {
-                append_bootstrap_log(
+                bootstrap_log!(
                     &bootstrap.bootstrap_log_path,
                     "packet hooks disabled by configuration",
                 );
@@ -884,7 +982,7 @@ impl ArcaneHost {
                     None
                 }
             };
-        append_bootstrap_log(&bootstrap.bootstrap_log_path, "native hooks installed");
+        bootstrap_log!(&bootstrap.bootstrap_log_path, "native hooks installed");
 
         if let Some(catalog) = role_display_catalog.as_ref() {
             ROLE_DISPLAY_RUNTIME
@@ -897,9 +995,10 @@ impl ArcaneHost {
             let catalog = catalog.clone();
             let bootstrap_log_path = bootstrap.bootstrap_log_path.clone();
             thread::spawn(move || {
+                #[cfg(debug_assertions)]
                 let started = Instant::now();
                 capture_live_nscli_list_if_present(client.as_ref(), &catalog);
-                append_bootstrap_log(
+                bootstrap_log!(
                     &bootstrap_log_path,
                     &format!(
                         "background NScli catalog capture finished in {} ms",
@@ -912,9 +1011,11 @@ impl ArcaneHost {
             .as_ref()
             .filter(|catalog| !catalog.templates.is_empty())
         {
+            let battle_pass_ansi_assign =
+                decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ANSI_ASSIGN);
             let assign_addr = bootstrap
                 .verified_client
-                .resolve_symbol("BattlePassAnsiAssign")
+                .resolve_symbol(&battle_pass_ansi_assign)
                 .unwrap_or_default();
             if assign_addr != 0 {
                 BATTLE_PASS_RUNTIME.replace_from_catalog(assign_addr, catalog);
@@ -933,16 +1034,17 @@ impl ArcaneHost {
         state.native_hooks = Some(native_hooks);
         state.motion_dispatcher = motion_dispatcher;
         state.battle_pass_templates = battle_pass_templates;
+        let battle_pass_ansi_assign = decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ANSI_ASSIGN);
         state.battle_pass_assign_ansi = bootstrap
             .verified_client
-            .resolve_symbol("BattlePassAnsiAssign");
+            .resolve_symbol(&battle_pass_ansi_assign);
         if state.battle_pass_text_storage.len() != BATTLE_PASS_VISIBLE_ROW_COUNT {
             state.battle_pass_text_storage = vec![Vec::new(); BATTLE_PASS_VISIBLE_ROW_COUNT];
         }
         state.role_display_catalog = role_display_catalog;
         state.wing_display_catalog = wing_display_catalog;
         state.free_phase_complete = true;
-        append_bootstrap_log(&bootstrap.bootstrap_log_path, "free phase prepared");
+        bootstrap_log!(&bootstrap.bootstrap_log_path, "free phase prepared");
         Ok(())
     }
 
@@ -952,7 +1054,7 @@ impl ArcaneHost {
         }
 
         if bootstrap.config.features.ui.login_layout_enabled {
-            append_bootstrap_log(
+            bootstrap_log!(
                 &bootstrap.bootstrap_log_path,
                 "free phase login layout deferred to runtime",
             );
@@ -964,10 +1066,10 @@ impl ArcaneHost {
             let bindings = StandardInfoBindings::new(bootstrap.verified_client.clone());
             if bindings.patch_character_standard_info_constructor_layout() {
                 let message = "free phase standard info constructor layout patch prepared";
-                append_bootstrap_log(&bootstrap.bootstrap_log_path, message);
+                bootstrap_log!(&bootstrap.bootstrap_log_path, message);
                 log::info!("{message}");
             } else {
-                append_bootstrap_log(
+                bootstrap_log!(
                     &bootstrap.bootstrap_log_path,
                     "free phase standard info constructor layout patch pending manifest symbols",
                 );
@@ -990,7 +1092,7 @@ impl ArcaneHost {
         };
 
         if let Some(path) = log_path {
-            append_bootstrap_log(&path, &format!("{prefix}: {error:#}"));
+            bootstrap_log!(&path, &format!("{prefix}: {error:#}"));
         } else {
             eprintln!("{prefix}: {error:#}");
         }
@@ -1064,14 +1166,14 @@ impl ArcaneHost {
                 state.runtime_ready_sent = true;
             }
             let _ = handle.enqueue_lifecycle(LifecycleEvent::RuntimeReady);
-            append_bootstrap_log(&bootstrap_log_path, "runtime ready signaled");
+            bootstrap_log!(&bootstrap_log_path, "runtime ready signaled");
         } else {
-            append_bootstrap_log(
+            bootstrap_log!(
                 &bootstrap_log_path,
                 "runtime started before free phase completion; waiting to signal ready",
             );
         }
-        append_bootstrap_log(&bootstrap_log_path, "runtime loop starting");
+        bootstrap_log!(&bootstrap_log_path, "runtime loop starting");
 
         let result = runner.run();
         let mut state = self.state.lock().expect("host mutex poisoned");
@@ -1092,7 +1194,7 @@ impl ArcaneHost {
         state.wing_display_catalog = None;
         ROLE_DISPLAY_RUNTIME.clear();
         BATTLE_PASS_RUNTIME.clear();
-        append_bootstrap_log(&bootstrap_log_path, "runtime shut down");
+        bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
 
@@ -1144,6 +1246,7 @@ fn should_enable_runtime_for_current_process() -> bool {
     !lower.contains("--type=") && !lower.contains("--utility-sub-type=")
 }
 
+#[cfg(debug_assertions)]
 fn append_bootstrap_log(path: &Path, message: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1175,9 +1278,39 @@ fn append_bootstrap_log(path: &Path, message: &str) {
     }
 }
 
+fn decode_embedded_utf8_blob(blob: &[u8]) -> anyhow::Result<String> {
+    let mut decoded = blob.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= embedded_blob_mask(index);
+    }
+    let text = String::from_utf8(decoded.clone()).context("embedded blob was not valid utf-8")?;
+    decoded.zeroize();
+    Ok(text)
+}
+
+fn embedded_blob_mask(index: usize) -> u8 {
+    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
+}
+
+fn decode_runtime_symbol_name(encoded: &[u8]) -> String {
+    let mut decoded = encoded.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= runtime_symbol_mask(index);
+    }
+    let text =
+        String::from_utf8(decoded.clone()).expect("obfuscated runtime symbol must be utf-8");
+    decoded.zeroize();
+    text
+}
+
+fn runtime_symbol_mask(index: usize) -> u8 {
+    0xA7 ^ (((index.wrapping_mul(29)).wrapping_add(0x31)) & 0xFF) as u8
+}
+
 struct LoadedManifest {
     manifest: ClientManifest,
     path: Option<PathBuf>,
+    #[cfg(debug_assertions)]
     source: String,
 }
 
@@ -1185,8 +1318,12 @@ fn load_manifest(
     _module_dir: &Path,
     _configured_path: Option<PathBuf>,
 ) -> anyhow::Result<LoadedManifest> {
+    let mut embedded_manifest = decode_embedded_utf8_blob(EMBEDDED_MANIFEST)?;
+    let manifest = ClientManifest::from_toml_str(&embedded_manifest)?;
+    embedded_manifest.zeroize();
     Ok(LoadedManifest {
-        manifest: ClientManifest::from_toml_str(EMBEDDED_MANIFEST)?,
+        manifest,
+        #[cfg(debug_assertions)]
         source: "<embedded>".to_owned(),
         path: None,
     })
@@ -1216,11 +1353,13 @@ fn install_native_hooks(
     let transport = if std::env::var_os("ARCANE_SKIP_TRANSPORT").is_some() {
         None
     } else {
+        let winsock_send = decode_runtime_symbol_name(SYMBOL_WINSOCK_SEND);
+        let winsock_recv = decode_runtime_symbol_name(SYMBOL_WINSOCK_RECV);
         let send_wrapper = client
-            .resolve_symbol("WinsockSend")
+            .resolve_symbol(&winsock_send)
             .context("manifest is missing WinsockSend")?;
         let recv_wrapper = client
-            .resolve_symbol("WinsockRecv")
+            .resolve_symbol(&winsock_recv)
             .context("manifest is missing WinsockRecv")?;
         Some(
             install_transport_crypto(send_wrapper, recv_wrapper)
@@ -1229,11 +1368,13 @@ fn install_native_hooks(
     };
 
     let (packet_send, packet_recv) = if install_packet_hooks {
+        let packet_send_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_SEND);
+        let packet_recv_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_RECV);
         let packet_send_target = client
-            .resolve_symbol("PacketSend")
+            .resolve_symbol(&packet_send_symbol)
             .context("manifest is missing PacketSend")?;
         let packet_recv_target = client
-            .resolve_symbol("PacketRecv")
+            .resolve_symbol(&packet_recv_symbol)
             .context("manifest is missing PacketRecv")?;
 
         let packet_send = unsafe {
@@ -1262,8 +1403,9 @@ fn install_native_hooks(
     };
 
     let nscli_capture = if install_nscli_capture {
+        let nscli_data_nos = decode_runtime_symbol_name(SYMBOL_NSCLI_DATA_NOS);
         let target = client
-            .resolve_symbol("NScliDataNOS")
+            .resolve_symbol(&nscli_data_nos)
             .context("manifest is missing NScliDataNOS")?;
         Some(
             unsafe { InstalledJumpHook::install_nscli(target as *mut c_void) }
@@ -1274,8 +1416,9 @@ fn install_native_hooks(
     };
 
     let (key_bind, key_bind_release) = if install_key_bind {
+        let key_bind_symbol = decode_runtime_symbol_name(SYMBOL_KEY_BIND);
         let target = client
-            .resolve_symbol("KeyBind")
+            .resolve_symbol(&key_bind_symbol)
             .context("manifest is missing KeyBind")?;
         let key_bind = match unsafe { InstalledJumpHook::install_key_bind(target as *mut c_void) } {
             Ok(hook) => Some(hook),
@@ -1290,8 +1433,9 @@ fn install_native_hooks(
     };
 
     let battle_pass_render = if install_battle_pass_render {
+        let battle_pass_row_render = decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ROW_RENDER);
         let target = client
-            .resolve_symbol("BattlePassRowRender")
+            .resolve_symbol(&battle_pass_row_render)
             .context("manifest is missing BattlePassRowRender")?;
         Some(
             unsafe {
@@ -1309,8 +1453,10 @@ fn install_native_hooks(
     };
 
     let (role_name_draw, role_reputation_icon_draw) = if install_role_name_draw {
+        let player_name_color_draw_setup =
+            decode_runtime_symbol_name(SYMBOL_PLAYER_NAME_COLOR_DRAW_SETUP);
         let target = client
-            .resolve_symbol("PlayerNameColorDrawSetup")
+            .resolve_symbol(&player_name_color_draw_setup)
             .context("manifest is missing PlayerNameColorDrawSetup")?;
         let role_name_draw = Some(
             unsafe {
@@ -1333,23 +1479,24 @@ fn install_native_hooks(
     };
 
     let motion_dispatch = if install_motion_dispatch {
-        const MOTION_DISPATCH_SYMBOLS: &[&str] = &[
-            "MotionDispatchCallsite",
-            "MotionDispatchCallsite2",
-            "MotionDispatchCallsite3",
-            "MotionDispatchCallsite4",
-            "MotionDispatchCallsite5",
-            "MotionDispatchCallsite6",
-            "MotionDispatchCallsite7",
-            "MotionDispatchCallsite8",
-            "MotionDispatchCallsite9",
-            "MotionDispatchCallsite10",
+        const MOTION_DISPATCH_SYMBOLS: &[&[u8]] = &[
+            SYMBOL_MOTION_DISPATCH_CALLSITE,
+            SYMBOL_MOTION_DISPATCH_CALLSITE2,
+            SYMBOL_MOTION_DISPATCH_CALLSITE3,
+            SYMBOL_MOTION_DISPATCH_CALLSITE4,
+            SYMBOL_MOTION_DISPATCH_CALLSITE5,
+            SYMBOL_MOTION_DISPATCH_CALLSITE6,
+            SYMBOL_MOTION_DISPATCH_CALLSITE7,
+            SYMBOL_MOTION_DISPATCH_CALLSITE8,
+            SYMBOL_MOTION_DISPATCH_CALLSITE9,
+            SYMBOL_MOTION_DISPATCH_CALLSITE10,
         ];
 
         let mut seen_targets = BTreeSet::new();
         let mut hooks = Vec::new();
-        for symbol in MOTION_DISPATCH_SYMBOLS {
-            let Some(target) = client.resolve_symbol(symbol) else {
+        for encoded_symbol in MOTION_DISPATCH_SYMBOLS {
+            let symbol = decode_runtime_symbol_name(encoded_symbol);
+            let Some(target) = client.resolve_symbol(&symbol) else {
                 continue;
             };
             if !seen_targets.insert(target) {
@@ -1377,8 +1524,10 @@ fn install_native_hooks(
     };
 
     let standard_info_ctor = if install_standard_info_ctor {
+        let char_info_create_callsite =
+            decode_runtime_symbol_name(SYMBOL_CHAR_INFO_CREATE_CALLSITE);
         let target = client
-            .resolve_symbol("CharInfoCreateCallsite")
+            .resolve_symbol(&char_info_create_callsite)
             .context("manifest is missing CharInfoCreateCallsite")?;
         match unsafe { InstalledJumpHook::install_standard_info_ctor(target as *mut c_void) } {
             Ok(hook) => Some(hook),
@@ -1401,8 +1550,9 @@ fn install_native_hooks(
     };
 
     let custom_emote_dispatch = if install_custom_emote_dispatch {
+        let emote_dispatch_switch = decode_runtime_symbol_name(SYMBOL_EMOTE_DISPATCH_SWITCH);
         let target = client
-            .resolve_symbol("EmoteDispatchSwitch")
+            .resolve_symbol(&emote_dispatch_switch)
             .context("manifest is missing EmoteDispatchSwitch")?;
         Some(
             unsafe { InstalledJumpHook::install_emote_dispatch(target as *mut c_void) }
@@ -1413,15 +1563,17 @@ fn install_native_hooks(
     };
 
     let (wing_pre_resolve, wing_display) = if install_wing_display {
+        let wing_display_symbol = decode_runtime_symbol_name(SYMBOL_WING_DISPLAY);
         let wing_display_target = client
-            .resolve_symbol("WingDisplay")
+            .resolve_symbol(&wing_display_symbol)
             .context("manifest is missing WingDisplay")?;
         let wing_display = Some(
             unsafe { InstalledJumpHook::install_wing_display(wing_display_target as *mut c_void) }
                 .context("failed installing wing display hook")?,
         );
+        let wing_pre_resolve_symbol = decode_runtime_symbol_name(SYMBOL_WING_PRE_RESOLVE);
         let wing_pre_resolve =
-            if let Some(wing_pre_resolve_target) = client.resolve_symbol("WingPreResolve") {
+            if let Some(wing_pre_resolve_target) = client.resolve_symbol(&wing_pre_resolve_symbol) {
                 Some(
                     unsafe {
                         InstalledJumpHook::install_wing_pre_resolve(
@@ -1480,7 +1632,7 @@ fn c_string(value: *const c_char) -> Option<String> {
 }
 
 fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
-    let Some(vtable) = client.resolve_class_vtable("TNTConstStringList") else {
+    let Some(vtable) = client.resolve_class_vtable_encoded(CLASS_TNT_CONST_STRING_LIST) else {
         return;
     };
 
@@ -2188,7 +2340,7 @@ pub extern "C" fn arcane_run_main_thread(module_handle: *mut c_void) -> u32 {
     let module_handle = module_handle as usize;
 
     if let Ok(module_dir) = module_directory(module_handle) {
-        append_bootstrap_log(
+        bootstrap_log!(
             &module_dir.join("arcane-sdk.bootstrap.log"),
             "arcane_run_main_thread: entered export",
         );
@@ -2208,7 +2360,7 @@ pub extern "C" fn arcane_run_main_thread(module_handle: *mut c_void) -> u32 {
             };
 
             if let Ok(module_dir) = module_directory(module_handle) {
-                append_bootstrap_log(
+                bootstrap_log!(
                     &module_dir.join("arcane-sdk.bootstrap.log"),
                     &format!("arcane_run_main_thread panic: {panic_message}"),
                 );

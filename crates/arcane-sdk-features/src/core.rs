@@ -11,14 +11,26 @@ use parking_lot::RwLock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroize;
 
 const CONNECTION_REFRESH_KEY: &str = "connection.refresh";
 const CHARACTER_REFRESH_KEY: &str = "character.refresh";
 const MAP_REFRESH_KEY: &str = "map.refresh";
 const LOGIN_LAYOUT_PATCH_KEY: &str = "ui.login_layout.patch";
 const STANDARD_INFO_PATCH_KEY: &str = "ui.standard_info.patch";
-const EMBEDDED_ROLE_COLOR_CONFIG: &str = include_str!("../../../config/RoleColorConfig.ini");
-const EMBEDDED_WING_CONFIG: &str = include_str!("../../../config/WingConfig.ini");
+const EMBEDDED_ROLE_COLOR_CONFIG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_role_color_config.bin"));
+const EMBEDDED_WING_CONFIG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_wing_config.bin"));
+const SINGLETON_TPLAYER_OBJ_MANAGER: &[u8] = &[
+    0xC2, 0xB9, 0xA0, 0x4E, 0x7B, 0x00, 0x0A, 0x14, 0xDC, 0xFB, 0xB9, 0xB6, 0x44, 0x6C, 0x07,
+    0x26, 0xD4,
+];
+const SYMBOL_SERV_CHAN: &[u8] = &[0xC5, 0x8C, 0xBE, 0x59, 0x41, 0x0D, 0x19, 0x35];
+const SYMBOL_COLOR_FOG: &[u8] = &[0xD5, 0x86, 0xA0, 0x40, 0x70, 0x23, 0x17, 0x3C];
+const SYMBOL_COLOR_OBJECT: &[u8] = &[
+    0xD5, 0x86, 0xA0, 0x40, 0x70, 0x2A, 0x1A, 0x31, 0xDB, 0xF2, 0x80,
+];
 
 fn character_refresh_interval() -> Duration {
     Duration::from_millis(500)
@@ -49,8 +61,10 @@ pub struct RoleDisplayCatalog {
 
 impl RoleDisplayCatalog {
     pub fn load_default() -> Self {
-        let mut catalog = Self::parse_ini(EMBEDDED_ROLE_COLOR_CONFIG);
-        catalog.source = Some("embedded:RoleColorConfig.ini".to_owned());
+        let mut embedded = decode_embedded_config_text(EMBEDDED_ROLE_COLOR_CONFIG);
+        let mut catalog = Self::parse_ini(&embedded);
+        embedded.zeroize();
+        catalog.source = Some("<embedded>".to_owned());
         catalog
     }
 
@@ -141,8 +155,10 @@ pub struct WingDisplayCatalog {
 
 impl WingDisplayCatalog {
     pub fn load_default() -> Self {
-        let source = "embedded:WingConfig.ini".to_owned();
-        let document = arcane_sdk_runtime::IniDocument::parse(EMBEDDED_WING_CONFIG);
+        let source = "<embedded>".to_owned();
+        let mut embedded = decode_embedded_config_text(EMBEDDED_WING_CONFIG);
+        let document = arcane_sdk_runtime::IniDocument::parse(&embedded);
+        embedded.zeroize();
 
         let mut catalog = Self {
             source: Some(source),
@@ -213,6 +229,20 @@ impl WingDisplayCatalog {
     }
 }
 
+fn decode_embedded_config_text(blob: &[u8]) -> String {
+    let mut decoded = blob.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= embedded_blob_mask(index);
+    }
+    let text = String::from_utf8(decoded.clone()).expect("embedded config blob must be utf-8");
+    decoded.zeroize();
+    text
+}
+
+fn embedded_blob_mask(index: usize) -> u8 {
+    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CharacterCustomizationCatalog {
     pub role_display: RoleDisplayCatalog,
@@ -236,9 +266,7 @@ pub struct PlayerCharacterState {
 impl PlayerCharacterState {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
         let singleton_indirection = client
-            .manifest()
-            .singleton("TPlayerObjManager")
-            .map(|entry| entry.indirection)
+            .singleton_indirection_encoded(SINGLETON_TPLAYER_OBJ_MANAGER)
             .unwrap_or_default();
         Self {
             client,
@@ -255,7 +283,8 @@ impl PlayerCharacterState {
         for _ in 0..2 {
             if snapshot.singleton_address.is_none() {
                 snapshot.singleton_address =
-                    self.client.resolve_singleton_location("TPlayerObjManager");
+                    self.client
+                        .resolve_singleton_location_encoded(SINGLETON_TPLAYER_OBJ_MANAGER);
             }
 
             let Some(singleton_address) = snapshot.singleton_address else {
@@ -391,7 +420,7 @@ pub struct ServChanState {
 
 impl ServChanState {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
-        let address = client.resolve_symbol("ServChan");
+        let address = client.resolve_symbol_encoded(SYMBOL_SERV_CHAN);
         Self {
             client,
             address,
@@ -469,8 +498,8 @@ pub struct MapColorState {
 
 impl MapColorState {
     pub fn new(client: Arc<VerifiedClient>) -> Self {
-        let fog_address = client.resolve_symbol("ColorFog");
-        let object_address = client.resolve_symbol("ColorObject");
+        let fog_address = client.resolve_symbol_encoded(SYMBOL_COLOR_FOG);
+        let object_address = client.resolve_symbol_encoded(SYMBOL_COLOR_OBJECT);
         Self {
             client,
             fog_address,

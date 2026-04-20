@@ -1,8 +1,10 @@
 use crate::motion::{DEFAULT_MOTION_HOTKEY, MotionHotkeyBinding, parse_hotkey_binding};
 use crate::packets::{MotionEmoteDefinition, default_motion_emotes};
 use arcane_sdk_runtime::IniDocument;
+use zeroize::Zeroize;
 
-const EMBEDDED_MOTION_EMOTE_CONFIG: &str = include_str!("../../../config/MotionEmoteConfig.ini");
+const EMBEDDED_MOTION_EMOTE_CONFIG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_motion_emote_config.bin"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionEmoteConfigEntry {
@@ -18,8 +20,10 @@ pub struct MotionEmoteCatalog {
 
 impl MotionEmoteCatalog {
     pub fn load_default() -> Self {
-        let source = Some("embedded:MotionEmoteConfig.ini".to_owned());
-        let document = IniDocument::parse(EMBEDDED_MOTION_EMOTE_CONFIG);
+        let source = Some("<embedded>".to_owned());
+        let mut embedded = decode_embedded_config_text(EMBEDDED_MOTION_EMOTE_CONFIG);
+        let document = IniDocument::parse(&embedded);
+        embedded.zeroize();
 
         let mut entries = Vec::new();
         if let Some(section) = document.section("emotes") {
@@ -70,6 +74,20 @@ impl MotionEmoteCatalog {
             .filter_map(|entry| entry.hotkey)
             .collect()
     }
+}
+
+fn decode_embedded_config_text(blob: &[u8]) -> String {
+    let mut decoded = blob.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= embedded_blob_mask(index);
+    }
+    let text = String::from_utf8(decoded.clone()).expect("embedded config blob must be utf-8");
+    decoded.zeroize();
+    text
+}
+
+fn embedded_blob_mask(index: usize) -> u8 {
+    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
 }
 
 fn parse_emote_entry(entry_id: i32, value: &str) -> Option<MotionEmoteConfigEntry> {

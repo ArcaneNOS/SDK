@@ -1,11 +1,12 @@
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const FRAME_SEQUENCE_BYTES: usize = 8;
 const FRAME_TAG_BYTES: usize = 16;
 const MIN_WIRE_LEN: usize = FRAME_SEQUENCE_BYTES + FRAME_TAG_BYTES;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct DirectionalKeyMaterial {
     pub(crate) key: [u8; 32],
     pub(crate) nonce_prefix: [u8; 4],
@@ -17,7 +18,7 @@ impl DirectionalKeyMaterial {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
 struct DirectionalAead {
     material: DirectionalKeyMaterial,
     next_sequence: u64,
@@ -32,15 +33,15 @@ impl DirectionalAead {
     }
 
     fn seal(&mut self, plaintext: &[u8]) -> anyhow::Result<Vec<u8>> {
-        encrypt_frame_with_material(self.material, &mut self.next_sequence, plaintext)
+        encrypt_frame_with_material(&self.material, &mut self.next_sequence, plaintext)
     }
 
     fn open(&mut self, frame: &[u8]) -> anyhow::Result<Vec<u8>> {
-        decrypt_frame_with_material(self.material, &mut self.next_sequence, frame)
+        decrypt_frame_with_material(&self.material, &mut self.next_sequence, frame)
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SessionAead {
     send: DirectionalAead,
     recv: DirectionalAead,
@@ -73,12 +74,12 @@ impl SessionAead {
 
     #[cfg(test)]
     pub(crate) fn recv_material(&self) -> DirectionalKeyMaterial {
-        self.recv.material
+        self.recv.material.clone()
     }
 }
 
 pub(crate) fn encrypt_frame_with_material(
-    material: DirectionalKeyMaterial,
+    material: &DirectionalKeyMaterial,
     sequence: &mut u64,
     plaintext: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
@@ -109,7 +110,7 @@ pub(crate) fn encrypt_frame_with_material(
 }
 
 pub(crate) fn decrypt_frame_with_material(
-    material: DirectionalKeyMaterial,
+    material: &DirectionalKeyMaterial,
     expected_sequence: &mut u64,
     frame: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
@@ -172,9 +173,9 @@ mod tests {
         let mut recv_sequence = 0;
         let plaintext = b"walk 12 34 56";
 
-        let frame = encrypt_frame_with_material(material, &mut send_sequence, plaintext)
+        let frame = encrypt_frame_with_material(&material, &mut send_sequence, plaintext)
             .expect("frame should encrypt");
-        let decrypted = decrypt_frame_with_material(material, &mut recv_sequence, &frame)
+        let decrypted = decrypt_frame_with_material(&material, &mut recv_sequence, &frame)
             .expect("frame should decrypt");
 
         assert_eq!(decrypted, plaintext);
@@ -194,10 +195,10 @@ mod tests {
         let material = test_material(0x55, [0x10, 0x11, 0x12, 0x13]);
         let mut send_sequence = 0;
         let mut recv_sequence = 1;
-        let frame = encrypt_frame_with_material(material, &mut send_sequence, b"KEYVALID")
+        let frame = encrypt_frame_with_material(&material, &mut send_sequence, b"KEYVALID")
             .expect("frame should encrypt");
 
-        let error = decrypt_frame_with_material(material, &mut recv_sequence, &frame)
+        let error = decrypt_frame_with_material(&material, &mut recv_sequence, &frame)
             .expect_err("out-of-order sequence should fail");
         assert!(error.to_string().contains("unexpected AEAD sequence"));
     }
@@ -206,7 +207,7 @@ mod tests {
     fn known_frame_matches_transport_format() {
         let material = test_material(0x42, [0x10, 0x20, 0x30, 0x40]);
         let mut sequence = 0;
-        let frame = encrypt_frame_with_material(material, &mut sequence, b"AKA1")
+        let frame = encrypt_frame_with_material(&material, &mut sequence, b"AKA1")
             .expect("frame should encrypt");
 
         assert_eq!(

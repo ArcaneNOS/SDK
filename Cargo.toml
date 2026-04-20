@@ -21,13 +21,14 @@ authors = ["Arcane Team"]
 anyhow = "1.0.100"
 cc = "1.2.15"
 hex = "0.4.3"
-log = "0.4.28"
+log = { version = "0.4.28", features = ["max_level_info", "release_max_level_warn"] }
 once_cell = "1.21.3"
 parking_lot = "0.12.5"
 serde = { version = "1.0.228", features = ["derive"] }
 sha2 = "0.10.9"
 thiserror = "2.0.17"
 toml = "0.8.23"
+zeroize = { version = "1.8.2", features = ["derive"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -43,3 +44,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 0
+strip = "symbols"
+opt-level = "z"

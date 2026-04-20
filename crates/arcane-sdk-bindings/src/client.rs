@@ -125,6 +125,16 @@ impl VerifiedClient {
             .map(|symbol| self.resolve_symbol_entry(symbol))
     }
 
+    pub fn resolve_symbol_location_encoded(&self, encoded: &[u8]) -> Option<usize> {
+        let name = decode_lookup_name(encoded);
+        self.resolve_symbol_location(&name)
+    }
+
+    pub fn resolve_symbol_encoded(&self, encoded: &[u8]) -> Option<usize> {
+        let name = decode_lookup_name(encoded);
+        self.resolve_symbol(&name)
+    }
+
     pub fn resolve_singleton_location(&self, name: &str) -> Option<usize> {
         let mut cache = self.cache.singleton_locations.lock();
         if let Some(cached) = cache.get(name) {
@@ -140,6 +150,21 @@ impl VerifiedClient {
             cache.remove(name);
         }
         resolved
+    }
+
+    pub fn resolve_singleton_location_encoded(&self, encoded: &[u8]) -> Option<usize> {
+        let name = decode_lookup_name(encoded);
+        self.resolve_singleton_location(&name)
+    }
+
+    pub fn resolve_singleton_encoded(&self, encoded: &[u8]) -> Option<usize> {
+        let name = decode_lookup_name(encoded);
+        self.resolve_singleton(&name)
+    }
+
+    pub fn singleton_indirection_encoded(&self, encoded: &[u8]) -> Option<u8> {
+        let name = decode_lookup_name(encoded);
+        self.manifest.singleton(&name).map(|entry| entry.indirection)
     }
 
     pub fn resolve_singleton(&self, name: &str) -> Option<usize> {
@@ -236,6 +261,11 @@ impl VerifiedClient {
         let resolved = self.try_read_pointer(metadata_address);
         cache.insert(class_name.to_owned(), resolved);
         resolved
+    }
+
+    pub fn resolve_class_vtable_encoded(&self, encoded: &[u8]) -> Option<usize> {
+        let name = decode_lookup_name(encoded);
+        self.resolve_class_vtable(&name)
     }
 
     pub fn find_global_for_vtable(&self, vtable: usize, indirection: u8) -> Option<usize> {
@@ -338,6 +368,14 @@ impl VerifiedClient {
         })
     }
 
+}
+
+fn decode_lookup_name(encoded: &[u8]) -> String {
+    let mut decoded = encoded.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= 0xA7 ^ (((index.wrapping_mul(29)).wrapping_add(0x31)) & 0xFF) as u8;
+    }
+    String::from_utf8(decoded).expect("encoded lookup name must be utf-8")
 }
 
 #[derive(Debug, Clone)]

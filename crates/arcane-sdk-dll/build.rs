@@ -9,6 +9,20 @@ const STOCK_SPLASH_HEIGHT: u32 = 244;
 const STOCK_SPLASH_BMP_LEN: usize = 456_822;
 const STOCK_SPLASH_MARKER: &[u8] = b"Picture.Data\x0a\x82\xf8\x06\x00\x07TBitmapv\xf8\x06\x00";
 
+fn obfuscation_byte(index: usize) -> u8 {
+    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
+}
+
+fn write_obfuscated_blob(input_path: &Path, output_path: &Path) -> Result<(), String> {
+    let mut bytes = fs::read(input_path)
+        .map_err(|error| format!("reading embedded input {}: {error}", input_path.display()))?;
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte ^= obfuscation_byte(index);
+    }
+    fs::write(output_path, bytes)
+        .map_err(|error| format!("writing obfuscated blob {}: {error}", output_path.display()))
+}
+
 fn render_stock_splash_bitmap(path: &Path) -> Result<Vec<u8>, String> {
     let image = image::open(path)
         .map_err(|error| format!("reading splash image {}: {error}", path.display()))?;
@@ -58,8 +72,17 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     let splash_png = manifest_dir.join("../../config/splash.png");
+    let embedded_sdk_config = manifest_dir.join("../../config/arcane-sdk.toml");
+    let embedded_manifest = manifest_dir.join("../../manifests/client.toml");
     let stock_ewsf = manifest_dir.join("../../vendor/stock/EWSF.EWS");
     let patched_stock_ewsf = out_dir.join("patched_stock_ewsf.bin");
+    let obfuscated_sdk_config = out_dir.join("embedded_sdk_config.bin");
+    let obfuscated_manifest = out_dir.join("embedded_manifest.bin");
+
+    write_obfuscated_blob(&embedded_sdk_config, &obfuscated_sdk_config)
+        .expect("building obfuscated embedded sdk config blob");
+    write_obfuscated_blob(&embedded_manifest, &obfuscated_manifest)
+        .expect("building obfuscated embedded manifest blob");
 
     let splash_bitmap = render_stock_splash_bitmap(&splash_png)
         .expect("building patched stock splash bitmap from config/splash.png");
@@ -83,6 +106,8 @@ fn main() {
     println!("cargo:rerun-if-changed=native/bridge.c");
     println!("cargo:rerun-if-changed=native/trampoline.c");
     println!("cargo:rerun-if-changed=native/shim.c");
+    println!("cargo:rerun-if-changed={}", embedded_sdk_config.display());
+    println!("cargo:rerun-if-changed={}", embedded_manifest.display());
     println!("cargo:rerun-if-changed={}", splash_png.display());
     println!("cargo:rerun-if-changed={}", stock_ewsf.display());
 }

@@ -14,6 +14,10 @@ const MOTION_LIST_LENGTH_OFFSET: usize = 0x08;
 
 const MOTION_ITEM_ENTRY_ID_OFFSET: usize = 0x08;
 const MOTION_STATE_ENTRY_ID_OFFSET: usize = 0x1E;
+const SYMBOL_TNT_NEW_CHARACTER_SKILL_INFO_WIDGET: &[u8] = &[
+    0xC2, 0xA7, 0x98, 0x61, 0x67, 0x12, 0x3B, 0x33, 0xDF, 0xE3, 0x95, 0xB4, 0x5E, 0x68, 0x12,
+    0x10, 0xCD, 0xD0, 0xF0, 0x93, 0x9B, 0x5B, 0x6E, 0x04, 0x19, 0xC8, 0xE0, 0x80, 0x9F, 0xA9,
+];
 
 #[derive(Default)]
 pub struct MotionEmoteUiController {
@@ -40,7 +44,7 @@ impl MotionEmoteUiController {
         let Some(client) = self.client.clone() else {
             return Ok(());
         };
-        let Some(widget) = client.resolve_symbol("TNTNewCharacterSkillInfoWidget") else {
+        let Some(widget) = client.resolve_symbol_encoded(SYMBOL_TNT_NEW_CHARACTER_SKILL_INFO_WIDGET) else {
             self.bound_motion_list = None;
             return Ok(());
         };

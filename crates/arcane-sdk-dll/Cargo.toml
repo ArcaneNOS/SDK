@@ -16,6 +16,7 @@ log.workspace = true
 once_cell.workspace = true
 parking_lot.workspace = true
 windows-sys.workspace = true
+zeroize.workspace = true
 
 arcane-sdk-addons-example = { path = "../arcane-sdk-addons-example" }
 arcane-sdk-bindings = { path = "../arcane-sdk-bindings" }
