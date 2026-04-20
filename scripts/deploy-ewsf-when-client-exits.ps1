@@ -4,8 +4,6 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll'
 $fallbackSource = Join-Path $repoRoot 'dist\EWSF.EWS'
 $target = 'C:\Arcane\EWSF.EWS'
-$manifestSource = Join-Path $repoRoot 'manifests\client.toml'
-$manifestTarget = 'C:\Arcane\manifests\client.toml'
 $backup = 'C:\Arcane\EWSF.EWS.bak'
 $log = Join-Path $repoRoot 'deploy-ewsf.log'
 $minimumPayloadBytes = 1MB
@@ -48,10 +46,3 @@ if (Test-Path -LiteralPath $target) {
 $payload = Resolve-ValidPayload
 Copy-Item -LiteralPath $payload.FullName -Destination $target -Force
 Write-DeployLog "Deployed $($payload.FullName) ($($payload.Length) bytes) to C:\\Arcane\\EWSF.EWS."
-
-if (-not (Test-Path -LiteralPath $manifestSource)) {
-    throw "Manifest source is missing: $manifestSource"
-}
-
-Copy-Item -LiteralPath $manifestSource -Destination $manifestTarget -Force
-Write-DeployLog "Deployed $manifestSource to C:\\Arcane\\manifests\\client.toml."

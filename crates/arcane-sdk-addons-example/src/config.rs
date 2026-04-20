@@ -1,6 +1,6 @@
 use crate::motion::{DEFAULT_MOTION_HOTKEY, MotionHotkeyBinding, parse_hotkey_binding};
 use crate::packets::{MotionEmoteDefinition, default_motion_emotes};
-use arcane_sdk_runtime::{IniDocument, default_ini_candidates};
+use arcane_sdk_runtime::IniDocument;
 
 const EMBEDDED_MOTION_EMOTE_CONFIG: &str = include_str!("../../../config/MotionEmoteConfig.ini");
 
@@ -18,14 +18,8 @@ pub struct MotionEmoteCatalog {
 
 impl MotionEmoteCatalog {
     pub fn load_default() -> Self {
-        let (source, document) =
-            match IniDocument::load_first(default_ini_candidates("MotionEmoteConfig.ini")) {
-                Ok(Some(loaded)) => (Some(loaded.path.display().to_string()), loaded.document),
-                Ok(None) | Err(_) => (
-                    Some("embedded:MotionEmoteConfig.ini".to_owned()),
-                    IniDocument::parse(EMBEDDED_MOTION_EMOTE_CONFIG),
-                ),
-            };
+        let source = Some("embedded:MotionEmoteConfig.ini".to_owned());
+        let document = IniDocument::parse(EMBEDDED_MOTION_EMOTE_CONFIG);
 
         let mut entries = Vec::new();
         if let Some(section) = document.section("emotes") {

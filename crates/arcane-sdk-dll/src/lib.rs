@@ -43,6 +43,7 @@ use windows_sys::core::BSTR;
 
 mod stock_splash;
 
+const EMBEDDED_SDK_CONFIG: &str = include_str!("../../../config/arcane-sdk.toml");
 const EMBEDDED_MANIFEST: &str = include_str!("../../../manifests/client.toml");
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
@@ -659,12 +660,8 @@ impl ArcaneHost {
         let bootstrap_log_path = module_dir.join("arcane-sdk.bootstrap.log");
         append_bootstrap_log(&bootstrap_log_path, "show phase begin");
 
-        let config_path = module_dir.join("config").join("arcane-sdk.toml");
-        append_bootstrap_log(
-            &bootstrap_log_path,
-            &format!("loading config from {}", config_path.display()),
-        );
-        let mut config = SdkConfig::load_or_default(&config_path)?;
+        append_bootstrap_log(&bootstrap_log_path, "loading embedded sdk config");
+        let mut config = SdkConfig::from_toml_str(EMBEDDED_SDK_CONFIG)?;
         config.logging.path = resolve_module_relative_path(&module_dir, &config.logging.path);
         logging::init(&config.logging.path, &config.logging.level)?;
         append_bootstrap_log(
@@ -1185,33 +1182,9 @@ struct LoadedManifest {
 }
 
 fn load_manifest(
-    module_dir: &Path,
-    configured_path: Option<PathBuf>,
+    _module_dir: &Path,
+    _configured_path: Option<PathBuf>,
 ) -> anyhow::Result<LoadedManifest> {
-    let configured_path =
-        configured_path.map(|path| resolve_module_relative_path(module_dir, &path));
-    if let Some(path) = configured_path {
-        anyhow::ensure!(
-            path.exists(),
-            "configured manifest path does not exist: {}",
-            path.display()
-        );
-        return Ok(LoadedManifest {
-            manifest: ClientManifest::load(&path)?,
-            source: path.display().to_string(),
-            path: Some(path),
-        });
-    }
-
-    let default_path = module_dir.join("manifests").join("client.toml");
-    if default_path.exists() {
-        return Ok(LoadedManifest {
-            manifest: ClientManifest::load(&default_path)?,
-            source: default_path.display().to_string(),
-            path: Some(default_path),
-        });
-    }
-
     Ok(LoadedManifest {
         manifest: ClientManifest::from_toml_str(EMBEDDED_MANIFEST)?,
         source: "<embedded>".to_owned(),

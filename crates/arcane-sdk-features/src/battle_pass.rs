@@ -1,6 +1,6 @@
 use arcane_sdk_runtime::{
     BattlePassFeatureConfig, Feature, FeatureInitContext, GameContext, LifecycleEvent,
-    MissionTextOverride, PacketDirection, SdkEvent, default_ini_candidates,
+    MissionTextOverride, PacketDirection, SdkEvent,
     packet::{PacketDecoder, PacketEnvelope},
 };
 use parking_lot::RwLock;
@@ -18,16 +18,8 @@ pub struct BattlePassTemplateCatalog {
 
 impl BattlePassTemplateCatalog {
     pub fn load_default() -> Self {
-        let candidates = default_ini_candidates("BattlePassConfig.ini");
-        let (source, document) = match arcane_sdk_runtime::IniDocument::load_first(
-            candidates.into_iter().collect::<Vec<_>>(),
-        ) {
-            Ok(Some(loaded)) => (loaded.path.display().to_string(), loaded.document),
-            Ok(None) | Err(_) => (
-                "embedded:BattlePassConfig.ini".to_owned(),
-                arcane_sdk_runtime::IniDocument::parse(EMBEDDED_BATTLE_PASS_CONFIG),
-            ),
-        };
+        let source = "embedded:BattlePassConfig.ini".to_owned();
+        let document = arcane_sdk_runtime::IniDocument::parse(EMBEDDED_BATTLE_PASS_CONFIG);
 
         let mut catalog = Self {
             source: Some(source),

@@ -1,0 +1,49 @@
+[client]
+expected_executable_name = "localhost.exe"
+
+[logging]
+path = "arcane-sdk.log"
+level = "info"
+console_enabled = true
+
+[features.character]
+enabled = true
+role_name_override_enabled = true
+wing_override_enabled = true
+
+[features.connection]
+enabled = true
+
+[features.discord]
+enabled = false
+application_id = 0
+
+[features.map]
+enabled = true
+
+[features.game_file]
+enabled = true
+
+[features.battle_pass]
+enabled = true
+
+[features.packet]
+enabled = true
+
+[features.raid_list]
+enabled = true
+
+[features.ui]
+enabled = true
+login_layout_enabled = true
+standard_info_resize_enabled = true
+
+[addons.ranked_widget]
+enabled = false
+
+[addons.motion_emote]
+enabled = true
+
+[security]
+enabled = false
+verify_on_start = false

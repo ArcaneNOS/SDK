@@ -3,14 +3,12 @@ use arcane_sdk_bindings::{
     VerifiedClient,
 };
 use arcane_sdk_runtime::{
-    DiscordFeatureConfig, GameContext, UiFeatureConfig, default_ini_candidates,
+    DiscordFeatureConfig, GameContext, UiFeatureConfig,
     feature::{Feature, FeatureInitContext, HookRegistrationContext, LifecycleEvent, SdkEvent},
     scheduler::ScheduledWork,
 };
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,22 +49,6 @@ pub struct RoleDisplayCatalog {
 
 impl RoleDisplayCatalog {
     pub fn load_default() -> Self {
-        let candidates = [
-            PathBuf::from("config/RoleColorConfig.ini"),
-            PathBuf::from("RoleColorConfig.ini"),
-        ];
-        for candidate in candidates {
-            if !candidate.exists() {
-                continue;
-            }
-
-            if let Ok(content) = fs::read_to_string(&candidate) {
-                let mut catalog = Self::parse_ini(&content);
-                catalog.source = Some(candidate.display().to_string());
-                return catalog;
-            }
-        }
-
         let mut catalog = Self::parse_ini(EMBEDDED_ROLE_COLOR_CONFIG);
         catalog.source = Some("embedded:RoleColorConfig.ini".to_owned());
         catalog
@@ -159,15 +141,8 @@ pub struct WingDisplayCatalog {
 
 impl WingDisplayCatalog {
     pub fn load_default() -> Self {
-        let (source, document) = match arcane_sdk_runtime::IniDocument::load_first(
-            default_ini_candidates("WingConfig.ini"),
-        ) {
-            Ok(Some(loaded)) => (loaded.path.display().to_string(), loaded.document),
-            Ok(None) | Err(_) => (
-                "embedded:WingConfig.ini".to_owned(),
-                arcane_sdk_runtime::IniDocument::parse(EMBEDDED_WING_CONFIG),
-            ),
-        };
+        let source = "embedded:WingConfig.ini".to_owned();
+        let document = arcane_sdk_runtime::IniDocument::parse(EMBEDDED_WING_CONFIG);
 
         let mut catalog = Self {
             source: Some(source),

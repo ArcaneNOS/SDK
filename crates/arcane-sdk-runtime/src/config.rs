@@ -32,9 +32,13 @@ impl Default for SdkConfig {
 }
 
 impl SdkConfig {
+    pub fn from_toml_str(input: &str) -> anyhow::Result<Self> {
+        Ok(toml::from_str(input)?)
+    }
+
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let input = std::fs::read_to_string(path)?;
-        Ok(toml::from_str(&input)?)
+        Self::from_toml_str(&input)
     }
 
     pub fn load_or_default(path: impl AsRef<Path>) -> anyhow::Result<Self> {

@@ -10,10 +10,6 @@ $copies = @(
     @{
         Source = $resolvedSource
         Target = 'C:\Arcane\EWSF.EWS'
-    },
-    @{
-        Source = Join-Path $repoRoot 'manifests\client.toml'
-        Target = 'C:\Arcane\manifests\client.toml'
     }
 )
 
