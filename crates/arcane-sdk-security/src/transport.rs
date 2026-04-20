@@ -245,17 +245,39 @@ impl ConnectionState {
     }
 
     fn update_socket_metadata(&mut self, peer: Option<PeerInfo>, local: Option<PeerInfo>) {
+        let peer_changed = peer.is_some_and(|peer| {
+            self.last_peer_known
+                && (peer.addr != self.last_peer_addr || peer.port != self.last_peer_port)
+        });
+        let local_changed = local.is_some_and(|local| {
+            self.last_local_known
+                && (local.addr != self.last_local_addr || local.port != self.last_local_port)
+        });
+
+        if peer_changed || local_changed {
+            log::info!(
+                "Transport AEAD detected reused socket handle on socket=0x{:08X} (peer {}->{}, local {}->{}); resetting session",
+                self.last_socket,
+                if self.last_peer_known {
+                    u16::from_be(self.last_peer_port)
+                } else {
+                    0
+                },
+                peer.map(|peer| u16::from_be(peer.port)).unwrap_or_default(),
+                if self.last_local_known {
+                    u16::from_be(self.last_local_port)
+                } else {
+                    0
+                },
+                local.map(|local| u16::from_be(local.port)).unwrap_or_default()
+            );
+            self.reset_for_socket(self.last_socket, peer, local);
+            return;
+        }
+
         if let Some(local) = local {
             if !self.last_local_known {
                 self.last_local_known = true;
-                self.last_local_addr = local.addr;
-                self.last_local_port = local.port;
-            } else if local.addr != self.last_local_addr || local.port != self.last_local_port {
-                log::debug!(
-                    "Transport AEAD local endpoint updated (old_port={}, new_port={}); keeping live session",
-                    u16::from_be(self.last_local_port),
-                    u16::from_be(local.port)
-                );
                 self.last_local_addr = local.addr;
                 self.last_local_port = local.port;
             }
@@ -264,14 +286,6 @@ impl ConnectionState {
         if let Some(peer) = peer {
             if !self.last_peer_known {
                 self.last_peer_known = true;
-                self.last_peer_addr = peer.addr;
-                self.last_peer_port = peer.port;
-            } else if peer.addr != self.last_peer_addr || peer.port != self.last_peer_port {
-                log::debug!(
-                    "Transport AEAD peer endpoint updated (old_port={}, new_port={}); keeping live session",
-                    u16::from_be(self.last_peer_port),
-                    u16::from_be(peer.port)
-                );
                 self.last_peer_addr = peer.addr;
                 self.last_peer_port = peer.port;
             }
@@ -1355,15 +1369,15 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_updates_keep_the_live_session() {
+    fn endpoint_updates_reset_the_session() {
         let mut connection = established_connection();
         let peer = make_peer(0x0102_0304, 4001);
         let jittered_local = make_peer(0x7F00_0001, 50558);
 
         connection.update_socket_metadata(Some(peer), Some(jittered_local));
 
-        assert!(connection.handshake_done);
-        assert!(connection.session.is_some());
+        assert!(!connection.handshake_done);
+        assert!(connection.session.is_none());
         assert_eq!(connection.last_local_port, 50558u16.to_be());
         assert_eq!(connection.last_peer_port, 4001u16.to_be());
     }
