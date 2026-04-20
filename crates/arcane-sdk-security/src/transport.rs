@@ -14,17 +14,18 @@ use std::ptr::{copy_nonoverlapping, null, null_mut};
 use std::slice;
 use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Networking::WinSock::{
-    FD_SET, INVALID_SOCKET, SEND_RECV_FLAGS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, TIMEVAL,
-    WSAEWOULDBLOCK, WSAGetLastError, WSASetLastError, MSG_PEEK, getpeername, getsockname, select,
+    getpeername, getsockname, select, WSAGetLastError, WSASetLastError, FD_SET, INVALID_SOCKET,
+    MSG_PEEK, SEND_RECV_FLAGS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, TIMEVAL,
+    WSAEWOULDBLOCK,
 };
 use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAKEY_BLOB,
-    BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_SHA256_ALGORITHM,
-    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptEncrypt,
-    BCryptGenRandom, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
+    BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptEncrypt, BCryptGenRandom,
+    BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP,
+    BCRYPT_RSAKEY_BLOB, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_RSA_ALGORITHM,
+    BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use zeroize::Zeroize;
 
@@ -38,24 +39,24 @@ const HANDSHAKE_ACK: &[u8; 4] = &[0x3B, 0x31, 0x55, 0x36];
 const SERVER_HELLO_SIZE: usize = 4 + 32 + 64;
 const CLIENT_HELLO_SIZE: usize = 4 + 256;
 const HKDF_SALT: &[u8] = &[
-    0x3B, 0x17, 0x77, 0x66, 0x58, 0x44, 0x84, 0xB1, 0x93, 0xF3, 0xFF, 0xCF, 0xC1, 0x2B, 0x3C,
-    0x56, 0x1C, 0x26,
+    0x3B, 0x17, 0x77, 0x66, 0x58, 0x44, 0x84, 0xB1, 0x93, 0xF3, 0xFF, 0xCF, 0xC1, 0x2B, 0x3C, 0x56,
+    0x1C, 0x26,
 ];
 const CLIENT_TO_SERVER_KEY_INFO: &[u8] = &[
-    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
-    0x0F, 0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x89, 0xE8, 0xC5,
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A, 0x0F,
+    0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x89, 0xE8, 0xC5,
 ];
 const SERVER_TO_CLIENT_KEY_INFO: &[u8] = &[
-    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
-    0x0F, 0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x89, 0xE8, 0xC5,
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A, 0x0F,
+    0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x89, 0xE8, 0xC5,
 ];
 const CLIENT_TO_SERVER_NONCE_INFO: &[u8] = &[
-    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
-    0x0F, 0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A, 0x0F,
+    0x47, 0x63, 0x37, 0x18, 0x45, 0xE3, 0xB3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
 ];
 const SERVER_TO_CLIENT_NONCE_INFO: &[u8] = &[
-    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A,
-    0x0F, 0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
+    0x1B, 0x17, 0x77, 0x66, 0x58, 0x44, 0xFD, 0xB7, 0x80, 0xFC, 0xE2, 0xCC, 0xDE, 0x36, 0x3A, 0x0F,
+    0x47, 0x63, 0x37, 0x18, 0x55, 0xE3, 0xA3, 0xDC, 0x8C, 0xE2, 0xD2, 0xCC, 0x3B,
 ];
 
 const RSA_MODULUS: [u8; 256] = [
@@ -576,10 +577,10 @@ impl ConnectionState {
                 && self.recv_raw_buf[..self.recv_raw_len.min(server_hello_magic.len())]
                     != server_hello_magic[..self.recv_raw_len.min(server_hello_magic.len())]
             {
-            anyhow::bail!(
-                "received unexpected pre-handshake payload on socket=0x{socket:08X}: prefix={}",
-                hex_prefix(&self.recv_raw_buf[..self.recv_raw_len], 16)
-            );
+                anyhow::bail!(
+                    "received unexpected pre-handshake payload on socket=0x{socket:08X}: prefix={}",
+                    hex_prefix(&self.recv_raw_buf[..self.recv_raw_len], 16)
+                );
             }
         }
 
@@ -745,8 +746,14 @@ fn transport_send_impl(
                 "Transport AEAD observed a fresh server hello on socket=0x{socket:08X}; restarting the session"
             );
             connection.clear_crypto();
-            perform_handshake(connection, socket, original_send, original_recv, Some(server_hello))
-                .context("failed restarting transport session after a fresh server hello")?;
+            perform_handshake(
+                connection,
+                socket,
+                original_send,
+                original_recv,
+                Some(server_hello),
+            )
+            .context("failed restarting transport session after a fresh server hello")?;
         }
     }
 
@@ -842,8 +849,14 @@ fn transport_recv_impl(
                 connection.clear_crypto();
             }
 
-            perform_handshake(connection, socket, original_send, original_recv, Some(server_hello))
-                .context("failed completing handshake from a buffered server hello")?;
+            perform_handshake(
+                connection,
+                socket,
+                original_send,
+                original_recv,
+                Some(server_hello),
+            )
+            .context("failed completing handshake from a buffered server hello")?;
             continue;
         }
 
@@ -947,9 +960,8 @@ fn perform_handshake(
 
     let mut server_challenge = [0u8; 32];
     let mut server_public = [0u8; 64];
-    server_challenge.copy_from_slice(
-        &server_hello[server_hello_magic.len()..server_hello_magic.len() + 32],
-    );
+    server_challenge
+        .copy_from_slice(&server_hello[server_hello_magic.len()..server_hello_magic.len() + 32]);
     server_public.copy_from_slice(&server_hello[server_hello_magic.len() + 32..SERVER_HELLO_SIZE]);
     log::debug!("transport server hello received");
 
@@ -1027,8 +1039,14 @@ fn peek_pending_server_hello(
     }
 
     let mut peeked = [0u8; SERVER_HELLO_SIZE];
-    let peeked_len =
-        unsafe { original_recv(socket, peeked.as_mut_ptr().cast(), SERVER_HELLO_SIZE as i32, MSG_PEEK) };
+    let peeked_len = unsafe {
+        original_recv(
+            socket,
+            peeked.as_mut_ptr().cast(),
+            SERVER_HELLO_SIZE as i32,
+            MSG_PEEK,
+        )
+    };
     if peeked_len < SERVER_HELLO_SIZE as i32 {
         return Ok(None);
     }
@@ -1069,9 +1087,15 @@ fn derive_session_keys(
         .map_err(|_| anyhow::anyhow!("HKDF client-to-server key expansion failed"))?;
     hkdf.expand(&server_to_client_key_info, &mut server_to_client_key)
         .map_err(|_| anyhow::anyhow!("HKDF server-to-client key expansion failed"))?;
-    hkdf.expand(&client_to_server_nonce_info, &mut client_to_server_nonce_prefix)
+    hkdf.expand(
+        &client_to_server_nonce_info,
+        &mut client_to_server_nonce_prefix,
+    )
     .map_err(|_| anyhow::anyhow!("HKDF client-to-server nonce expansion failed"))?;
-    hkdf.expand(&server_to_client_nonce_info, &mut server_to_client_nonce_prefix)
+    hkdf.expand(
+        &server_to_client_nonce_info,
+        &mut server_to_client_nonce_prefix,
+    )
     .map_err(|_| anyhow::anyhow!("HKDF server-to-client nonce expansion failed"))?;
 
     let derived = DerivedSessionKeys {
@@ -1512,7 +1536,10 @@ mod tests {
         .expect("server frame should encrypt");
 
         assert_eq!(recv_sequence, 1);
-        assert_eq!(u16::from_be_bytes([frame[0], frame[1]]) as usize, frame.len() - 2);
+        assert_eq!(
+            u16::from_be_bytes([frame[0], frame[1]]) as usize,
+            frame.len() - 2
+        );
     }
 
     #[test]
@@ -1578,5 +1605,4 @@ mod tests {
         assert_eq!(connection.recv_raw_len, 0);
         assert_eq!(connection.recv_plain_len, 0);
     }
-
 }

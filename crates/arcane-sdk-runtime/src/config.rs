@@ -1,3 +1,4 @@
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -358,22 +359,57 @@ fn default_security_scan_interval_ms() -> u64 {
     500
 }
 
+static DEFAULT_SUSPICIOUS_MODULE_NAMES: Lazy<Vec<String>> = Lazy::new(|| {
+    DEFAULT_SUSPICIOUS_MODULE_NAMES_ENCODED
+        .iter()
+        .map(|encoded| decode_obfuscated_security_string(encoded))
+        .collect()
+});
+
+const DEFAULT_SUSPICIOUS_MODULE_NAMES_ENCODED: &[&[u8]] = &[
+    &[
+        0xF5, 0x81, 0xA9, 0x4E, 0x76, 0x00, 0x16, 0x3C, 0xD7, 0xFF, 0x91, 0xF9, 0x4E, 0x61, 0x0C,
+    ],
+    &[
+        0xF5, 0x81, 0xA9, 0x4E, 0x76, 0x00, 0x16, 0x3C, 0xD7, 0xFF, 0x91, 0xFA, 0x43, 0x3E, 0x58,
+        0x75, 0x88, 0xDD, 0xF0, 0x93,
+    ],
+    &[
+        0xF5, 0x81, 0xA9, 0x4E, 0x76, 0x00, 0x16, 0x3C, 0xD7, 0xFF, 0x91, 0xFA, 0x52, 0x35, 0x56,
+        0x1C, 0x90, 0x8D, 0xB2, 0x9B, 0xBE, 0x59,
+    ],
+    &[
+        0xF0, 0x9B, 0xA5, 0x4B, 0x63, 0x48, 0x19, 0x3C, 0xDB, 0xFF, 0x80, 0xF9, 0x4E, 0x61, 0x0C,
+    ],
+    &[
+        0xF0, 0x9B, 0xA5, 0x4B, 0x63, 0x48, 0x1F, 0x3A, 0xDA, 0xF6, 0x91, 0xA3, 0x04, 0x69, 0x0C,
+        0x2F,
+    ],
+    &[0xE5, 0x8A, 0xB5, 0x43, 0x6E, 0x04, 0x56, 0x3F, 0xD2, 0xFD],
+    &[
+        0xE5, 0x8A, 0xB5, 0x43, 0x6E, 0x04, 0x27, 0x33, 0xD7, 0xF5, 0x91, 0xF9, 0x4E, 0x61, 0x0C,
+    ],
+    &[
+        0xC2, 0x80, 0xB8, 0x4E, 0x6C, 0x20, 0x16, 0x3C, 0xD7, 0xFF, 0x91, 0xF9, 0x4E, 0x61, 0x0C,
+    ],
+    &[0xEE, 0xDA, 0xFE, 0x4B, 0x60, 0x02, 0x56, 0x3F, 0xD2, 0xFD],
+    &[0xEE, 0xDF, 0xF8, 0x4B, 0x60, 0x02, 0x56, 0x3F, 0xD2, 0xFD],
+];
+
 fn default_suspicious_module_names() -> Vec<String> {
-    [
-        "cheatengine.dll",
-        "cheatengine-i386.dll",
-        "cheatengine-x86_64.dll",
-        "frida-agent.dll",
-        "frida-gadget.dll",
-        "scylla.dll",
-        "scylla_hide.dll",
-        "TitanEngine.dll",
-        "x32dbg.dll",
-        "x64dbg.dll",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+    DEFAULT_SUSPICIOUS_MODULE_NAMES.clone()
+}
+
+fn decode_obfuscated_security_string(encoded: &[u8]) -> String {
+    let mut decoded = encoded.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= security_string_mask(index);
+    }
+    String::from_utf8(decoded).expect("encoded security string must be utf-8")
+}
+
+fn security_string_mask(index: usize) -> u8 {
+    0xA7 ^ (((index.wrapping_mul(29)).wrapping_add(0x31)) & 0xFF) as u8
 }
 
 #[cfg(test)]
@@ -396,12 +432,10 @@ mod tests {
         assert!(config.security.block_debugger);
         assert!(config.security.block_suspicious_modules);
         assert_eq!(config.security.scan_interval_ms, 500);
-        assert!(
-            config
-                .security
-                .suspicious_module_names
-                .iter()
-                .any(|name| name == "frida-gadget.dll")
-        );
+        assert!(config
+            .security
+            .suspicious_module_names
+            .iter()
+            .any(|name| name == "frida-gadget.dll"));
     }
 }

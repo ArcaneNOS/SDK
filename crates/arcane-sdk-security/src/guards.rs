@@ -1,45 +1,107 @@
 use anyhow::Context;
 use arcane_sdk_runtime::SecurityConfig;
+use once_cell::sync::Lazy;
 use std::ffi::OsString;
+use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::slice;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_DEBUG_REGISTERS_AMD64;
+#[cfg(target_arch = "x86")]
+use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_DEBUG_REGISTERS_X86;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CheckRemoteDebuggerPresent, IsDebuggerPresent,
+    CheckRemoteDebuggerPresent, GetThreadContext, IsDebuggerPresent, CONTEXT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW,
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+    REG_EXPAND_SZ, REG_SZ,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread,
+    SuspendThread, TerminateProcess, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
+    THREAD_SUSPEND_RESUME,
+};
 
 const MIN_SCAN_INTERVAL_MS: u64 = 100;
-const BIOS_KEY_PATH: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
-const BIOS_VALUE_NAMES: &[&str] = &[
-    "SystemManufacturer",
-    "SystemProductName",
-    "BIOSVendor",
-    "BaseBoardManufacturer",
-    "BaseBoardProduct",
+const SECURITY_VIOLATION_EXIT_CODE: u32 = 0xA113_0001;
+static BIOS_KEY_PATH: Lazy<String> =
+    Lazy::new(|| decode_obfuscated_guard_string(ENCODED_BIOS_KEY_PATH));
+static BIOS_VALUE_NAMES: Lazy<Vec<String>> = Lazy::new(|| {
+    ENCODED_BIOS_VALUE_NAMES
+        .iter()
+        .map(|encoded| decode_obfuscated_guard_string(encoded))
+        .collect()
+});
+static VIRTUAL_MACHINE_MARKERS: Lazy<Vec<String>> = Lazy::new(|| {
+    ENCODED_VIRTUAL_MACHINE_MARKERS
+        .iter()
+        .map(|encoded| decode_obfuscated_guard_string(encoded))
+        .collect()
+});
+static MICROSOFT_HV_VENDOR: Lazy<String> =
+    Lazy::new(|| decode_obfuscated_guard_string(ENCODED_MICROSOFT_HV_VENDOR));
+
+const ENCODED_BIOS_KEY_PATH: &[u8] = &[
+    0xDE, 0xA8, 0x9E, 0x6B, 0x55, 0x24, 0x2A, 0x1E, 0xE2, 0xCD, 0xB0, 0x92, 0x79, 0x4E, 0x32, 0x0A,
+    0xF6, 0xED, 0xD5, 0xB0, 0x9C, 0x69, 0x54, 0x38, 0x37, 0xD2, 0xF0, 0x82, 0x97, 0x81, 0x6C, 0x51,
+    0x3F, 0x06, 0xFF,
 ];
-const VIRTUAL_MACHINE_MARKERS: &[&str] = &[
-    "vmware",
-    "virtualbox",
-    "virtual machine",
-    "vbox",
-    "qemu",
-    "kvm",
-    "xen",
-    "bochs",
-    "parallels",
+const ENCODED_BIOS_VALUE_NAMES: &[&[u8]] = &[
+    &[
+        0xC5, 0x90, 0xBF, 0x5B, 0x67, 0x08, 0x35, 0x3A, 0xD0, 0xE4, 0x92, 0xB6, 0x49, 0x79, 0x15,
+        0x31, 0xC3, 0xCB,
+    ],
+    &[
+        0xC5, 0x90, 0xBF, 0x5B, 0x67, 0x08, 0x28, 0x29, 0xD1, 0xF5, 0x81, 0xB4, 0x5E, 0x43, 0x01,
+        0x2E, 0xC3,
+    ],
+    &[0xD4, 0xA0, 0x83, 0x7C, 0x54, 0x00, 0x16, 0x3F, 0xD1, 0xE3],
+    &[
+        0xD4, 0x88, 0xBF, 0x4A, 0x40, 0x0A, 0x19, 0x29, 0xDA, 0xDC, 0x95, 0xB9, 0x5F, 0x6B, 0x01,
+        0x20, 0xD2, 0xCC, 0xEE, 0x9A, 0xA0,
+    ],
+    &[
+        0xD4, 0x88, 0xBF, 0x4A, 0x40, 0x0A, 0x19, 0x29, 0xDA, 0xC1, 0x86, 0xB8, 0x4E, 0x78, 0x03,
+        0x37,
+    ],
+];
+const ENCODED_VIRTUAL_MACHINE_MARKERS: &[&[u8]] = &[
+    &[0xE0, 0x84, 0xBB, 0x4E, 0x70, 0x00],
+    &[0xE0, 0x80, 0xBE, 0x5B, 0x77, 0x04, 0x14, 0x39, 0xD1, 0xE9],
+    &[
+        0xE0, 0x80, 0xBE, 0x5B, 0x77, 0x04, 0x14, 0x7B, 0xD3, 0xF0, 0x97, 0xBF, 0x43, 0x63, 0x05,
+    ],
+    &[0xE0, 0x8B, 0xA3, 0x57],
+    &[0xE7, 0x8C, 0xA1, 0x5A],
+    &[0xFD, 0x9F, 0xA1],
+    &[0xEE, 0x8C, 0xA2],
+    &[0xF4, 0x86, 0xAF, 0x47, 0x71],
+    &[0xE6, 0x88, 0xBE, 0x4E, 0x6E, 0x09, 0x1D, 0x37, 0xCD],
+];
+const ENCODED_MICROSOFT_HV_VENDOR: &[u8] = &[
+    0xDB, 0x80, 0xAF, 0x5D, 0x6D, 0x16, 0x17, 0x3D, 0xCA, 0xB1, 0xBC, 0xA1,
 ];
 
 pub struct ProcessGuards {
     config: SecurityConfig,
+}
+
+pub fn terminate_due_to_security_violation(error: anyhow::Error) -> ! {
+    log::error!("Security violation detected: {error:#}");
+
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), SECURITY_VIOLATION_EXIT_CODE);
+    }
+
+    std::process::abort();
 }
 
 impl ProcessGuards {
@@ -62,6 +124,7 @@ impl ProcessGuards {
     fn enforce(&self, phase: &str) -> anyhow::Result<()> {
         if self.config.block_debugger {
             ensure_no_debugger(phase)?;
+            ensure_no_thread_breakpoints(phase)?;
         }
         if self.config.block_suspicious_modules {
             ensure_no_suspicious_modules(phase, &self.config.suspicious_module_names)?;
@@ -88,6 +151,28 @@ fn ensure_no_debugger(phase: &str) -> anyhow::Result<()> {
         anyhow::bail!(
             "security {phase} check failed: debugger detected via CheckRemoteDebuggerPresent"
         );
+    }
+
+    Ok(())
+}
+
+fn ensure_no_thread_breakpoints(phase: &str) -> anyhow::Result<()> {
+    let current_process_id = unsafe { GetCurrentProcessId() };
+    let current_thread_id = unsafe { GetCurrentThreadId() };
+
+    for thread_id in ToolhelpSnapshot::capture_threads()?
+        .into_iter()
+        .filter(|entry| entry.th32OwnerProcessID == current_process_id)
+        .map(|entry| entry.th32ThreadID)
+        .filter(|thread_id| *thread_id != current_thread_id)
+    {
+        let registers = thread_debug_register_state(thread_id)
+            .with_context(|| format!("failed inspecting thread {thread_id} debug registers"))?;
+        if registers.is_active() {
+            anyhow::bail!(
+                "security {phase} check failed: debug registers active on thread {thread_id}"
+            );
+        }
     }
 
     Ok(())
@@ -122,7 +207,7 @@ fn ensure_no_virtual_machine(phase: &str, allowed_vendors: &[String]) -> anyhow:
             return Ok(());
         }
 
-        if vendor.eq_ignore_ascii_case("Microsoft Hv") {
+        if vendor.eq_ignore_ascii_case(&MICROSOFT_HV_VENDOR) {
             if !firmware_markers.is_empty() {
                 anyhow::bail!(
                     "security {phase} check failed: Hyper-V guest markers detected ({})",
@@ -217,7 +302,7 @@ fn vendor_is_allowlisted(vendor: &str, allowed_vendors: &[String]) -> bool {
 }
 
 fn read_virtual_firmware_markers() -> Vec<String> {
-    let Some(key) = open_registry_key(HKEY_LOCAL_MACHINE, BIOS_KEY_PATH) else {
+    let Some(key) = open_registry_key(HKEY_LOCAL_MACHINE, &BIOS_KEY_PATH) else {
         return Vec::new();
     };
 
@@ -236,6 +321,54 @@ fn virtualization_marker(value: &str) -> bool {
         && VIRTUAL_MACHINE_MARKERS
             .iter()
             .any(|marker| value.contains(marker))
+}
+
+fn thread_debug_register_state(thread_id: u32) -> anyhow::Result<ThreadDebugRegisters> {
+    let thread = OwnedHandle::open_thread(thread_id)?;
+
+    let suspend_count = unsafe { SuspendThread(thread.0) };
+    anyhow::ensure!(
+        suspend_count != u32::MAX,
+        "SuspendThread failed for thread {thread_id}"
+    );
+
+    let mut context = CONTEXT::default();
+    context.ContextFlags = thread_debug_context_flags();
+
+    let get_context_result = unsafe { GetThreadContext(thread.0, &mut context) };
+    let resume_result = unsafe { ResumeThread(thread.0) };
+    anyhow::ensure!(
+        resume_result != u32::MAX,
+        "ResumeThread failed for thread {thread_id}"
+    );
+    anyhow::ensure!(
+        get_context_result != 0,
+        "GetThreadContext failed for thread {thread_id}"
+    );
+
+    Ok(ThreadDebugRegisters::from_context(&context))
+}
+
+#[cfg(target_arch = "x86")]
+fn thread_debug_context_flags() -> u32 {
+    CONTEXT_DEBUG_REGISTERS_X86
+}
+
+#[cfg(target_arch = "x86_64")]
+fn thread_debug_context_flags() -> u32 {
+    CONTEXT_DEBUG_REGISTERS_AMD64
+}
+
+fn decode_obfuscated_guard_string(encoded: &[u8]) -> String {
+    let mut decoded = encoded.to_vec();
+    for (index, byte) in decoded.iter_mut().enumerate() {
+        *byte ^= guard_string_mask(index);
+    }
+    String::from_utf8(decoded).expect("encoded guard string must be utf-8")
+}
+
+fn guard_string_mask(index: usize) -> u8 {
+    0xA7 ^ (((index.wrapping_mul(29)).wrapping_add(0x31)) & 0xFF) as u8
 }
 
 fn open_registry_key(root: HKEY, path: &str) -> Option<RegistryKey> {
@@ -307,6 +440,104 @@ impl Drop for RegistryKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ThreadDebugRegisters {
+    dr0: u64,
+    dr1: u64,
+    dr2: u64,
+    dr3: u64,
+    dr7: u64,
+}
+
+impl ThreadDebugRegisters {
+    fn is_active(&self) -> bool {
+        (self.dr0 | self.dr1 | self.dr2 | self.dr3) != 0 || (self.dr7 & 0xFF) != 0
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl ThreadDebugRegisters {
+    fn from_context(context: &CONTEXT) -> Self {
+        Self {
+            dr0: context.Dr0 as u64,
+            dr1: context.Dr1 as u64,
+            dr2: context.Dr2 as u64,
+            dr3: context.Dr3 as u64,
+            dr7: context.Dr7 as u64,
+        }
+    }
+}
+
+struct ToolhelpSnapshot(HANDLE);
+
+impl ToolhelpSnapshot {
+    fn capture_threads() -> anyhow::Result<Vec<THREADENTRY32>> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        anyhow::ensure!(
+            snapshot != INVALID_HANDLE_VALUE,
+            "CreateToolhelp32Snapshot failed"
+        );
+        let snapshot = Self(snapshot);
+
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut threads = Vec::new();
+
+        let first = unsafe { Thread32First(snapshot.0, &mut entry) };
+        if first == 0 {
+            return Ok(threads);
+        }
+
+        loop {
+            threads.push(entry);
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            let next = unsafe { Thread32Next(snapshot.0, &mut entry) };
+            if next == 0 {
+                break;
+            }
+        }
+
+        Ok(threads)
+    }
+}
+
+impl Drop for ToolhelpSnapshot {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    fn open_thread(thread_id: u32) -> anyhow::Result<Self> {
+        let handle = unsafe {
+            OpenThread(
+                THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                0,
+                thread_id,
+            )
+        };
+        anyhow::ensure!(
+            !handle.is_null(),
+            "OpenThread failed for thread {thread_id}"
+        );
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_hypervisor_vendor() -> Option<String> {
     #[cfg(target_arch = "x86")]
@@ -356,5 +587,20 @@ mod tests {
         assert!(virtualization_marker("VMware, Inc."));
         assert!(virtualization_marker("Virtual Machine"));
         assert!(!virtualization_marker("Dell Inc."));
+    }
+
+    #[test]
+    fn debug_registers_only_trigger_when_enabled() {
+        assert!(!ThreadDebugRegisters::default().is_active());
+        assert!(ThreadDebugRegisters {
+            dr0: 0x1234,
+            ..Default::default()
+        }
+        .is_active());
+        assert!(ThreadDebugRegisters {
+            dr7: 0x1,
+            ..Default::default()
+        }
+        .is_active());
     }
 }

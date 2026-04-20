@@ -3,8 +3,11 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleHandleExA,
+    GetModuleHandleExA, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+};
+use windows_sys::Win32::System::Memory::{
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
 };
 
 #[derive(Debug, Clone)]
@@ -22,7 +25,7 @@ impl TextSectionIntegrity {
 
     pub fn capture_loaded_module(module: HMODULE) -> anyhow::Result<Self> {
         anyhow::ensure!(!module.is_null(), "module handle is null");
-        let (text_base, text_size) = loaded_text_section(module)?;
+        let (text_base, text_size) = loaded_code_section(module)?;
         let expected_hash = hash_region(text_base, text_size);
         Ok(Self {
             text_base,
@@ -32,7 +35,8 @@ impl TextSectionIntegrity {
     }
 
     pub fn verify(&self) -> bool {
-        hash_region(self.text_base, self.text_size) == self.expected_hash
+        region_allows_integrity_scan(self.text_base, self.text_size)
+            && hash_region(self.text_base, self.text_size) == self.expected_hash
     }
 
     pub fn text_base(&self) -> usize {
@@ -52,6 +56,50 @@ fn hash_region(base: usize, size: usize) -> [u8; 32] {
     hash
 }
 
+fn region_allows_integrity_scan(base: usize, size: usize) -> bool {
+    let mut cursor = base;
+    let end = match base.checked_add(size) {
+        Some(end) => end,
+        None => return false,
+    };
+
+    while cursor < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        let queried = unsafe {
+            VirtualQuery(
+                cursor as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if queried != size_of::<MEMORY_BASIC_INFORMATION>() {
+            return false;
+        }
+        if info.State != MEM_COMMIT {
+            return false;
+        }
+        if !page_protection_allows_scan(info.Protect) {
+            return false;
+        }
+
+        let region_base = info.BaseAddress as usize;
+        let region_end = match region_base.checked_add(info.RegionSize) {
+            Some(end) => end,
+            None => return false,
+        };
+        if region_end <= cursor {
+            return false;
+        }
+        cursor = region_end.min(end);
+    }
+
+    true
+}
+
+fn page_protection_allows_scan(protect: u32) -> bool {
+    protect != 0 && (protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0
+}
+
 fn module_from_address(anchor: *const c_void) -> anyhow::Result<HMODULE> {
     let mut module: HMODULE = std::ptr::null_mut();
     let ok = unsafe {
@@ -68,7 +116,7 @@ fn module_from_address(anchor: *const c_void) -> anyhow::Result<HMODULE> {
     Ok(module)
 }
 
-fn loaded_text_section(module: HMODULE) -> anyhow::Result<(usize, usize)> {
+fn loaded_code_section(module: HMODULE) -> anyhow::Result<(usize, usize)> {
     let dos = module as *const ImageDosHeader;
     anyhow::ensure!(
         unsafe { (*dos).e_magic } == IMAGE_DOS_SIGNATURE,
@@ -88,25 +136,57 @@ fn loaded_text_section(module: HMODULE) -> anyhow::Result<(usize, usize)> {
         + file_header.size_of_optional_header as usize)
         as *const ImageSectionHeader;
     let section_count = file_header.number_of_sections as usize;
+    let mut fallback = None;
     for index in 0..section_count {
         let entry = unsafe { &*section.add(index) };
-        if &entry.name[..5] == b".text" {
-            let base = module as usize + entry.virtual_address as usize;
-            let size = if entry.virtual_size != 0 {
-                entry.virtual_size as usize
-            } else {
-                entry.size_of_raw_data as usize
-            };
-            anyhow::ensure!(size > 0, "text section is empty");
-            return Ok((base, size));
+        if !section_is_executable_code(entry) {
+            continue;
+        }
+
+        let region = section_region(module, entry)?;
+        if is_preferred_code_section_name(&entry.name) {
+            return Ok(region);
+        }
+        if fallback.is_none() {
+            fallback = Some(region);
         }
     }
 
-    anyhow::bail!("failed locating .text section")
+    fallback.ok_or_else(|| anyhow::anyhow!("failed locating executable code section"))
+}
+
+fn section_region(module: HMODULE, entry: &ImageSectionHeader) -> anyhow::Result<(usize, usize)> {
+    let base = module as usize + entry.virtual_address as usize;
+    let size = if entry.virtual_size != 0 {
+        entry.virtual_size as usize
+    } else {
+        entry.size_of_raw_data as usize
+    };
+    anyhow::ensure!(size > 0, "code section is empty");
+    Ok((base, size))
+}
+
+fn section_is_executable_code(entry: &ImageSectionHeader) -> bool {
+    (entry._characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
+        && (entry._characteristics & IMAGE_SCN_MEM_WRITE) == 0
+}
+
+fn is_preferred_code_section_name(name: &[u8; 8]) -> bool {
+    trimmed_section_name(name) == b".text" || trimmed_section_name(name) == b"CODE"
+}
+
+fn trimmed_section_name(name: &[u8; 8]) -> &[u8] {
+    let len = name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(name.len());
+    &name[..len]
 }
 
 const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
 const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
+const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 #[repr(C)]
 struct ImageDosHeader {
@@ -138,7 +218,12 @@ struct ImageSectionHeader {
     virtual_size: u32,
     virtual_address: u32,
     size_of_raw_data: u32,
-    _unused: [u8; 16],
+    _pointer_to_raw_data: u32,
+    _pointer_to_relocations: u32,
+    _pointer_to_linenumbers: u32,
+    _number_of_relocations: u16,
+    _number_of_linenumbers: u16,
+    _characteristics: u32,
 }
 
 #[cfg(test)]
@@ -154,5 +239,34 @@ mod tests {
         assert!(monitor.text_base() != 0);
         assert!(monitor.text_size() != 0);
         assert!(monitor.verify());
+    }
+
+    #[test]
+    fn rejects_guarded_and_inaccessible_pages() {
+        assert!(!page_protection_allows_scan(0));
+        assert!(!page_protection_allows_scan(PAGE_GUARD));
+        assert!(!page_protection_allows_scan(PAGE_NOACCESS));
+        assert!(!page_protection_allows_scan(PAGE_GUARD | PAGE_NOACCESS));
+        assert!(page_protection_allows_scan(0x20));
+    }
+
+    #[test]
+    fn image_section_header_matches_windows_layout() {
+        assert_eq!(size_of::<ImageSectionHeader>(), 40);
+    }
+
+    #[test]
+    fn preferred_code_section_names_cover_text_and_code() {
+        let mut text = [0u8; 8];
+        text[..5].copy_from_slice(b".text");
+        assert!(is_preferred_code_section_name(&text));
+
+        let mut code = [0u8; 8];
+        code[..4].copy_from_slice(b"CODE");
+        assert!(is_preferred_code_section_name(&code));
+
+        let mut rdata = [0u8; 8];
+        rdata[..6].copy_from_slice(b".rdata");
+        assert!(!is_preferred_code_section_name(&rdata));
     }
 }

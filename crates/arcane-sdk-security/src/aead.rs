@@ -130,8 +130,7 @@ pub(crate) fn decrypt_frame_with_material(
 
     let ciphertext_len = wire_len - MIN_WIRE_LEN;
     let mut plaintext = frame[10..10 + ciphertext_len].to_vec();
-    let tag =
-        Tag::from_slice(&frame[10 + ciphertext_len..10 + ciphertext_len + FRAME_TAG_BYTES]);
+    let tag = Tag::from_slice(&frame[10 + ciphertext_len..10 + ciphertext_len + FRAME_TAG_BYTES]);
     let nonce = build_nonce(material.nonce_prefix, sequence);
     let aad = build_aad(wire_len as u16, &frame[2..10]);
     let cipher = ChaCha20Poly1305::new((&material.key).into());
