@@ -306,7 +306,9 @@ impl ConnectionState {
                 } else {
                     0
                 },
-                local.map(|local| u16::from_be(local.port)).unwrap_or_default()
+                local
+                    .map(|local| u16::from_be(local.port))
+                    .unwrap_or_default()
             );
             self.reset_for_socket(self.last_socket, peer, local);
             return;

@@ -1,6 +1,6 @@
 use anyhow::Context;
 use arcane_sdk_addons_example::{
-    install_example_addons, MotionEmoteCatalog, MotionEmoteClient, MotionEmoteDispatcher,
+    MotionEmoteCatalog, MotionEmoteClient, MotionEmoteDispatcher, install_example_addons,
 };
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
@@ -9,18 +9,18 @@ use arcane_sdk_bindings::{
     StandardInfoBindings,
 };
 use arcane_sdk_features::{
-    install_core_features, BattlePassTemplateCatalog, NscliCatalog, PlayerCharacterState,
-    RoleDisplayCatalog, WingDisplayCatalog,
+    BattlePassTemplateCatalog, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog,
+    WingDisplayCatalog, install_core_features,
 };
 use arcane_sdk_runtime::{
-    logging, KeyBindEvent, LifecycleEvent, PacketDirection, SdkAppBuilder, SdkConfig, SdkEvent,
-    SdkRuntimeHandle, SdkRuntimeRunner, ServiceRegistry,
+    KeyBindEvent, LifecycleEvent, PacketDirection, SdkAppBuilder, SdkConfig, SdkEvent,
+    SdkRuntimeHandle, SdkRuntimeRunner, ServiceRegistry, logging,
 };
-use arcane_sdk_security::{install_security, install_transport_crypto, InstalledTransportHooks};
+use arcane_sdk_security::{InstalledTransportHooks, install_security, install_transport_crypto};
 use once_cell::sync::Lazy;
 use parking_lot::{Mutex as ParkingMutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{CStr, c_char, c_void};
 #[cfg(debug_assertions)]
 use std::fs::OpenOptions;
 #[cfg(debug_assertions)]
@@ -33,17 +33,17 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::core::BSTR;
-use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, HMODULE};
-use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+use windows_sys::Win32::Foundation::{HMODULE, SysAllocStringLen, SysFreeString};
+use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, MSG, WH_GETMESSAGE, WM_NULL,
+    CallNextHookEx, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL,
     WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
+use windows_sys::core::BSTR;
 use zeroize::Zeroize;
 
 mod stock_splash;

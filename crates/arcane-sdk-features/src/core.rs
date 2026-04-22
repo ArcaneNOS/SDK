@@ -23,8 +23,8 @@ const EMBEDDED_ROLE_COLOR_CONFIG: &[u8] =
 const EMBEDDED_WING_CONFIG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_wing_config.bin"));
 const SINGLETON_TPLAYER_OBJ_MANAGER: &[u8] = &[
-    0xC2, 0xB9, 0xA0, 0x4E, 0x7B, 0x00, 0x0A, 0x14, 0xDC, 0xFB, 0xB9, 0xB6, 0x44, 0x6C, 0x07,
-    0x26, 0xD4,
+    0xC2, 0xB9, 0xA0, 0x4E, 0x7B, 0x00, 0x0A, 0x14, 0xDC, 0xFB, 0xB9, 0xB6, 0x44, 0x6C, 0x07, 0x26,
+    0xD4,
 ];
 const SYMBOL_SERV_CHAN: &[u8] = &[0xC5, 0x8C, 0xBE, 0x59, 0x41, 0x0D, 0x19, 0x35];
 const SYMBOL_COLOR_FOG: &[u8] = &[0xD5, 0x86, 0xA0, 0x40, 0x70, 0x23, 0x17, 0x3C];
@@ -282,9 +282,9 @@ impl PlayerCharacterState {
 
         for _ in 0..2 {
             if snapshot.singleton_address.is_none() {
-                snapshot.singleton_address =
-                    self.client
-                        .resolve_singleton_location_encoded(SINGLETON_TPLAYER_OBJ_MANAGER);
+                snapshot.singleton_address = self
+                    .client
+                    .resolve_singleton_location_encoded(SINGLETON_TPLAYER_OBJ_MANAGER);
             }
 
             let Some(singleton_address) = snapshot.singleton_address else {

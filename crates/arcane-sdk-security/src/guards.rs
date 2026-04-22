@@ -1,12 +1,13 @@
 use anyhow::Context;
 use arcane_sdk_runtime::SecurityConfig;
 use once_cell::sync::Lazy;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::slice;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_DEBUG_REGISTERS_AMD64;
@@ -92,6 +93,52 @@ const ENCODED_MICROSOFT_HV_VENDOR: &[u8] = &[
 
 pub struct ProcessGuards {
     config: SecurityConfig,
+    module_baseline: Option<ModuleBaseline>,
+}
+
+struct ModuleBaseline {
+    known_modules: BTreeSet<String>,
+    warmup_until: Option<Instant>,
+}
+
+enum ModuleObservation {
+    Stable,
+    WarmupExpanded(Vec<String>),
+    Unexpected(Vec<String>),
+}
+
+impl ModuleBaseline {
+    fn capture(now: Instant, known_modules: BTreeSet<String>, warmup: Duration) -> Self {
+        Self {
+            known_modules,
+            warmup_until: if warmup.is_zero() {
+                None
+            } else {
+                Some(now + warmup)
+            },
+        }
+    }
+
+    fn observe(&mut self, now: Instant, current_modules: &BTreeSet<String>) -> ModuleObservation {
+        let added = current_modules
+            .difference(&self.known_modules)
+            .cloned()
+            .collect::<Vec<_>>();
+        if added.is_empty() {
+            return ModuleObservation::Stable;
+        }
+
+        match self.warmup_until {
+            Some(deadline) if now <= deadline => {
+                self.known_modules.extend(added.iter().cloned());
+                ModuleObservation::WarmupExpanded(added)
+            }
+            _ => {
+                self.warmup_until = None;
+                ModuleObservation::Unexpected(added)
+            }
+        }
+    }
 }
 
 pub fn terminate_due_to_security_violation(error: anyhow::Error) -> ! {
@@ -106,22 +153,25 @@ pub fn terminate_due_to_security_violation(error: anyhow::Error) -> ! {
 
 impl ProcessGuards {
     pub fn new(config: SecurityConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            module_baseline: None,
+        }
     }
 
     pub fn scan_interval(&self) -> Duration {
         Duration::from_millis(self.config.scan_interval_ms.max(MIN_SCAN_INTERVAL_MS))
     }
 
-    pub fn enforce_startup(&self) -> anyhow::Result<()> {
+    pub fn enforce_startup(&mut self) -> anyhow::Result<()> {
         self.enforce("startup")
     }
 
-    pub fn enforce_runtime(&self) -> anyhow::Result<()> {
+    pub fn enforce_runtime(&mut self) -> anyhow::Result<()> {
         self.enforce("runtime")
     }
 
-    fn enforce(&self, phase: &str) -> anyhow::Result<()> {
+    fn enforce(&mut self, phase: &str) -> anyhow::Result<()> {
         if self.config.block_debugger {
             ensure_no_debugger(phase)?;
             ensure_no_thread_breakpoints(phase)?;
@@ -129,10 +179,44 @@ impl ProcessGuards {
         if self.config.block_suspicious_modules {
             ensure_no_suspicious_modules(phase, &self.config.suspicious_module_names)?;
         }
+        if self.config.block_new_modules {
+            self.ensure_no_new_modules(phase)?;
+        }
         if self.config.block_virtual_machine {
             ensure_no_virtual_machine(phase, &self.config.allowed_hypervisor_vendors)?;
         }
         Ok(())
+    }
+
+    fn ensure_no_new_modules(&mut self, phase: &str) -> anyhow::Result<()> {
+        let loaded_modules = enumerate_loaded_modules()?;
+        let observed_modules =
+            observed_module_identities(&loaded_modules, &self.config.allowed_runtime_module_names);
+        let now = Instant::now();
+        let baseline = self.module_baseline.get_or_insert_with(|| {
+            ModuleBaseline::capture(
+                now,
+                observed_modules.clone(),
+                Duration::from_millis(self.config.module_baseline_warmup_ms),
+            )
+        });
+
+        match baseline.observe(now, &observed_modules) {
+            ModuleObservation::Stable => Ok(()),
+            ModuleObservation::WarmupExpanded(added) => {
+                log::warn!(
+                    "Security {phase} warmup absorbed newly loaded modules: {}",
+                    summarize_module_identities(&added)
+                );
+                Ok(())
+            }
+            ModuleObservation::Unexpected(added) => {
+                anyhow::bail!(
+                    "security {phase} check failed: new module loaded ({})",
+                    summarize_module_identities(&added)
+                );
+            }
+        }
     }
 }
 
@@ -166,8 +250,20 @@ fn ensure_no_thread_breakpoints(phase: &str) -> anyhow::Result<()> {
         .map(|entry| entry.th32ThreadID)
         .filter(|thread_id| *thread_id != current_thread_id)
     {
-        let registers = thread_debug_register_state(thread_id)
-            .with_context(|| format!("failed inspecting thread {thread_id} debug registers"))?;
+        let registers = match thread_debug_register_state(thread_id) {
+            Ok(registers) => registers,
+            Err(error) if is_transient_thread_inspection_error(&error) => {
+                log::debug!(
+                    "Security {phase} check skipped transient debug-register inspection failure for thread {thread_id}: {error:#}"
+                );
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed inspecting thread {thread_id} debug registers")
+                });
+            }
+        };
         if registers.is_active() {
             anyhow::bail!(
                 "security {phase} check failed: debug registers active on thread {thread_id}"
@@ -295,6 +391,72 @@ fn module_matches_rule(module_name: &str, module_path: &PathBuf, rule: &str) -> 
     path.contains(&rule)
 }
 
+fn observed_module_identities(paths: &[PathBuf], ignored_rules: &[String]) -> BTreeSet<String> {
+    paths
+        .iter()
+        .filter(|path| !module_is_baseline_exempt(path, ignored_rules))
+        .map(module_identity)
+        .collect()
+}
+
+fn module_is_baseline_exempt(module_path: &PathBuf, ignored_rules: &[String]) -> bool {
+    module_is_ignored(module_path, ignored_rules) || module_is_windows_runtime_module(module_path)
+}
+
+fn module_is_ignored(module_path: &PathBuf, ignored_rules: &[String]) -> bool {
+    let module_name = module_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    ignored_rules
+        .iter()
+        .any(|rule| module_matches_rule(module_name, module_path, rule))
+}
+
+fn module_is_windows_runtime_module(module_path: &PathBuf) -> bool {
+    let Some(windows_root) = windows_directory_prefix() else {
+        return false;
+    };
+    let module_path = module_identity(module_path);
+    module_path == windows_root
+        || module_path
+            .strip_prefix(&windows_root)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn windows_directory_prefix() -> Option<String> {
+    std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map(|value| {
+            value
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
+        .map(|value| value.trim_end_matches('\\').to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn module_identity(path: &PathBuf) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+fn summarize_module_identities(identities: &[String]) -> String {
+    const MAX_ITEMS: usize = 3;
+    let mut sample = identities
+        .iter()
+        .take(MAX_ITEMS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if identities.len() > MAX_ITEMS {
+        sample.push_str(&format!(", +{} more", identities.len() - MAX_ITEMS));
+    }
+    sample
+}
+
 fn vendor_is_allowlisted(vendor: &str, allowed_vendors: &[String]) -> bool {
     allowed_vendors
         .iter()
@@ -347,6 +509,14 @@ fn thread_debug_register_state(thread_id: u32) -> anyhow::Result<ThreadDebugRegi
     );
 
     Ok(ThreadDebugRegisters::from_context(&context))
+}
+
+fn is_transient_thread_inspection_error(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}");
+    message.contains("OpenThread failed")
+        || message.contains("SuspendThread failed")
+        || message.contains("GetThreadContext failed")
+        || message.contains("ResumeThread failed")
 }
 
 #[cfg(target_arch = "x86")]
@@ -580,6 +750,81 @@ mod tests {
         ));
         assert!(module_matches_rule("frida-gadget.dll", &path, "frida"));
         assert!(!module_matches_rule("arcane.dll", &path, "x64dbg.dll"));
+    }
+
+    #[test]
+    fn ignored_runtime_modules_are_excluded_from_observation() {
+        let modules = vec![
+            PathBuf::from(r"C:\Arcane\EWSF.EWS"),
+            PathBuf::from(r"C:\Users\Erwann\AppData\Local\HookTool\payload\hook-acde.dll"),
+        ];
+        let observed = observed_module_identities(&modules, &[r"hooktool".to_owned()]);
+        assert_eq!(observed.len(), 1);
+        assert!(observed.contains(r"c:\arcane\ewsf.ews"));
+    }
+
+    #[test]
+    fn windows_runtime_modules_are_excluded_from_observation() {
+        let modules = vec![
+            PathBuf::from(r"C:\Arcane\EWSF.EWS"),
+            PathBuf::from(r"C:\Windows\System32\textshaping.dll"),
+        ];
+        let observed = observed_module_identities(&modules, &[]);
+        assert_eq!(observed.len(), 1);
+        assert!(observed.contains(r"c:\arcane\ewsf.ews"));
+    }
+
+    #[test]
+    fn module_baseline_stays_stable_when_inventory_matches() {
+        let now = Instant::now();
+        let known = BTreeSet::from([
+            r"c:\arcane\ewsf.ews".to_owned(),
+            r"c:\windows\system32\kernel32.dll".to_owned(),
+        ]);
+        let mut baseline = ModuleBaseline::capture(now, known.clone(), Duration::from_secs(30));
+        assert!(matches!(
+            baseline.observe(now + Duration::from_secs(1), &known),
+            ModuleObservation::Stable
+        ));
+    }
+
+    #[test]
+    fn module_baseline_absorbs_new_modules_during_warmup() {
+        let now = Instant::now();
+        let mut baseline = ModuleBaseline::capture(
+            now,
+            BTreeSet::from([r"c:\arcane\ewsf.ews".to_owned()]),
+            Duration::from_secs(30),
+        );
+        let current = BTreeSet::from([
+            r"c:\arcane\ewsf.ews".to_owned(),
+            r"c:\windows\system32\winmm.dll".to_owned(),
+        ]);
+        assert!(matches!(
+            baseline.observe(now + Duration::from_secs(5), &current),
+            ModuleObservation::WarmupExpanded(_)
+        ));
+        assert!(baseline
+            .known_modules
+            .contains(r"c:\windows\system32\winmm.dll"));
+    }
+
+    #[test]
+    fn module_baseline_rejects_new_modules_after_warmup() {
+        let now = Instant::now();
+        let mut baseline = ModuleBaseline::capture(
+            now,
+            BTreeSet::from([r"c:\arcane\ewsf.ews".to_owned()]),
+            Duration::from_secs(1),
+        );
+        let current = BTreeSet::from([
+            r"c:\arcane\ewsf.ews".to_owned(),
+            r"c:\users\erwann\appdata\local\hooktool\payload\hook-acde.dll".to_owned(),
+        ]);
+        assert!(matches!(
+            baseline.observe(now + Duration::from_secs(2), &current),
+            ModuleObservation::Unexpected(_)
+        ));
     }
 
     #[test]

@@ -17,6 +17,13 @@ pub struct TextSectionIntegrity {
     expected_hash: [u8; 32],
 }
 
+#[derive(Debug, Clone)]
+pub struct CodeWindowIntegrity {
+    base: usize,
+    size: usize,
+    expected_hash: [u8; 32],
+}
+
 impl TextSectionIntegrity {
     pub fn capture_current_module(anchor: *const c_void) -> anyhow::Result<Self> {
         let module = module_from_address(anchor)?;
@@ -45,6 +52,27 @@ impl TextSectionIntegrity {
 
     pub fn text_size(&self) -> usize {
         self.text_size
+    }
+}
+
+impl CodeWindowIntegrity {
+    pub fn capture(base: usize, size: usize) -> anyhow::Result<Self> {
+        anyhow::ensure!(base != 0, "code window base is null");
+        anyhow::ensure!(size > 0, "code window size is zero");
+        anyhow::ensure!(
+            region_allows_integrity_scan(base, size),
+            "code window region is not readable for integrity scan"
+        );
+        Ok(Self {
+            base,
+            size,
+            expected_hash: hash_region(base, size),
+        })
+    }
+
+    pub fn verify(&self) -> bool {
+        region_allows_integrity_scan(self.base, self.size)
+            && hash_region(self.base, self.size) == self.expected_hash
     }
 }
 
@@ -238,6 +266,14 @@ mod tests {
         .expect("should capture text section");
         assert!(monitor.text_base() != 0);
         assert!(monitor.text_size() != 0);
+        assert!(monitor.verify());
+    }
+
+    #[test]
+    fn captures_current_test_module_code_window() {
+        let monitor =
+            CodeWindowIntegrity::capture(captures_current_test_module_code_window as usize, 16)
+                .expect("should capture code window");
         assert!(monitor.verify());
     }
 

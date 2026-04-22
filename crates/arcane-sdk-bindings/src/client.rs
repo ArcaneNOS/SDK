@@ -164,7 +164,9 @@ impl VerifiedClient {
 
     pub fn singleton_indirection_encoded(&self, encoded: &[u8]) -> Option<u8> {
         let name = decode_lookup_name(encoded);
-        self.manifest.singleton(&name).map(|entry| entry.indirection)
+        self.manifest
+            .singleton(&name)
+            .map(|entry| entry.indirection)
     }
 
     pub fn resolve_singleton(&self, name: &str) -> Option<usize> {
@@ -367,7 +369,6 @@ impl VerifiedClient {
             slice::from_raw_parts(section_headers as *const ImageSectionHeader, section_count)
         })
     }
-
 }
 
 fn decode_lookup_name(encoded: &[u8]) -> String {

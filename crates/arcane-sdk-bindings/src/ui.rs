@@ -5,9 +5,9 @@ use std::ptr::null_mut;
 use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetDC, GetStockObject, GetTextExtentPoint32W, ReleaseDC, SelectObject, DEFAULT_GUI_FONT,
+    DEFAULT_GUI_FONT, GetDC, GetStockObject, GetTextExtentPoint32W, ReleaseDC, SelectObject,
 };
-use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 
 const TLBS_WIDGET_BORDER_OFFSET: usize = 0x10;
 const TLBS_WIDGET_VISIBLE_OFFSET: usize = 0x18;

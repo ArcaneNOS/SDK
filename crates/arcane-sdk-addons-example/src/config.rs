@@ -3,8 +3,10 @@ use crate::packets::{MotionEmoteDefinition, default_motion_emotes};
 use arcane_sdk_runtime::IniDocument;
 use zeroize::Zeroize;
 
-const EMBEDDED_MOTION_EMOTE_CONFIG: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_motion_emote_config.bin"));
+const EMBEDDED_MOTION_EMOTE_CONFIG: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/embedded_motion_emote_config.bin"
+));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionEmoteConfigEntry {

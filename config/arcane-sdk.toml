@@ -49,5 +49,7 @@ enabled = true
 verify_on_start = true
 block_debugger = true
 block_suspicious_modules = true
+block_new_modules = true
 block_virtual_machine = true
 scan_interval_ms = 500
+module_baseline_warmup_ms = 0

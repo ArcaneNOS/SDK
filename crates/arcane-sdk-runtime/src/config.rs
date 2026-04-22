@@ -330,12 +330,18 @@ pub struct SecurityConfig {
     pub block_debugger: bool,
     #[serde(default = "default_enabled")]
     pub block_suspicious_modules: bool,
+    #[serde(default = "default_enabled")]
+    pub block_new_modules: bool,
     #[serde(default)]
     pub block_virtual_machine: bool,
     #[serde(default = "default_security_scan_interval_ms")]
     pub scan_interval_ms: u64,
+    #[serde(default = "default_module_baseline_warmup_ms")]
+    pub module_baseline_warmup_ms: u64,
     #[serde(default = "default_suspicious_module_names")]
     pub suspicious_module_names: Vec<String>,
+    #[serde(default)]
+    pub allowed_runtime_module_names: Vec<String>,
     #[serde(default)]
     pub allowed_hypervisor_vendors: Vec<String>,
 }
@@ -347,9 +353,12 @@ impl Default for SecurityConfig {
             verify_on_start: false,
             block_debugger: true,
             block_suspicious_modules: true,
+            block_new_modules: true,
             block_virtual_machine: false,
             scan_interval_ms: default_security_scan_interval_ms(),
+            module_baseline_warmup_ms: default_module_baseline_warmup_ms(),
             suspicious_module_names: default_suspicious_module_names(),
+            allowed_runtime_module_names: Vec::new(),
             allowed_hypervisor_vendors: Vec::new(),
         }
     }
@@ -357,6 +366,10 @@ impl Default for SecurityConfig {
 
 fn default_security_scan_interval_ms() -> u64 {
     500
+}
+
+fn default_module_baseline_warmup_ms() -> u64 {
+    0
 }
 
 static DEFAULT_SUSPICIOUS_MODULE_NAMES: Lazy<Vec<String>> = Lazy::new(|| {
@@ -431,7 +444,9 @@ mod tests {
         let config = SdkConfig::default();
         assert!(config.security.block_debugger);
         assert!(config.security.block_suspicious_modules);
+        assert!(config.security.block_new_modules);
         assert_eq!(config.security.scan_interval_ms, 500);
+        assert_eq!(config.security.module_baseline_warmup_ms, 0);
         assert!(config
             .security
             .suspicious_module_names
