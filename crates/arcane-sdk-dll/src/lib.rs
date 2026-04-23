@@ -391,7 +391,6 @@ unsafe impl Send for InstalledJumpHook {}
 unsafe impl Sync for InstalledJumpHook {}
 
 struct NativeHooks {
-    _transport: Option<InstalledTransportHooks>,
     _packet_send: Option<InstalledTrampoline>,
     _packet_recv: Option<InstalledTrampoline>,
     _battle_pass_render: Option<InstalledTrampoline>,
@@ -431,6 +430,7 @@ type RawNscliList = RawTList<*const RawNscliEntry>;
 #[derive(Default)]
 struct ArcaneHost {
     state: Mutex<HostState>,
+    bootstrap_prepare_lock: ParkingMutex<()>,
 }
 
 #[derive(Clone)]
@@ -455,6 +455,7 @@ struct HostState {
     free_phase_complete: bool,
     bootstrap: Option<BootstrapState>,
     nscli_catalog: Option<NscliCatalog>,
+    transport_hooks: Option<InstalledTransportHooks>,
     native_hooks: Option<NativeHooks>,
     motion_client: Option<MotionEmoteClient>,
     motion_dispatcher: Option<MotionEmoteDispatcher>,
@@ -746,6 +747,7 @@ impl ArcaneHost {
     }
 
     fn prepare_show_phase(&self) -> anyhow::Result<()> {
+        let _prepare_guard = self.bootstrap_prepare_lock.lock();
         let module_handle = {
             let state = self.state.lock().expect("host mutex poisoned");
             if state.bootstrap.is_some() {
@@ -802,6 +804,8 @@ impl ArcaneHost {
         LayoutValidator::new(verified_client.manifest())
             .validate_ported_core_layouts()
             .context("ported layout validation failed")?;
+
+        let transport_hooks = install_transport_hooks(verified_client.as_ref())?;
 
         if config.features.ui.enabled {
             let character_creation = CharacterCreationBindings::new(verified_client.clone());
@@ -861,6 +865,7 @@ impl ArcaneHost {
 
         let mut state = self.state.lock().expect("host mutex poisoned");
         if state.bootstrap.is_none() {
+            state.transport_hooks = transport_hooks;
             state.bootstrap = Some(bootstrap);
             state.runtime_handle = Some(handle);
             state.runtime_runner = Some(runner);
@@ -1101,7 +1106,7 @@ impl ArcaneHost {
     ) {
         let bindings = LoginLayoutBindings::new(Arc::new(verified_client.clone()));
         if let Some(result) = bindings.patch_login_server_select_layout() {
-            let message = format!(
+            let _message = format!(
                 "{phase} login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
                 result.widget_address,
                 result.removed_count,
@@ -1109,7 +1114,7 @@ impl ArcaneHost {
                 result.delta_x,
                 result.target_center_x
             );
-            bootstrap_log!(bootstrap_log_path, &message);
+            bootstrap_log!(bootstrap_log_path, &_message);
             log::info!(
                 "Login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
                 result.widget_address,
@@ -1165,6 +1170,8 @@ impl ArcaneHost {
         if !self.runtime_enabled() {
             return Ok(());
         }
+
+        self.prepare_show_phase()?;
 
         let wait_for_runtime_bootstrap =
             || -> Option<(PathBuf, SdkRuntimeHandle, SdkRuntimeRunner, VecDeque<QueuedEvent>, bool)> {
@@ -1234,6 +1241,7 @@ impl ArcaneHost {
         state.runtime_runner = None;
         state.nscli_catalog = None;
         state.motion_client = None;
+        state.transport_hooks = None;
         state.native_hooks = None;
         state.motion_dispatcher = None;
         state.battle_pass_templates = None;
@@ -1385,6 +1393,28 @@ fn dispatch_event(handle: &SdkRuntimeHandle, event: QueuedEvent) -> bool {
     }
 }
 
+fn install_transport_hooks(
+    client: &VerifiedClient,
+) -> anyhow::Result<Option<InstalledTransportHooks>> {
+    if std::env::var_os("ARCANE_SKIP_TRANSPORT").is_some() {
+        return Ok(None);
+    }
+
+    let winsock_send = decode_runtime_symbol_name(SYMBOL_WINSOCK_SEND);
+    let winsock_recv = decode_runtime_symbol_name(SYMBOL_WINSOCK_RECV);
+    let send_wrapper = client
+        .resolve_symbol(&winsock_send)
+        .context("manifest is missing WinsockSend")?;
+    let recv_wrapper = client
+        .resolve_symbol(&winsock_recv)
+        .context("manifest is missing WinsockRecv")?;
+
+    Ok(Some(
+        install_transport_crypto(send_wrapper, recv_wrapper)
+            .context("failed installing Rust transport crypto hooks")?,
+    ))
+}
+
 fn install_native_hooks(
     client: &VerifiedClient,
     install_packet_hooks: bool,
@@ -1398,23 +1428,6 @@ fn install_native_hooks(
     install_custom_emote_dispatch: bool,
     install_wing_display: bool,
 ) -> anyhow::Result<NativeHooks> {
-    let transport = if std::env::var_os("ARCANE_SKIP_TRANSPORT").is_some() {
-        None
-    } else {
-        let winsock_send = decode_runtime_symbol_name(SYMBOL_WINSOCK_SEND);
-        let winsock_recv = decode_runtime_symbol_name(SYMBOL_WINSOCK_RECV);
-        let send_wrapper = client
-            .resolve_symbol(&winsock_send)
-            .context("manifest is missing WinsockSend")?;
-        let recv_wrapper = client
-            .resolve_symbol(&winsock_recv)
-            .context("manifest is missing WinsockRecv")?;
-        Some(
-            install_transport_crypto(send_wrapper, recv_wrapper)
-                .context("failed installing Rust transport crypto hooks")?,
-        )
-    };
-
     let (packet_send, packet_recv) = if install_packet_hooks {
         let packet_send_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_SEND);
         let packet_recv_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_RECV);
@@ -1642,7 +1655,6 @@ fn install_native_hooks(
     };
 
     Ok(NativeHooks {
-        _transport: transport,
         _packet_send: packet_send,
         _packet_recv: packet_recv,
         _battle_pass_render: battle_pass_render,

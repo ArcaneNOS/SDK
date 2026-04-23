@@ -152,6 +152,36 @@
     "offset_in_func": 0,
     "resolved_va": "0x0077BE34"
   },
+  "MotionDispatchCallsite": {
+    "resolved_va": "0x005D1246"
+  },
+  "MotionDispatchCallsite2": {
+    "resolved_va": "0x00615844"
+  },
+  "MotionDispatchCallsite3": {
+    "resolved_va": "0x0065B2B4"
+  },
+  "MotionDispatchCallsite4": {
+    "resolved_va": "0x00614EB1"
+  },
+  "MotionDispatchCallsite5": {
+    "resolved_va": "0x005D1EC0"
+  },
+  "MotionDispatchCallsite6": {
+    "resolved_va": "0x005D49D4"
+  },
+  "MotionDispatchCallsite7": {
+    "resolved_va": "0x005D595C"
+  },
+  "MotionDispatchCallsite8": {
+    "resolved_va": "0x005D7B23"
+  },
+  "MotionDispatchCallsite9": {
+    "resolved_va": "0x006459C5"
+  },
+  "MotionDispatchCallsite10": {
+    "resolved_va": "0x005D9389"
+  },
   "ColorFog": {
     "ghidra_func": "FUN_0054468c",
     "offset_in_func": 148,
@@ -203,19 +233,30 @@
     "resolved_va": "0x00606D03"
   },
   "CharInfoBaseOffset": {
-    "ghidra_func": "FUN_0064e264",
-    "offset_in_func": 85,
-    "resolved_va": "0x0064E2B9"
+    "resolved_va": "0x0063FAD8"
   },
   "CharInfoCenterWidth": {
-    "ghidra_func": "FUN_0064e264",
-    "offset_in_func": 716,
-    "resolved_va": "0x0064E530"
+    "resolved_va": "0x0063FD4D"
   },
   "CharInfoRightPanelX": {
-    "ghidra_func": "FUN_0064e264",
-    "offset_in_func": 851,
-    "resolved_va": "0x0064E5B7"
+    "resolved_va": "0x0063FDDE"
+  },
+  "CharInfoCreateCallsite": {
+    "ghidra_func": "FUN_00775b3c",
+    "offset_in_func": 232,
+    "resolved_va": "0x00776424"
+  },
+  "CharCreateCtorLevel80Literal": {
+    "resolved_va": "0x00769A4C"
+  },
+  "CharCreateCtorLevel81Literal": {
+    "resolved_va": "0x00769A5C"
+  },
+  "CharCreateRefreshLevel80Literal": {
+    "resolved_va": "0x0076A098"
+  },
+  "CharCreateRefreshLevel81Literal": {
+    "resolved_va": "0x0076A0A8"
   },
   "_struct_offsets": {
     "NewCharacterStandardInfoWidget": {

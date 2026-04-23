@@ -5,16 +5,16 @@ pub mod transport;
 
 pub use aead::SessionAead;
 pub use integrity::{CodeWindowIntegrity, TextSectionIntegrity};
-pub use transport::{install_transport_crypto, InstalledTransportHooks};
+pub use transport::{InstalledTransportHooks, install_transport_crypto};
 
 use anyhow::Context;
 use arcane_sdk_runtime::{
+    GameContext, SdkConfig, SecurityConfig,
     feature::{Feature, FeatureInitContext, LifecycleEvent, SdkEvent},
     runtime::SdkAppBuilder,
     scheduler::ScheduledWork,
-    GameContext, SdkConfig, SecurityConfig,
 };
-use guards::{terminate_due_to_security_violation, ProcessGuards};
+use guards::{ProcessGuards, terminate_due_to_security_violation};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HMODULE;

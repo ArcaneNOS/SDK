@@ -1,14 +1,14 @@
 [metadata]
 sdk_name = "Arcane SDK"
 generator = "scripts/generate_client_manifest.py"
-generated_at_utc = "2026-04-17T01:24:39.465770+00:00"
+generated_at_utc = "2026-04-23T19:30:06.365695+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
 executable_name = "localhost.exe"
 file_version = "0.9.3.3250"
-sha256 = "9B35EE4BCE3843536968CFDB998AA97088BDFB35FA30D015EC033BC3E73E7B1F"
-disk_size = 4078448
+sha256 = "2BFE0CCAD876840C479EBDC33DFC863341743CDB9B52B82D8AD3CA83EA684A6F"
+disk_size = 4067840
 preferred_base_address = 0x00400000
 
 [symbols.ArmorNopEnd]
@@ -38,34 +38,12 @@ offset_in_func = 117
 [symbols.BattlePassAnsiAssign]
 resolved_va = 0x00405AF4
 deref_depth = 0
+ghidra_func = "FUN_00405af4"
+offset_in_func = 0
 
 [symbols.BattlePassRowRender]
 resolved_va = 0x005CEFA8
 deref_depth = 0
-
-[symbols.CharInfoBaseOffset]
-resolved_va = 0x0063FAD8
-deref_depth = 0
-ghidra_func = "FUN_0064e264"
-offset_in_func = 85
-
-[symbols.CharInfoCenterWidth]
-resolved_va = 0x0063FD4D
-deref_depth = 0
-ghidra_func = "FUN_0064e264"
-offset_in_func = 716
-
-[symbols.CharInfoRightPanelX]
-resolved_va = 0x0063FDDE
-deref_depth = 0
-ghidra_func = "FUN_0064e264"
-offset_in_func = 851
-
-[symbols.CharInfoCreateCallsite]
-resolved_va = 0x00776424
-deref_depth = 0
-ghidra_func = "FUN_00775b3c"
-offset_in_func = 232
 
 [symbols.CharCreateCtorLevel80Literal]
 resolved_va = 0x00769A4C
@@ -81,6 +59,24 @@ deref_depth = 0
 
 [symbols.CharCreateRefreshLevel81Literal]
 resolved_va = 0x0076A0A8
+deref_depth = 0
+
+[symbols.CharInfoBaseOffset]
+resolved_va = 0x0063FAD8
+deref_depth = 0
+
+[symbols.CharInfoCenterWidth]
+resolved_va = 0x0063FD4D
+deref_depth = 0
+
+[symbols.CharInfoCreateCallsite]
+resolved_va = 0x00776424
+deref_depth = 0
+ghidra_func = "FUN_00775b3c"
+offset_in_func = 232
+
+[symbols.CharInfoRightPanelX]
+resolved_va = 0x0063FDDE
 deref_depth = 0
 
 [symbols.ColorFog]
@@ -110,23 +106,27 @@ offset_in_func = 4643
 [symbols.KeyBind]
 resolved_va = 0x0077BE28
 deref_depth = 0
-ghidra_func = "FUN_0077bddc"
+ghidra_func = "FUN_0077BDDC"
 offset_in_func = 76
 
 [symbols.KeyBindRelease]
 resolved_va = 0x0077BE67
 deref_depth = 0
-ghidra_func = "FUN_0077be34"
+ghidra_func = "FUN_0077BE34"
 offset_in_func = 51
 
 [symbols.KeyBindReleaseFunction]
 resolved_va = 0x0077BE34
 deref_depth = 0
-ghidra_func = "FUN_0077be34"
+ghidra_func = "FUN_0077BE34"
 offset_in_func = 0
 
 [symbols.MotionDispatchCallsite]
 resolved_va = 0x005D1246
+deref_depth = 0
+
+[symbols.MotionDispatchCallsite10]
+resolved_va = 0x005D9389
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite2]
@@ -159,10 +159,6 @@ deref_depth = 0
 
 [symbols.MotionDispatchCallsite9]
 resolved_va = 0x006459C5
-deref_depth = 0
-
-[symbols.MotionDispatchCallsite10]
-resolved_va = 0x005D9389
 deref_depth = 0
 
 [symbols.MotionSkillEvent]
@@ -350,16 +346,16 @@ resolved_va = 0x0058656A
 deref_depth = 0
 
 [symbols.WinsockRecv]
- resolved_va = 0x004DAC80
- deref_depth = 0
- ghidra_func = "FUN_004dabb8"
- offset_in_func = 0
+resolved_va = 0x004DAC80
+deref_depth = 0
+ghidra_func = "FUN_004dabb8"
+offset_in_func = 0
 
 [symbols.WinsockSend]
- resolved_va = 0x004DACC8
- deref_depth = 0
- ghidra_func = "FUN_004dac00"
- offset_in_func = 0
+resolved_va = 0x004DACC8
+deref_depth = 0
+ghidra_func = "FUN_004dac00"
+offset_in_func = 0
 
 [singletons.TLBSWidgetHandler]
 class_name = "TLBSWidgetHandler"

@@ -278,8 +278,10 @@ static __declspec(noinline) void arcane_free_impl(void)
         {
             arcane_process_attach(g_module_handle);
         }
+        arcane_on_free_nostale_splash(g_module_handle);
         arcane_free_stock_splash();
         arcane_start_worker_once();
+        return;
     }
     arcane_on_free_nostale_splash(g_module_handle);
 }

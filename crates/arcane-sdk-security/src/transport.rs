@@ -14,18 +14,17 @@ use std::ptr::{copy_nonoverlapping, null, null_mut};
 use std::slice;
 use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Networking::WinSock::{
-    getpeername, getsockname, select, WSAGetLastError, WSASetLastError, FD_SET, INVALID_SOCKET,
-    MSG_PEEK, SEND_RECV_FLAGS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR, TIMEVAL,
-    WSAEWOULDBLOCK,
+    FD_SET, INVALID_SOCKET, MSG_PEEK, SEND_RECV_FLAGS, SOCKADDR, SOCKADDR_IN, SOCKET, SOCKET_ERROR,
+    TIMEVAL, WSAEWOULDBLOCK, WSAGetLastError, WSASetLastError, getpeername, getsockname, select,
 };
 use windows_sys::Win32::Security::Cryptography::{
-    BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptEncrypt, BCryptGenRandom,
-    BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP,
-    BCRYPT_RSAKEY_BLOB, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_RSA_ALGORITHM,
-    BCRYPT_SHA256_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAKEY_BLOB,
+    BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_SHA256_ALGORITHM,
+    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptEncrypt,
+    BCryptGenRandom, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use zeroize::Zeroize;
 

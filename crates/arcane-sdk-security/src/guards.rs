@@ -14,21 +14,21 @@ use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_DEBUG_REGISTERS_AMD6
 #[cfg(target_arch = "x86")]
 use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_DEBUG_REGISTERS_X86;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CheckRemoteDebuggerPresent, GetThreadContext, IsDebuggerPresent, CONTEXT,
+    CONTEXT, CheckRemoteDebuggerPresent, GetThreadContext, IsDebuggerPresent,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
-    REG_EXPAND_SZ, REG_SZ,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW,
+    RegQueryValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread,
-    SuspendThread, TerminateProcess, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
-    THREAD_SUSPEND_RESUME,
+    SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+    TerminateProcess,
 };
 
 const MIN_SCAN_INTERVAL_MS: u64 = 100;
@@ -414,9 +414,7 @@ fn module_is_ignored(module_path: &PathBuf, ignored_rules: &[String]) -> bool {
 }
 
 fn module_is_windows_runtime_module(module_path: &PathBuf) -> bool {
-    let Some(windows_root) = windows_directory_prefix() else {
-        return false;
-    };
+    let windows_root = windows_directory_prefix();
     let module_path = module_identity(module_path);
     module_path == windows_root
         || module_path
@@ -424,17 +422,20 @@ fn module_is_windows_runtime_module(module_path: &PathBuf) -> bool {
             .is_some_and(|rest| rest.starts_with('\\'))
 }
 
-fn windows_directory_prefix() -> Option<String> {
+fn windows_directory_prefix() -> String {
     std::env::var_os("WINDIR")
         .or_else(|| std::env::var_os("SystemRoot"))
-        .map(|value| {
-            value
-                .to_string_lossy()
-                .replace('/', "\\")
-                .to_ascii_lowercase()
-        })
-        .map(|value| value.trim_end_matches('\\').to_owned())
-        .filter(|value| !value.is_empty())
+        .and_then(normalized_windows_directory)
+        .unwrap_or_else(|| r"c:\windows".to_owned())
+}
+
+fn normalized_windows_directory(value: OsString) -> Option<String> {
+    let value = value
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    let value = value.trim_end_matches('\\').to_owned();
+    (!value.is_empty()).then_some(value)
 }
 
 fn module_identity(path: &PathBuf) -> String {
@@ -804,9 +805,11 @@ mod tests {
             baseline.observe(now + Duration::from_secs(5), &current),
             ModuleObservation::WarmupExpanded(_)
         ));
-        assert!(baseline
-            .known_modules
-            .contains(r"c:\windows\system32\winmm.dll"));
+        assert!(
+            baseline
+                .known_modules
+                .contains(r"c:\windows\system32\winmm.dll")
+        );
     }
 
     #[test]
@@ -837,15 +840,19 @@ mod tests {
     #[test]
     fn debug_registers_only_trigger_when_enabled() {
         assert!(!ThreadDebugRegisters::default().is_active());
-        assert!(ThreadDebugRegisters {
-            dr0: 0x1234,
-            ..Default::default()
-        }
-        .is_active());
-        assert!(ThreadDebugRegisters {
-            dr7: 0x1,
-            ..Default::default()
-        }
-        .is_active());
+        assert!(
+            ThreadDebugRegisters {
+                dr0: 0x1234,
+                ..Default::default()
+            }
+            .is_active()
+        );
+        assert!(
+            ThreadDebugRegisters {
+                dr7: 0x1,
+                ..Default::default()
+            }
+            .is_active()
+        );
     }
 }

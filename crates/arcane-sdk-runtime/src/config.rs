@@ -369,7 +369,7 @@ fn default_security_scan_interval_ms() -> u64 {
 }
 
 fn default_module_baseline_warmup_ms() -> u64 {
-    0
+    15_000
 }
 
 static DEFAULT_SUSPICIOUS_MODULE_NAMES: Lazy<Vec<String>> = Lazy::new(|| {
@@ -446,11 +446,13 @@ mod tests {
         assert!(config.security.block_suspicious_modules);
         assert!(config.security.block_new_modules);
         assert_eq!(config.security.scan_interval_ms, 500);
-        assert_eq!(config.security.module_baseline_warmup_ms, 0);
-        assert!(config
-            .security
-            .suspicious_module_names
-            .iter()
-            .any(|name| name == "frida-gadget.dll"));
+        assert_eq!(config.security.module_baseline_warmup_ms, 15_000);
+        assert!(
+            config
+                .security
+                .suspicious_module_names
+                .iter()
+                .any(|name| name == "frida-gadget.dll")
+        );
     }
 }
