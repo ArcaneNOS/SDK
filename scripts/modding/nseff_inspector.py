@@ -4344,6 +4344,96 @@ def _run_replace_gtd(archive: NsgtdArchive, args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_replacement_batch(spec_path: Path) -> list[dict[str, Any]]:
+    data = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict):
+        data = data.get("entries", [])
+    if not isinstance(data, list):
+        raise ArchiveParseError("batch replacement spec must be a JSON array or an object with an entries array")
+
+    entries: list[dict[str, Any]] = []
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise ArchiveParseError(f"batch entry #{index + 1} must be an object")
+        selector = item.get("selector")
+        input_path = item.get("input")
+        if selector is None:
+            raise ArchiveParseError(f"batch entry #{index + 1} is missing selector")
+        if input_path is None:
+            raise ArchiveParseError(f"batch entry #{index + 1} is missing input")
+
+        input_path = Path(str(input_path))
+        if not input_path.is_absolute():
+            input_path = spec_path.parent / input_path
+        entries.append(
+            {
+                "selector": str(selector),
+                "input": input_path,
+                "stored": bool(item.get("stored", False)),
+                "encoding_flag": item.get("encoding_flag"),
+            }
+        )
+    return entries
+
+
+def _batch_encoding_flag(item: dict[str, Any], default: Optional[int]) -> Optional[int]:
+    value = item.get("encoding_flag")
+    if value is None:
+        return default
+    return int(value)
+
+
+def _run_replace_gtd_batch(archive: NsgtdArchive, args: argparse.Namespace) -> int:
+    replacements: dict[int, tuple[bytes, int]] = {}
+    verify_entries: list[tuple[NsgtdEntry, bytes, bytes, bool]] = []
+    batch_entries = _load_replacement_batch(args.entries_json)
+    for item in batch_entries:
+        entry = archive.get_entry(item["selector"])
+        input_bytes = item["input"].read_bytes()
+        stored = args.stored or item["stored"]
+        stored_payload, encoding_flag = prepare_nsgtd_replacement(
+            entry,
+            input_bytes,
+            input_is_stored=stored,
+            encoding_flag_override=_batch_encoding_flag(item, args.encoding_flag),
+            original_stored_payload=archive.get_stored_payload(entry),
+            strict_layout=not args.no_strict_layout,
+        )
+        replacements[entry.entry_id] = (stored_payload, encoding_flag)
+        verify_entries.append((entry, input_bytes, stored_payload, stored))
+
+    archive_bytes = build_nsgtd_archive(archive, replacements)
+    backup_path = _write_bytes_with_backup(args.output, archive_bytes)
+
+    print(
+        f"Replaced {len(replacements)} entr{'y' if len(replacements) == 1 else 'ies'} "
+        f"in {archive.path.name} in one pass"
+    )
+    print(f"Archive written to {args.output} ({len(archive_bytes)} bytes)")
+    if backup_path is not None:
+        print(f"Backup written to {backup_path}")
+
+    if args.verify:
+        verify_archive = NsgtdArchive.from_path(args.output)
+        for entry, input_bytes, stored_payload, stored in verify_entries:
+            verify_entry = verify_archive.get_entry(entry.entry_id)
+            verify_payload = (
+                verify_archive.get_stored_payload(verify_entry)
+                if stored
+                else verify_archive.get_decoded_payload(verify_entry)
+            )
+            expected_payload = stored_payload if stored else input_bytes
+            if verify_payload != expected_payload:
+                print(
+                    f"VERIFY FAILED: {entry.name} re-read payload does not match replacement bytes",
+                    file=sys.stderr,
+                )
+                return 1
+        print("Verify OK: all replacement round-trips match")
+
+    return 0
+
+
 def _run_replace_named(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
     entry = archive.get_entry(args.selector)
     input_bytes = args.input.read_bytes()
@@ -4383,6 +4473,64 @@ def _run_replace_named(archive: NamedBlobArchive, args: argparse.Namespace) -> i
             print("VERIFY FAILED: re-read payload does not match replacement bytes", file=sys.stderr)
             return 1
         print("Verify OK: replacement round-trip matches")
+
+    return 0
+
+
+def _run_replace_named_batch(archive: NamedBlobArchive, args: argparse.Namespace) -> int:
+    replacements: dict[int, tuple[bytes, int]] = {}
+    verify_entries: list[tuple[NamedBlobEntry, bytes, bytes, bool]] = []
+    batch_entries = _load_replacement_batch(args.entries_json)
+    for item in batch_entries:
+        entry = archive.get_entry(item["selector"])
+        input_bytes = item["input"].read_bytes()
+        stored = args.stored or item["stored"]
+        stored_payload, encoding_flag = prepare_named_blob_replacement(
+            entry,
+            input_bytes,
+            input_is_stored=stored,
+            encoding_flag_override=_batch_encoding_flag(item, args.encoding_flag),
+            original_stored_payload=archive.get_stored_payload(entry),
+            strict_layout=not args.no_strict_layout,
+        )
+        replacements[entry.index] = (stored_payload, encoding_flag)
+        verify_entries.append((entry, input_bytes, stored_payload, stored))
+
+    archive_bytes = build_named_blob_archive(archive, replacements)
+    backup_path = _write_bytes_with_backup(args.output, archive_bytes)
+
+    print(
+        f"Replaced {len(replacements)} entr{'y' if len(replacements) == 1 else 'ies'} "
+        f"in {archive.path.name} in one pass"
+    )
+    print(f"Archive written to {args.output} ({len(archive_bytes)} bytes)")
+    if backup_path is not None:
+        print(f"Backup written to {backup_path}")
+
+    if args.verify:
+        verify_archive = NamedBlobArchive.from_path(args.output)
+        for entry, input_bytes, stored_payload, stored in verify_entries:
+            verify_entry = verify_archive.get_entry(entry.index)
+            verify_stored = verify_archive.get_stored_payload(verify_entry)
+            if stored:
+                verify_payload = verify_stored
+                expected_payload = stored_payload
+            else:
+                verify_payload = try_decode_named_blob_payload(verify_entry, verify_stored)
+                expected_payload = input_bytes
+                if verify_payload is None:
+                    print(
+                        f"VERIFY FAILED: {entry.name} re-read payload is still not decodable",
+                        file=sys.stderr,
+                    )
+                    return 1
+            if verify_payload != expected_payload:
+                print(
+                    f"VERIFY FAILED: {entry.name} re-read payload does not match replacement bytes",
+                    file=sys.stderr,
+                )
+                return 1
+        print("Verify OK: all replacement round-trips match")
 
     return 0
 
@@ -4532,6 +4680,15 @@ def _build_parser() -> argparse.ArgumentParser:
     gtd_replace_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
     gtd_replace_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify the replacement payload")
 
+    gtd_replace_batch_parser = subparsers.add_parser("replace-gtd-batch", help="Replace multiple NSgtdData.NOS entries and save a new archive once")
+    gtd_replace_batch_parser.add_argument("archive", type=Path, help="Path to NSgtdData.NOS")
+    gtd_replace_batch_parser.add_argument("entries_json", type=Path, help="JSON array/object describing selector/input replacement entries")
+    gtd_replace_batch_parser.add_argument("-o", "--output", type=Path, required=True, help="Output NSgtdData.NOS path")
+    gtd_replace_batch_parser.add_argument("--stored", action="store_true", help="Treat every replacement file as already-stored bytes")
+    gtd_replace_batch_parser.add_argument("--encoding-flag", type=int, default=None, help="Default written encoding flag override")
+    gtd_replace_batch_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
+    gtd_replace_batch_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify all replacement payloads")
+
     named_list_parser = subparsers.add_parser("list-named", help="List NScliData.NOS or NSlangData*.NOS entries")
     named_list_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
     named_list_parser.add_argument("--limit", type=int, default=100, help="Maximum number of rows to print")
@@ -4560,6 +4717,15 @@ def _build_parser() -> argparse.ArgumentParser:
     named_replace_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
     named_replace_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify the replacement payload")
 
+    named_replace_batch_parser = subparsers.add_parser("replace-named-batch", help="Replace multiple NScliData/NSlangData entries and save a new archive once")
+    named_replace_batch_parser.add_argument("archive", type=Path, help="Path to NScliData.NOS or NSlangData*.NOS")
+    named_replace_batch_parser.add_argument("entries_json", type=Path, help="JSON array/object describing selector/input replacement entries")
+    named_replace_batch_parser.add_argument("-o", "--output", type=Path, required=True, help="Output archive path")
+    named_replace_batch_parser.add_argument("--stored", action="store_true", help="Treat every replacement file as already-stored bytes")
+    named_replace_batch_parser.add_argument("--encoding-flag", type=int, default=None, help="Default written encoding flag override")
+    named_replace_batch_parser.add_argument("--no-strict-layout", action="store_true", help="Allow changed lines to be generically re-encoded instead of preserving their original segment layout")
+    named_replace_batch_parser.add_argument("--verify", action="store_true", help="Re-read the produced archive and verify all replacement payloads")
+
     return parser
 
 
@@ -4586,6 +4752,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "replace-gtd":
             archive = NsgtdArchive.from_path(args.archive)
             return _run_replace_gtd(archive, args)
+        if args.command == "replace-gtd-batch":
+            archive = NsgtdArchive.from_path(args.archive)
+            return _run_replace_gtd_batch(archive, args)
         if args.command == "list-named":
             archive = NamedBlobArchive.from_path(args.archive)
             return _print_named_list(archive, args)
@@ -4598,6 +4767,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "replace-named":
             archive = NamedBlobArchive.from_path(args.archive)
             return _run_replace_named(archive, args)
+        if args.command == "replace-named-batch":
+            archive = NamedBlobArchive.from_path(args.archive)
+            return _run_replace_named_batch(archive, args)
 
         archive = NtDataArchive.from_path(args.archive)
         if args.command == "list":

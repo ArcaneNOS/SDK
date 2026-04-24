@@ -81,6 +81,7 @@ impl SdkAppBuilder {
             control,
             features: self.features,
             packet_bus,
+            packet_match_buffer: Vec::new(),
         };
         Ok((handle, runner))
     }
@@ -122,6 +123,7 @@ pub struct SdkRuntimeRunner {
     control: Arc<RuntimeControl>,
     features: Vec<Box<dyn Feature>>,
     packet_bus: PacketBus,
+    packet_match_buffer: Vec<usize>,
 }
 
 impl SdkRuntimeRunner {
@@ -142,7 +144,9 @@ impl SdkRuntimeRunner {
     fn dispatch(&mut self, event: &SdkEvent) -> anyhow::Result<()> {
         match event {
             SdkEvent::Packet(packet) => {
-                for feature_index in self.packet_bus.matching_feature_indices(packet) {
+                self.packet_bus
+                    .matching_feature_indices_into(packet, &mut self.packet_match_buffer);
+                for feature_index in self.packet_match_buffer.iter().copied() {
                     if let Some(feature) = self.features.get_mut(feature_index) {
                         feature.handle_event(&self.context, event)?;
                     }

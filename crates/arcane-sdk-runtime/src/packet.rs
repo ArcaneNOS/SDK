@@ -59,6 +59,25 @@ impl PacketBus {
             .collect()
     }
 
+    pub fn matching_feature_indices_into(&self, packet: &PacketEnvelope, output: &mut Vec<usize>) {
+        output.clear();
+        output.extend(self.inner.read().iter().filter_map(|subscription| {
+            if subscription.direction == packet.direction && subscription.header == packet.header {
+                Some(subscription.feature_index)
+            } else {
+                None
+            }
+        }));
+    }
+
+    pub fn subscriptions(&self) -> Vec<(PacketDirection, String)> {
+        self.inner
+            .read()
+            .iter()
+            .map(|subscription| (subscription.direction, subscription.header.clone()))
+            .collect()
+    }
+
     pub fn decode<T>(&self, packet: &PacketEnvelope) -> anyhow::Result<T>
     where
         T: PacketDecoder,

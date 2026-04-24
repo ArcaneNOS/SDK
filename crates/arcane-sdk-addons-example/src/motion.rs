@@ -4,6 +4,7 @@ use arcane_sdk_bindings::ClientPacketGateway;
 use arcane_sdk_features::PlayerCharacterState;
 use arcane_sdk_runtime::KeyBindEvent;
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 
 pub const DEFAULT_MOTION_ENTRY_ID: i32 = 9000;
 pub const DEFAULT_MOTION_HOTKEY: MotionHotkeyBinding = MotionHotkeyBinding {
@@ -50,26 +51,81 @@ impl MotionEmoteClient {
     }
 
     pub fn send_entry(&self, entry_id: i32) -> anyhow::Result<()> {
-        let definition = self
-            .definitions
-            .get(&entry_id)
-            .with_context(|| format!("unknown motion entry id {entry_id}"))?;
+        let Some(definition) = self.definitions.get(&entry_id) else {
+            anyhow::bail!("unknown motion entry id");
+        };
         self.send_motion_id(entry_id, definition.packet_motion_id)
     }
 
-    pub fn send_motion_id(&self, entry_id: i32, motion_id: i32) -> anyhow::Result<()> {
+    pub fn send_motion_id(&self, _entry_id: i32, motion_id: i32) -> anyhow::Result<()> {
         self.player_state.refresh();
-        let character_id = self.player_state.snapshot().character_id.with_context(|| {
-            format!("player character id is unavailable for motion entry {entry_id}")
-        })?;
-        let packet = Self::format_packet(character_id, motion_id);
-        self.gateway.send(&packet)?;
+        let character_id = self
+            .player_state
+            .snapshot()
+            .character_id
+            .context("player character id is unavailable for motion")?;
+        let mut packet = [0u8; 64];
+        let packet = Self::format_packet_into(&mut packet, character_id, motion_id)
+            .context("motion packet buffer was too small")?;
+        self.gateway.send_cstr(packet)?;
         Ok(())
     }
 
-    fn format_packet(character_id: i32, motion_id: i32) -> String {
-        format!("guri 10 0 {character_id} {motion_id}")
+    fn format_packet_into(
+        buffer: &mut [u8; 64],
+        character_id: i32,
+        motion_id: i32,
+    ) -> Option<&CStr> {
+        let mut cursor = 0;
+        push_bytes(buffer, &mut cursor, b"guri 10 0 ")?;
+        push_i32(buffer, &mut cursor, character_id)?;
+        push_bytes(buffer, &mut cursor, b" ")?;
+        push_i32(buffer, &mut cursor, motion_id)?;
+        push_byte(buffer, &mut cursor, 0)?;
+        CStr::from_bytes_until_nul(&buffer[..cursor]).ok()
     }
+}
+
+fn push_bytes(buffer: &mut [u8], cursor: &mut usize, bytes: &[u8]) -> Option<()> {
+    if buffer.len().saturating_sub(*cursor) < bytes.len() {
+        return None;
+    }
+    buffer[*cursor..*cursor + bytes.len()].copy_from_slice(bytes);
+    *cursor += bytes.len();
+    Some(())
+}
+
+fn push_byte(buffer: &mut [u8], cursor: &mut usize, byte: u8) -> Option<()> {
+    if *cursor >= buffer.len() {
+        return None;
+    }
+    buffer[*cursor] = byte;
+    *cursor += 1;
+    Some(())
+}
+
+fn push_i32(buffer: &mut [u8], cursor: &mut usize, value: i32) -> Option<()> {
+    if value == 0 {
+        return push_byte(buffer, cursor, b'0');
+    }
+
+    let mut value = value as i64;
+    if value < 0 {
+        push_byte(buffer, cursor, b'-')?;
+        value = -value;
+    }
+
+    let mut digits = [0u8; 20];
+    let mut digit_count = 0;
+    while value != 0 {
+        digits[digit_count] = b'0' + (value % 10) as u8;
+        digit_count += 1;
+        value /= 10;
+    }
+    for digit in digits[..digit_count].iter().rev() {
+        push_byte(buffer, cursor, *digit)?;
+    }
+    Some(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

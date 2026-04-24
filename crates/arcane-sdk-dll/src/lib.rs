@@ -18,7 +18,8 @@ use arcane_sdk_runtime::{
 };
 use arcane_sdk_security::{InstalledTransportHooks, install_security, install_transport_crypto};
 use once_cell::sync::Lazy;
-use parking_lot::{Mutex as ParkingMutex, RwLock};
+use parking_lot::Mutex as ParkingMutex;
+use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 #[cfg(debug_assertions)]
@@ -29,7 +30,7 @@ use std::mem::size_of;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -154,13 +155,17 @@ static ROLE_DISPLAY_RUNTIME: Lazy<RoleDisplayRuntimeState> =
     Lazy::new(RoleDisplayRuntimeState::default);
 static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
+static WING_DISPLAY_RUNTIME: Lazy<WingDisplayRuntimeState> =
+    Lazy::new(WingDisplayRuntimeState::default);
+static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::default);
+static EVENT_RUNTIME: Lazy<EventRuntimeState> = Lazy::new(EventRuntimeState::default);
+static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
+    Lazy::new(PacketCaptureRuntimeState::default);
 static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
 #[cfg(debug_assertions)]
 static BOOTSTRAP_LOG_TIMERS: Lazy<ParkingMutex<BTreeMap<PathBuf, Instant>>> =
     Lazy::new(|| ParkingMutex::new(BTreeMap::new()));
-static WING_PRE_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
-static WING_TAIL_OVERRIDE_LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(debug_assertions)]
 macro_rules! bootstrap_log {
@@ -194,38 +199,85 @@ struct LoadedIconRenderer {
     image_id_slot: usize,
 }
 
+struct RuntimeSnapshotCell<T> {
+    ptr: AtomicPtr<T>,
+}
+
+impl<T> Default for RuntimeSnapshotCell<T> {
+    fn default() -> Self {
+        Self {
+            ptr: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+}
+
+impl<T> RuntimeSnapshotCell<T> {
+    fn replace(&self, value: T) {
+        let next = Box::into_raw(Box::new(value));
+        self.ptr.store(next, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.ptr.store(std::ptr::null_mut(), Ordering::Release);
+    }
+
+    fn get(&self) -> Option<&T> {
+        let ptr = self.ptr.load(Ordering::Acquire);
+        if ptr.is_null() {
+            return None;
+        }
+
+        Some(unsafe { &*ptr })
+    }
+}
+
+#[derive(Default)]
+struct RoleDisplaySnapshot {
+    color_overrides: BTreeMap<u16, u32>,
+    prefix_overrides: BTreeMap<u16, Box<[u16]>>,
+}
+
+impl RoleDisplaySnapshot {
+    fn from_catalog(catalog: &RoleDisplayCatalog) -> Self {
+        Self {
+            color_overrides: catalog.color_overrides.clone(),
+            prefix_overrides: catalog
+                .prefix_overrides
+                .iter()
+                .map(|(role, prefix)| {
+                    (
+                        *role,
+                        prefix.encode_utf16().collect::<Vec<_>>().into_boxed_slice(),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct RoleDisplayRuntimeState {
-    color_overrides: RwLock<BTreeMap<u16, u32>>,
-    prefix_overrides: RwLock<BTreeMap<u16, String>>,
-    logged_applied_color_roles: ParkingMutex<BTreeSet<u16>>,
-    logged_applied_prefix_roles: ParkingMutex<BTreeSet<u16>>,
-    logged_extra_reputation_icon_draw: AtomicBool,
+    snapshot: RuntimeSnapshotCell<RoleDisplaySnapshot>,
     ark_image_id: AtomicI32,
     exe_base: AtomicUsize,
 }
 
 impl RoleDisplayRuntimeState {
     fn replace_from_catalog(&self, exe_base: usize, catalog: &RoleDisplayCatalog) {
-        *self.color_overrides.write() = catalog.color_overrides.clone();
-        *self.prefix_overrides.write() = catalog.prefix_overrides.clone();
-        self.logged_applied_color_roles.lock().clear();
-        self.logged_applied_prefix_roles.lock().clear();
-        self.logged_extra_reputation_icon_draw
-            .store(false, Ordering::Relaxed);
+        self.snapshot
+            .replace(RoleDisplaySnapshot::from_catalog(catalog));
         self.ark_image_id.store(-1, Ordering::Relaxed);
         self.exe_base.store(exe_base, Ordering::Relaxed);
     }
 
     fn clear(&self) {
-        self.color_overrides.write().clear();
-        self.prefix_overrides.write().clear();
-        self.logged_applied_color_roles.lock().clear();
-        self.logged_applied_prefix_roles.lock().clear();
-        self.logged_extra_reputation_icon_draw
-            .store(false, Ordering::Relaxed);
+        self.snapshot.clear();
         self.ark_image_id.store(-1, Ordering::Relaxed);
         self.exe_base.store(0, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> Option<&RoleDisplaySnapshot> {
+        self.snapshot.get()
     }
 
     fn exe_base(&self) -> usize {
@@ -238,33 +290,236 @@ impl RoleDisplayRuntimeState {
 }
 
 #[derive(Default)]
+struct BattlePassRowKey {
+    mission_type: i16,
+    mission_group: i16,
+    current_value: i32,
+    target_value: i32,
+    param_value: i32,
+    raw_status_value: i32,
+    param_text: String,
+}
+
+impl BattlePassRowKey {
+    fn matches(&self, row: &BattlePassMissionRow, param_text: &str) -> bool {
+        self.mission_type == row.mission_type
+            && self.mission_group == row.mission_group
+            && self.current_value == row.current_value
+            && self.target_value == row.target_value
+            && self.param_value == row.param_value
+            && self.raw_status_value == row.raw_status_value
+            && self.param_text == param_text
+    }
+
+    fn update(&mut self, row: &BattlePassMissionRow, param_text: &str) {
+        self.mission_type = row.mission_type;
+        self.mission_group = row.mission_group;
+        self.current_value = row.current_value;
+        self.target_value = row.target_value;
+        self.param_value = row.param_value;
+        self.raw_status_value = row.raw_status_value;
+        if self.param_text != param_text {
+            self.param_text.clear();
+            self.param_text.push_str(param_text);
+        }
+    }
+}
+
+#[derive(Default)]
+struct BattlePassRowCache {
+    key: BattlePassRowKey,
+    description: String,
+    delphi_text: Vec<u8>,
+    valid: bool,
+}
+
+impl BattlePassRowCache {
+    fn prepare(&mut self) {
+        self.valid = false;
+        self.description.clear();
+        self.delphi_text.clear();
+        if self.description.capacity() < 256 {
+            self.description.reserve(256 - self.description.capacity());
+        }
+        if self.delphi_text.capacity() < 272 {
+            self.delphi_text.reserve(272 - self.delphi_text.capacity());
+        }
+    }
+}
+
+struct BattlePassRowCaches {
+    rows: UnsafeCell<[BattlePassRowCache; BATTLE_PASS_VISIBLE_ROW_COUNT]>,
+}
+
+unsafe impl Sync for BattlePassRowCaches {}
+
+impl Default for BattlePassRowCaches {
+    fn default() -> Self {
+        Self {
+            rows: UnsafeCell::new(std::array::from_fn(|_| BattlePassRowCache::default())),
+        }
+    }
+}
+
+impl BattlePassRowCaches {
+    fn reset(&self) {
+        for row in unsafe { &mut *self.rows.get() } {
+            row.prepare();
+        }
+    }
+
+    fn row_mut(&self, index: usize) -> &mut BattlePassRowCache {
+        unsafe { &mut (&mut *self.rows.get())[index] }
+    }
+}
+
+#[derive(Default)]
 struct BattlePassRuntimeState {
-    catalog: RwLock<Option<BattlePassTemplateCatalog>>,
+    catalog: RuntimeSnapshotCell<BattlePassTemplateCatalog>,
     assign_addr: AtomicUsize,
-    text_storage: ParkingMutex<Vec<Vec<u8>>>,
-    logged_override: AtomicBool,
+    row_caches: BattlePassRowCaches,
 }
 
 impl BattlePassRuntimeState {
     fn replace_from_catalog(&self, assign_addr: usize, catalog: &BattlePassTemplateCatalog) {
-        *self.catalog.write() = Some(catalog.clone());
+        self.catalog.replace(catalog.clone());
         self.assign_addr.store(assign_addr, Ordering::Relaxed);
-        let mut storage = self.text_storage.lock();
-        if storage.len() != BATTLE_PASS_VISIBLE_ROW_COUNT {
-            *storage = vec![Vec::new(); BATTLE_PASS_VISIBLE_ROW_COUNT];
-        } else {
-            for row in storage.iter_mut() {
-                row.clear();
-            }
-        }
-        self.logged_override.store(false, Ordering::Relaxed);
+        self.row_caches.reset();
     }
 
     fn clear(&self) {
-        *self.catalog.write() = None;
+        self.catalog.clear();
         self.assign_addr.store(0, Ordering::Relaxed);
-        self.text_storage.lock().clear();
-        self.logged_override.store(false, Ordering::Relaxed);
+        self.row_caches.reset();
+    }
+
+    fn catalog(&self) -> Option<&BattlePassTemplateCatalog> {
+        self.catalog.get()
+    }
+}
+
+#[derive(Default)]
+struct WingDisplayRuntimeState {
+    catalog: RuntimeSnapshotCell<WingDisplayCatalog>,
+}
+
+impl WingDisplayRuntimeState {
+    fn replace_from_catalog(&self, catalog: &WingDisplayCatalog) {
+        self.catalog.replace(catalog.clone());
+    }
+
+    fn clear(&self) {
+        self.catalog.clear();
+    }
+
+    fn catalog(&self) -> Option<&WingDisplayCatalog> {
+        self.catalog.get()
+    }
+}
+
+struct MotionRuntimeSnapshot {
+    verified_client: Arc<VerifiedClient>,
+    motion_client: MotionEmoteClient,
+}
+
+#[derive(Default)]
+struct MotionRuntimeState {
+    snapshot: RuntimeSnapshotCell<MotionRuntimeSnapshot>,
+}
+
+impl MotionRuntimeState {
+    fn replace(&self, verified_client: Arc<VerifiedClient>, motion_client: MotionEmoteClient) {
+        self.snapshot.replace(MotionRuntimeSnapshot {
+            verified_client,
+            motion_client,
+        });
+    }
+
+    fn clear(&self) {
+        self.snapshot.clear();
+    }
+
+    fn snapshot(&self) -> Option<&MotionRuntimeSnapshot> {
+        self.snapshot.get()
+    }
+}
+
+#[derive(Default)]
+struct EventRuntimeState {
+    handle: RuntimeSnapshotCell<SdkRuntimeHandle>,
+}
+
+impl EventRuntimeState {
+    fn replace(&self, handle: SdkRuntimeHandle) {
+        self.handle.replace(handle);
+    }
+
+    fn clear(&self) {
+        self.handle.clear();
+    }
+
+    fn handle(&self) -> Option<&SdkRuntimeHandle> {
+        self.handle.get()
+    }
+}
+
+#[derive(Default)]
+struct PacketCaptureFilter {
+    sent_headers: Vec<Box<[u8]>>,
+    received_headers: Vec<Box<[u8]>>,
+}
+
+impl PacketCaptureFilter {
+    fn from_subscriptions(subscriptions: &[(PacketDirection, String)]) -> Self {
+        let mut filter = Self::default();
+        for (direction, header) in subscriptions {
+            let header = header.as_bytes().to_vec().into_boxed_slice();
+            match direction {
+                PacketDirection::Sent => filter.sent_headers.push(header),
+                PacketDirection::Received => filter.received_headers.push(header),
+            }
+        }
+        filter
+    }
+
+    fn matches(&self, direction: PacketDirection, packet: *const c_char) -> bool {
+        let headers = match direction {
+            PacketDirection::Sent => &self.sent_headers,
+            PacketDirection::Received => &self.received_headers,
+        };
+        if headers.is_empty() || packet.is_null() {
+            return false;
+        }
+
+        let Some(packet_header) = (unsafe { packet_header_bytes(packet) }) else {
+            return false;
+        };
+        headers
+            .iter()
+            .any(|header| header.as_ref() == packet_header)
+    }
+}
+
+#[derive(Default)]
+struct PacketCaptureRuntimeState {
+    filter: RuntimeSnapshotCell<PacketCaptureFilter>,
+}
+
+impl PacketCaptureRuntimeState {
+    fn replace_from_subscriptions(&self, subscriptions: &[(PacketDirection, String)]) {
+        self.filter
+            .replace(PacketCaptureFilter::from_subscriptions(subscriptions));
+    }
+
+    fn clear(&self) {
+        self.filter.clear();
+    }
+
+    fn should_capture(&self, direction: PacketDirection, packet: *const c_char) -> bool {
+        self.filter
+            .get()
+            .map(|filter| filter.matches(direction, packet))
+            .unwrap_or(true)
     }
 }
 
@@ -439,6 +694,7 @@ struct BootstrapState {
     config: SdkConfig,
     verified_client: Arc<VerifiedClient>,
     services: ServiceRegistry,
+    packet_subscriptions: Vec<(PacketDirection, String)>,
     standard_info_constructor_patch_applied: bool,
 }
 
@@ -462,17 +718,45 @@ struct HostState {
     last_custom_keybind: Option<(u16, u8, Instant)>,
     battle_pass_templates: Option<BattlePassTemplateCatalog>,
     battle_pass_assign_ansi: Option<usize>,
-    battle_pass_text_storage: Vec<Vec<u8>>,
     role_display_catalog: Option<RoleDisplayCatalog>,
     wing_display_catalog: Option<WingDisplayCatalog>,
 }
 
 #[derive(Default)]
 struct WindowMessageFilterState {
-    alt_hotkeys: ParkingMutex<BTreeSet<u16>>,
+    alt_hotkey_mask: [AtomicU64; 4],
     active_syskey: AtomicU32,
     hook_handle: AtomicUsize,
     hook_thread_id: AtomicU32,
+}
+
+impl WindowMessageFilterState {
+    fn clear_alt_hotkeys(&self) {
+        for word in &self.alt_hotkey_mask {
+            word.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn add_alt_hotkey(&self, key_code: u16) -> bool {
+        if key_code >= 256 {
+            return false;
+        }
+
+        let word = (key_code / 64) as usize;
+        let bit = 1u64 << (key_code % 64);
+        self.alt_hotkey_mask[word].fetch_or(bit, Ordering::Relaxed);
+        true
+    }
+
+    fn has_alt_hotkey(&self, key_code: u16) -> bool {
+        if key_code >= 256 {
+            return false;
+        }
+
+        let word = (key_code / 64) as usize;
+        let bit = 1u64 << (key_code % 64);
+        (self.alt_hotkey_mask[word].load(Ordering::Relaxed) & bit) != 0
+    }
 }
 
 struct WindowMessageFilter {
@@ -481,7 +765,7 @@ struct WindowMessageFilter {
 
 impl Drop for WindowMessageFilter {
     fn drop(&mut self) {
-        WINDOW_MESSAGE_FILTER.alt_hotkeys.lock().clear();
+        WINDOW_MESSAGE_FILTER.clear_alt_hotkeys();
         WINDOW_MESSAGE_FILTER
             .active_syskey
             .store(0, Ordering::Relaxed);
@@ -522,7 +806,7 @@ unsafe extern "system" fn arcane_thread_message_filter(
         match message.message {
             WM_SYSKEYDOWN => {
                 let key_code = message.wParam as u16;
-                if WINDOW_MESSAGE_FILTER.alt_hotkeys.lock().contains(&key_code) {
+                if WINDOW_MESSAGE_FILTER.has_alt_hotkey(key_code) {
                     WINDOW_MESSAGE_FILTER
                         .active_syskey
                         .store(key_code as u32, Ordering::Relaxed);
@@ -560,22 +844,17 @@ unsafe extern "system" fn arcane_thread_message_filter(
 fn install_window_message_filter(
     motion_dispatcher: Option<&MotionEmoteDispatcher>,
 ) -> anyhow::Result<Option<WindowMessageFilter>> {
-    let alt_hotkeys = motion_dispatcher
-        .map(|dispatcher| {
-            dispatcher
-                .hotkeys()
-                .iter()
-                .filter(|binding| (binding.modifier & 0x02) != 0)
-                .map(|binding| binding.key_code)
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+    WINDOW_MESSAGE_FILTER.clear_alt_hotkeys();
+    let mut has_alt_hotkey = false;
+    if let Some(dispatcher) = motion_dispatcher {
+        for binding in dispatcher.hotkeys() {
+            if (binding.modifier & 0x02) != 0 {
+                has_alt_hotkey |= WINDOW_MESSAGE_FILTER.add_alt_hotkey(binding.key_code);
+            }
+        }
+    }
 
-    WINDOW_MESSAGE_FILTER
-        .alt_hotkeys
-        .lock()
-        .clone_from(&alt_hotkeys);
-    if alt_hotkeys.is_empty() {
+    if !has_alt_hotkey {
         return Ok(None);
     }
 
@@ -651,10 +930,20 @@ impl ArcaneHost {
     }
 
     fn forward_packet(&self, direction: PacketDirection, raw: String) {
+        if let Some(handle) = EVENT_RUNTIME.handle() {
+            let _ = handle.enqueue_packet(direction, raw);
+            return;
+        }
+
         self.enqueue_or_buffer(QueuedEvent::Packet(direction, raw));
     }
 
     fn forward_hook(&self, name: String) {
+        if let Some(handle) = EVENT_RUNTIME.handle() {
+            let _ = handle.enqueue_event(SdkEvent::HookTriggered { name });
+            return;
+        }
+
         self.enqueue_or_buffer(QueuedEvent::Hook(name));
     }
 
@@ -854,12 +1143,14 @@ impl ArcaneHost {
         install_security(&mut builder, &config);
         let (handle, runner) = builder.build()?;
         let services = runner.context().services().clone();
+        let packet_subscriptions = runner.context().packet_bus().subscriptions();
 
         let bootstrap = BootstrapState {
             bootstrap_log_path: bootstrap_log_path.clone(),
             config,
             verified_client,
             services,
+            packet_subscriptions,
             standard_info_constructor_patch_applied,
         };
 
@@ -972,6 +1263,12 @@ impl ArcaneHost {
             )
         };
 
+        if install_packet_hooks {
+            PACKET_CAPTURE_RUNTIME.replace_from_subscriptions(&bootstrap.packet_subscriptions);
+        } else {
+            PACKET_CAPTURE_RUNTIME.clear();
+        }
+
         let mut native_hooks = install_native_hooks(
             bootstrap.verified_client.as_ref(),
             install_packet_hooks,
@@ -1009,6 +1306,16 @@ impl ArcaneHost {
                 .replace_from_catalog(bootstrap.verified_client.executable().base_address, catalog);
         } else {
             ROLE_DISPLAY_RUNTIME.clear();
+        }
+        if let Some(catalog) = wing_display_catalog.as_ref() {
+            WING_DISPLAY_RUNTIME.replace_from_catalog(catalog);
+        } else {
+            WING_DISPLAY_RUNTIME.clear();
+        }
+        if let Some(motion_client) = motion_client.as_ref() {
+            MOTION_RUNTIME.replace(bootstrap.verified_client.clone(), motion_client.clone());
+        } else {
+            MOTION_RUNTIME.clear();
         }
         if let Some(catalog) = nscli_catalog.as_ref() {
             let client = bootstrap.verified_client.clone();
@@ -1058,9 +1365,6 @@ impl ArcaneHost {
         state.battle_pass_assign_ansi = bootstrap
             .verified_client
             .resolve_symbol(&battle_pass_ansi_assign);
-        if state.battle_pass_text_storage.len() != BATTLE_PASS_VISIBLE_ROW_COUNT {
-            state.battle_pass_text_storage = vec![Vec::new(); BATTLE_PASS_VISIBLE_ROW_COUNT];
-        }
         state.role_display_catalog = role_display_catalog;
         state.wing_display_catalog = wing_display_catalog;
         state.free_phase_complete = true;
@@ -1212,6 +1516,7 @@ impl ArcaneHost {
                 .context("show phase was not completed before main thread start")?
         };
 
+        EVENT_RUNTIME.replace(handle.clone());
         for event in pending_events {
             let _ = dispatch_event(&handle, event);
         }
@@ -1246,11 +1551,14 @@ impl ArcaneHost {
         state.motion_dispatcher = None;
         state.battle_pass_templates = None;
         state.battle_pass_assign_ansi = None;
-        state.battle_pass_text_storage.clear();
         state.role_display_catalog = None;
         state.wing_display_catalog = None;
         ROLE_DISPLAY_RUNTIME.clear();
         BATTLE_PASS_RUNTIME.clear();
+        WING_DISPLAY_RUNTIME.clear();
+        MOTION_RUNTIME.clear();
+        EVENT_RUNTIME.clear();
+        PACKET_CAPTURE_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
@@ -1692,6 +2000,28 @@ fn c_string(value: *const c_char) -> Option<String> {
     )
 }
 
+unsafe fn packet_header_bytes<'a>(packet: *const c_char) -> Option<&'a [u8]> {
+    if packet.is_null() {
+        return None;
+    }
+
+    let bytes = packet as *const u8;
+    let starts_with_hash = unsafe { *bytes == b'#' };
+    let mut len = 0usize;
+    loop {
+        let byte = unsafe { *bytes.add(len) };
+        if byte == 0 || byte == b' ' || (starts_with_hash && byte == b'^') {
+            break;
+        }
+        len += 1;
+    }
+
+    if len == 0 {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(bytes, len) })
+}
+
 fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
     let Some(vtable) = client.resolve_class_vtable_encoded(CLASS_TNT_CONST_STRING_LIST) else {
         return;
@@ -1803,6 +2133,9 @@ pub extern "C" fn arcane_forward_hook_event(name: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
+    if !PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet) {
+        return;
+    }
     if let Some(packet) = c_string(packet) {
         HOST.forward_packet(PacketDirection::Sent, packet);
     }
@@ -1810,6 +2143,9 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
+    if !PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet) {
+        return;
+    }
     if let Some(packet) = c_string(packet) {
         HOST.forward_packet(PacketDirection::Received, packet);
     }
@@ -1840,6 +2176,14 @@ fn store_delphi_ansi_text(storage: &mut Vec<u8>, text: &str) -> *const c_char {
     unsafe { storage.as_ptr().add(size_of::<u32>()) as *const c_char }
 }
 
+fn native_ansi_text(pointer: *mut i8) -> &'static str {
+    if pointer.is_null() {
+        return "";
+    }
+
+    unsafe { CStr::from_ptr(pointer) }.to_str().unwrap_or("")
+}
+
 fn role_lookup_candidates(raw_role: u16) -> [u16; 4] {
     [
         raw_role,
@@ -1850,26 +2194,26 @@ fn role_lookup_candidates(raw_role: u16) -> [u16; 4] {
 }
 
 fn resolve_role_color(raw_role: u16) -> Option<(u16, u32)> {
-    let overrides = ROLE_DISPLAY_RUNTIME.color_overrides.read();
+    let snapshot = ROLE_DISPLAY_RUNTIME.snapshot()?;
     for candidate in role_lookup_candidates(raw_role) {
-        if let Some(color) = overrides.get(&candidate) {
+        if let Some(color) = snapshot.color_overrides.get(&candidate) {
             return Some((candidate, *color));
         }
     }
     None
 }
 
-fn resolve_role_prefix(raw_role: u16) -> Option<(u16, String)> {
-    let overrides = ROLE_DISPLAY_RUNTIME.prefix_overrides.read();
+fn resolve_role_prefix(raw_role: u16) -> Option<(u16, &'static [u16])> {
+    let snapshot = ROLE_DISPLAY_RUNTIME.snapshot()?;
     for candidate in role_lookup_candidates(raw_role) {
-        if let Some(prefix) = overrides.get(&candidate) {
-            return Some((candidate, prefix.clone()));
+        if let Some(prefix) = snapshot.prefix_overrides.get(&candidate) {
+            return Some((candidate, prefix.as_ref()));
         }
     }
     None
 }
 
-fn read_player_name_wide(player_object: u32) -> Option<Vec<u16>> {
+fn read_player_name_wide_into<'a>(player_object: u32, wide: &'a mut [u16]) -> Option<&'a [u16]> {
     let mut name_ptr: *const i8 = std::ptr::null();
     let mut byte_length = 0i32;
     let ok =
@@ -1891,8 +2235,11 @@ fn read_player_name_wide(player_object: u32) -> Option<Vec<u16>> {
     if required <= 0 {
         return None;
     }
+    let required = required as usize;
+    if required > wide.len() {
+        return None;
+    }
 
-    let mut wide = vec![0u16; required as usize];
     let written = unsafe {
         MultiByteToWideChar(
             CP_ACP,
@@ -1900,14 +2247,14 @@ fn read_player_name_wide(player_object: u32) -> Option<Vec<u16>> {
             name_ptr as *const u8,
             byte_length,
             wide.as_mut_ptr(),
-            required,
+            required as i32,
         )
     };
-    if written != required {
+    if written != required as i32 {
         return None;
     }
 
-    Some(wide)
+    Some(&wide[..required])
 }
 
 fn read_nameplate_layout(layout_pointer: u32) -> Option<NameplateLayout> {
@@ -1976,49 +2323,6 @@ fn draw_extra_left_nameplate_icon(
         )
     };
     ok != 0
-}
-
-fn log_role_color_override_once(raw_role: u16, matched_role: u16, color: u32) {
-    let mut logged = ROLE_DISPLAY_RUNTIME.logged_applied_color_roles.lock();
-    if logged.insert(raw_role) {
-        log::info!(
-            "Role color override rawRole={raw_role} matchedRole={matched_role} new=0x{color:08X}"
-        );
-    }
-}
-
-fn log_role_prefix_override_once(raw_role: u16, matched_role: u16, prefix: &str) {
-    let mut logged = ROLE_DISPLAY_RUNTIME.logged_applied_prefix_roles.lock();
-    if logged.insert(raw_role) {
-        log::info!(
-            "Role prefix override rawRole={raw_role} matchedRole={matched_role} prefix={prefix}"
-        );
-    }
-}
-
-fn log_extra_reputation_icon_draw_once(renderer: LoadedIconRenderer, layout: NameplateLayout) {
-    if ROLE_DISPLAY_RUNTIME
-        .logged_extra_reputation_icon_draw
-        .swap(true, Ordering::Relaxed)
-    {
-        return;
-    }
-
-    log::info!(
-        "Extra reputation icon draw renderer=0x{:08X} rep-layer width={} height={} top={}",
-        renderer.icon_object,
-        layout.width,
-        layout.height,
-        layout.top
-    );
-}
-
-fn motion_verified_client() -> Option<Arc<VerifiedClient>> {
-    let state = HOST.state.lock().expect("host mutex poisoned");
-    state
-        .bootstrap
-        .as_ref()
-        .map(|bootstrap| bootstrap.verified_client.clone())
 }
 
 fn read_motion_entry_id_from_dispatch_record(
@@ -2096,11 +2400,12 @@ fn read_motion_entry_id_from_record(client: &VerifiedClient, record_address: usi
 }
 
 fn read_motion_entry_id(item_wrapper: *mut c_void) -> Option<i32> {
-    let client = motion_verified_client()?;
+    let snapshot = MOTION_RUNTIME.snapshot()?;
+    let client = snapshot.verified_client.as_ref();
     let item_wrapper = item_wrapper as usize;
-    read_motion_entry_id_from_dispatch_record(client.as_ref(), item_wrapper)
-        .or_else(|| read_motion_entry_id_from_record(client.as_ref(), item_wrapper))
-        .or_else(|| read_motion_entry_id_from_record(client.as_ref(), item_wrapper + 0xB0))
+    read_motion_entry_id_from_dispatch_record(client, item_wrapper)
+        .or_else(|| read_motion_entry_id_from_record(client, item_wrapper))
+        .or_else(|| read_motion_entry_id_from_record(client, item_wrapper + 0xB0))
 }
 
 fn read_motion_skill_event_entry_id(skill_struct: *mut c_void) -> Option<i32> {
@@ -2121,8 +2426,7 @@ pub extern "C" fn arcane_apply_battle_pass_row(
         return;
     }
 
-    let catalog_guard = BATTLE_PASS_RUNTIME.catalog.read();
-    let Some(catalog) = catalog_guard.as_ref() else {
+    let Some(catalog) = BATTLE_PASS_RUNTIME.catalog() else {
         return;
     };
     let assign_addr = BATTLE_PASS_RUNTIME.assign_addr.load(Ordering::Relaxed);
@@ -2130,14 +2434,8 @@ pub extern "C" fn arcane_apply_battle_pass_row(
         return;
     }
 
-    let Some(description) =
-        catalog.render_native_description(unsafe { &*(row as *const BattlePassMissionRow) })
-    else {
-        return;
-    };
-    if description.is_empty() {
-        return;
-    }
+    let row = unsafe { &*(row as *const BattlePassMissionRow) };
+    let param_text = native_ansi_text(row.param_text);
 
     let description_widget_slot =
         widget_address + BATTLE_PASS_DESCRIPTION_LABEL_OFFSET + row_index * size_of::<usize>();
@@ -2147,26 +2445,32 @@ pub extern "C" fn arcane_apply_battle_pass_row(
         return;
     }
 
-    let mut text_storage = BATTLE_PASS_RUNTIME.text_storage.lock();
-    if text_storage.len() != BATTLE_PASS_VISIBLE_ROW_COUNT {
-        *text_storage = vec![Vec::new(); BATTLE_PASS_VISIBLE_ROW_COUNT];
+    let cache = BATTLE_PASS_RUNTIME.row_caches.row_mut(row_index);
+    if !cache.valid || !cache.key.matches(row, param_text) {
+        cache.key.update(row, param_text);
+        if !catalog.render_description_fields_into(
+            row.mission_type,
+            row.mission_group,
+            row.current_value,
+            row.target_value,
+            row.param_value,
+            row.raw_status_value,
+            param_text,
+            &mut cache.description,
+        ) || cache.description.is_empty()
+        {
+            cache.valid = false;
+            return;
+        }
+        let _ = store_delphi_ansi_text(&mut cache.delphi_text, &cache.description);
+        cache.valid = true;
     }
-    let delphi_text = store_delphi_ansi_text(&mut text_storage[row_index], &description);
+
+    let delphi_text = unsafe { cache.delphi_text.as_ptr().add(size_of::<u32>()) as *const c_char };
     let destination = description_widget + BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET;
     unsafe {
         let _ =
             arcane_native_assign_ansi_string(assign_addr as *mut c_void, destination, delphi_text);
-    }
-    if !BATTLE_PASS_RUNTIME
-        .logged_override
-        .swap(true, Ordering::Relaxed)
-    {
-        let mission_type = unsafe { (*(row as *const BattlePassMissionRow)).mission_type };
-        log::info!(
-            "Applied Battle Pass text override for mission type {} on visible row {}",
-            mission_type,
-            row_index
-        );
     }
 }
 
@@ -2179,24 +2483,29 @@ pub extern "C" fn arcane_apply_role_name_override(frame_base: u32, player_object
     let raw_role =
         unsafe { *((player_object as usize + ROLE_PLAYER_VISUAL_ROLE_OFFSET) as *const u16) };
 
-    if let Some((matched_role, color)) = resolve_role_color(raw_role) {
+    if let Some((_, color)) = resolve_role_color(raw_role) {
         unsafe {
             *((frame_base as isize + ROLE_DRAW_COLOR_LOCAL_OFFSET) as *mut u32) = color;
         }
-        log_role_color_override_once(raw_role, matched_role, color);
     }
 
-    let Some((matched_role, prefix)) = resolve_role_prefix(raw_role) else {
+    let Some((_, prefix)) = resolve_role_prefix(raw_role) else {
         return;
     };
-    let Some(player_name) = read_player_name_wide(player_object) else {
+    let mut player_name_buffer = [0u16; 128];
+    let Some(player_name) = read_player_name_wide_into(player_object, &mut player_name_buffer)
+    else {
         return;
     };
+    let display_len = prefix.len() + player_name.len();
+    let mut display_text = [0u16; 160];
+    if display_len > display_text.len() {
+        return;
+    }
+    display_text[..prefix.len()].copy_from_slice(prefix);
+    display_text[prefix.len()..display_len].copy_from_slice(player_name);
 
-    let mut display_text = prefix.encode_utf16().collect::<Vec<_>>();
-    display_text.extend_from_slice(&player_name);
-    let replacement =
-        unsafe { SysAllocStringLen(display_text.as_ptr(), display_text.len() as u32) };
+    let replacement = unsafe { SysAllocStringLen(display_text.as_ptr(), display_len as u32) };
     if replacement.is_null() {
         return;
     }
@@ -2209,7 +2518,6 @@ pub extern "C" fn arcane_apply_role_name_override(frame_base: u32, player_object
             SysFreeString(previous);
         }
     }
-    log_role_prefix_override_once(raw_role, matched_role, &prefix);
 }
 
 #[unsafe(no_mangle)]
@@ -2250,7 +2558,6 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
         return;
     }
 
-    log_extra_reputation_icon_draw_once(renderer, layout);
     let _ = draw_extra_left_nameplate_icon(exe_base, renderer, layout, None, true);
 }
 
@@ -2272,15 +2579,10 @@ pub extern "C" fn arcane_clear_role_ark_image_id() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_resolve_wing_pre_override(style_id: i32, level: i32) -> i32 {
-    let state = HOST.state.lock().expect("host mutex poisoned");
-    let Some(catalog) = state.wing_display_catalog.as_ref() else {
+    let Some(catalog) = WING_DISPLAY_RUNTIME.catalog() else {
         return i32::MIN;
     };
-    let resolved = catalog.resolve_pre(style_id, level).unwrap_or(i32::MIN);
-    if resolved != i32::MIN && WING_PRE_OVERRIDE_LOG_BUDGET.fetch_add(1, Ordering::Relaxed) < 12 {
-        log::info!("Wing pre-resolve override hit: style={style_id} level={level} -> {resolved}");
-    }
-    resolved
+    catalog.resolve_pre(style_id, level).unwrap_or(i32::MIN)
 }
 
 #[unsafe(no_mangle)]
@@ -2289,16 +2591,11 @@ pub extern "C" fn arcane_resolve_wing_override(wing: *mut c_void) -> i32 {
         return i32::MIN;
     }
 
-    let state = HOST.state.lock().expect("host mutex poisoned");
-    let Some(catalog) = state.wing_display_catalog.as_ref() else {
+    let Some(catalog) = WING_DISPLAY_RUNTIME.catalog() else {
         return i32::MIN;
     };
     let raw_wing_id = unsafe { *((wing as usize + 0x10) as *const i32) };
-    let resolved = catalog.resolve(raw_wing_id).unwrap_or(i32::MIN);
-    if resolved != i32::MIN && WING_TAIL_OVERRIDE_LOG_BUDGET.fetch_add(1, Ordering::Relaxed) < 12 {
-        log::info!("Wing tail override hit: raw={raw_wing_id} -> {resolved}");
-    }
-    resolved
+    catalog.resolve(raw_wing_id).unwrap_or(i32::MIN)
 }
 
 #[unsafe(no_mangle)]
@@ -2307,23 +2604,18 @@ pub extern "C" fn arcane_handle_motion_dispatch_from_ptr(item_wrapper: *mut c_vo
         return 0;
     };
 
-    let motion_client = {
-        let state = HOST.state.lock().expect("host mutex poisoned");
-        state.motion_client.clone()
-    };
-    let Some(motion_client) = motion_client else {
+    let Some(snapshot) = MOTION_RUNTIME.snapshot() else {
         return 0;
     };
+    let motion_client = &snapshot.motion_client;
     if !motion_client.has_entry(entry_id) {
         return 0;
     }
 
-    match motion_client.send_entry(entry_id) {
-        Ok(()) => 1,
-        Err(error) => {
-            log::warn!("Custom motion dispatch for entry {entry_id} failed: {error:#}");
-            0
-        }
+    if motion_client.send_entry(entry_id).is_ok() {
+        1
+    } else {
+        0
     }
 }
 
@@ -2333,23 +2625,18 @@ pub extern "C" fn arcane_handle_motion_skill_event_from_ptr(skill_struct: *mut c
         return 0;
     };
 
-    let motion_client = {
-        let state = HOST.state.lock().expect("host mutex poisoned");
-        state.motion_client.clone()
-    };
-    let Some(motion_client) = motion_client else {
+    let Some(snapshot) = MOTION_RUNTIME.snapshot() else {
         return 0;
     };
+    let motion_client = &snapshot.motion_client;
     if !motion_client.has_entry(entry_id) {
         return 0;
     }
 
-    match motion_client.send_entry(entry_id) {
-        Ok(()) => 1,
-        Err(error) => {
-            log::warn!("Custom motion skill event for entry {entry_id} failed: {error:#}");
-            0
-        }
+    if motion_client.send_entry(entry_id).is_ok() {
+        1
+    } else {
+        0
     }
 }
 

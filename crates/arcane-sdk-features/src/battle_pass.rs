@@ -5,6 +5,7 @@ use arcane_sdk_runtime::{
 };
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use zeroize::Zeroize;
 
@@ -69,20 +70,74 @@ impl BattlePassTemplateCatalog {
         raw_status_value: i32,
         param_text: &str,
     ) -> Option<String> {
-        let template = self.templates.get(&(mission_type as i32))?;
-        let mut description = template.description_template.clone();
-        for (token, value) in [
-            ("{type}", mission_type.to_string()),
-            ("{group}", mission_group_name(mission_group).to_owned()),
-            ("{current}", current_value.to_string()),
-            ("{target}", target_value.to_string()),
-            ("{param}", param_value.to_string()),
-            ("{raw_status}", raw_status_value.to_string()),
-            ("{param_text}", param_text.to_owned()),
-        ] {
-            description = description.replace(token, &value);
+        let mut description = String::new();
+        if !self.render_description_fields_into(
+            mission_type,
+            mission_group,
+            current_value,
+            target_value,
+            param_value,
+            raw_status_value,
+            param_text,
+            &mut description,
+        ) {
+            return None;
         }
         Some(description)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_description_fields_into(
+        &self,
+        mission_type: i16,
+        mission_group: i16,
+        current_value: i32,
+        target_value: i32,
+        param_value: i32,
+        raw_status_value: i32,
+        param_text: &str,
+        output: &mut String,
+    ) -> bool {
+        let Some(template) = self.templates.get(&(mission_type as i32)) else {
+            return false;
+        };
+
+        output.clear();
+        let template = template.description_template.as_str();
+        let mut cursor = 0;
+        while let Some(relative_start) = template[cursor..].find('{') {
+            let start = cursor + relative_start;
+            output.push_str(&template[cursor..start]);
+            let Some(relative_end) = template[start..].find('}') else {
+                output.push_str(&template[start..]);
+                return true;
+            };
+
+            let end = start + relative_end + 1;
+            match &template[start..end] {
+                "{type}" => {
+                    let _ = write!(output, "{mission_type}");
+                }
+                "{group}" => output.push_str(mission_group_name(mission_group)),
+                "{current}" => {
+                    let _ = write!(output, "{current_value}");
+                }
+                "{target}" => {
+                    let _ = write!(output, "{target_value}");
+                }
+                "{param}" => {
+                    let _ = write!(output, "{param_value}");
+                }
+                "{raw_status}" => {
+                    let _ = write!(output, "{raw_status_value}");
+                }
+                "{param_text}" => output.push_str(param_text),
+                token => output.push_str(token),
+            }
+            cursor = end;
+        }
+        output.push_str(&template[cursor..]);
+        true
     }
 
     pub fn render_native_description(
@@ -98,6 +153,24 @@ impl BattlePassTemplateCatalog {
             row.param_value,
             row.raw_status_value,
             param_text.as_str(),
+        )
+    }
+
+    pub fn render_native_description_into(
+        &self,
+        row: &arcane_sdk_bindings::BattlePassMissionRow,
+        output: &mut String,
+    ) -> bool {
+        let param_text = read_native_ansi_text(row.param_text);
+        self.render_description_fields_into(
+            row.mission_type,
+            row.mission_group,
+            row.current_value,
+            row.target_value,
+            row.param_value,
+            row.raw_status_value,
+            param_text.as_str(),
+            output,
         )
     }
 }

@@ -1,5 +1,5 @@
 use crate::{VerifiedClient, ffi};
-use std::ffi::{CString, NulError, c_void};
+use std::ffi::{CStr, CString, NulError, c_void};
 use std::ptr::NonNull;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -103,8 +103,12 @@ impl ClientPacketGateway {
     }
 
     pub fn send(&self, packet: &str) -> Result<(), NativeBridgeError> {
-        let send = resolve_native_packet_send()?;
         let packet = CString::new(packet)?;
+        self.send_cstr(packet.as_c_str())
+    }
+
+    pub fn send_cstr(&self, packet: &CStr) -> Result<(), NativeBridgeError> {
+        let send = resolve_native_packet_send()?;
         let ok = unsafe {
             send(
                 self.send_address as *mut c_void,
