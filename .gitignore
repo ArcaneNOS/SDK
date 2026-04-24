@@ -40,3 +40,4 @@
 **/*.vcxproj.FileListAbsolute.txt
 **/*.Build.CppClean.log
 **/target/
+/scripts/modding
