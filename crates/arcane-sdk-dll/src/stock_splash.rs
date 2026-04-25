@@ -4,6 +4,7 @@ use parking_lot::Mutex;
 use std::ffi::CString;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
@@ -60,7 +61,15 @@ impl Drop for LoadedStockSplash {
 
 fn splash_module_path() -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!("arcane_stock_splash_{}.ews", std::process::id()));
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    path.push(format!(
+        "arcane_stock_splash_{}_{}.ews",
+        std::process::id(),
+        unique
+    ));
     path
 }
 

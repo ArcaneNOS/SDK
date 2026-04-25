@@ -1111,6 +1111,25 @@ impl ArcaneHost {
                     "show phase character creation badge literal patch pending manifest symbols or literal mismatch",
                 );
             }
+
+            match character_creation.patch_martial_artist_delete_warning_bypass() {
+                Some(true) => {
+                    let message = "show phase Martial Artist delete warning bypass patch applied";
+                    bootstrap_log!(&bootstrap_log_path, message);
+                    log::info!("{message}");
+                }
+                Some(false) => {
+                    let message = "show phase Martial Artist delete warning bypass already applied";
+                    bootstrap_log!(&bootstrap_log_path, message);
+                    log::info!("{message}");
+                }
+                None => {
+                    bootstrap_log!(
+                        &bootstrap_log_path,
+                        "show phase Martial Artist delete warning bypass pending manifest symbol or branch mismatch",
+                    );
+                }
+            }
         }
 
         if config.features.ui.enabled && config.features.ui.login_layout_enabled {
