@@ -577,7 +577,11 @@ impl CommunityQuestNativeRuntimeState {
                     index as u32,
                     title.as_ptr(),
                     progress.as_ptr(),
-                    row.reward_buff_card_id.max(0) as u32,
+                    if active_tab == 1 {
+                        0
+                    } else {
+                        row.reward_buff_card_id.max(0) as u32
+                    },
                     1,
                 );
             }
