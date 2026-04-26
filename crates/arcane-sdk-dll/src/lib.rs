@@ -9,9 +9,11 @@ use arcane_sdk_bindings::{
     StandardInfoBindings,
 };
 use arcane_sdk_features::{
-    BattlePassTemplateCatalog, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog,
-    WingDisplayCatalog, install_core_features,
+    BattlePassTemplateCatalog, CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState,
+    CommunityQuestType, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
+    install_core_features,
 };
+use arcane_sdk_runtime::packet::{PacketDecoder, PacketEnvelope};
 use arcane_sdk_runtime::{
     KeyBindEvent, LifecycleEvent, PacketDirection, SdkAppBuilder, SdkConfig, SdkEvent,
     SdkRuntimeHandle, SdkRuntimeRunner, ServiceRegistry, logging,
@@ -21,7 +23,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex as ParkingMutex;
 use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 #[cfg(debug_assertions)]
 use std::fs::OpenOptions;
 #[cfg(debug_assertions)]
@@ -30,7 +32,9 @@ use std::mem::size_of;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -41,8 +45,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_NULL,
-    WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR,
+    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows_sys::core::BSTR;
 use zeroize::Zeroize;
@@ -56,6 +61,7 @@ const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
 const BATTLE_PASS_ROW_RENDER_HOOK_LEN: u32 = 7;
+const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
@@ -155,6 +161,8 @@ static ROLE_DISPLAY_RUNTIME: Lazy<RoleDisplayRuntimeState> =
     Lazy::new(RoleDisplayRuntimeState::default);
 static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
+static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
+    Lazy::new(CommunityQuestNativeRuntimeState::default);
 static WING_DISPLAY_RUNTIME: Lazy<WingDisplayRuntimeState> =
     Lazy::new(WingDisplayRuntimeState::default);
 static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::default);
@@ -291,6 +299,8 @@ impl RoleDisplayRuntimeState {
 
 #[derive(Default)]
 struct BattlePassRowKey {
+    community_mode: bool,
+    mission_select_id: i16,
     mission_type: i16,
     mission_group: i16,
     current_value: i32,
@@ -301,8 +311,10 @@ struct BattlePassRowKey {
 }
 
 impl BattlePassRowKey {
-    fn matches(&self, row: &BattlePassMissionRow, param_text: &str) -> bool {
-        self.mission_type == row.mission_type
+    fn matches(&self, row: &BattlePassMissionRow, param_text: &str, community_mode: bool) -> bool {
+        self.community_mode == community_mode
+            && self.mission_select_id == row.mission_select_id
+            && self.mission_type == row.mission_type
             && self.mission_group == row.mission_group
             && self.current_value == row.current_value
             && self.target_value == row.target_value
@@ -311,7 +323,9 @@ impl BattlePassRowKey {
             && self.param_text == param_text
     }
 
-    fn update(&mut self, row: &BattlePassMissionRow, param_text: &str) {
+    fn update(&mut self, row: &BattlePassMissionRow, param_text: &str, community_mode: bool) {
+        self.community_mode = community_mode;
+        self.mission_select_id = row.mission_select_id;
         self.mission_type = row.mission_type;
         self.mission_group = row.mission_group;
         self.current_value = row.current_value;
@@ -387,6 +401,12 @@ impl BattlePassRuntimeState {
         self.row_caches.reset();
     }
 
+    fn replace_assign_only(&self, assign_addr: usize) {
+        self.catalog.clear();
+        self.assign_addr.store(assign_addr, Ordering::Relaxed);
+        self.row_caches.reset();
+    }
+
     fn clear(&self) {
         self.catalog.clear();
         self.assign_addr.store(0, Ordering::Relaxed);
@@ -395,6 +415,173 @@ impl BattlePassRuntimeState {
 
     fn catalog(&self) -> Option<&BattlePassTemplateCatalog> {
         self.catalog.get()
+    }
+}
+
+#[derive(Default)]
+struct CommunityQuestNativeRuntimeState {
+    state: RuntimeSnapshotCell<CommunityQuestState>,
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    active: AtomicBool,
+    active_tab: AtomicU32,
+}
+
+impl CommunityQuestNativeRuntimeState {
+    fn replace(
+        &self,
+        state: CommunityQuestState,
+        gateway: ClientPacketGateway,
+        player_state: Option<PlayerCharacterState>,
+    ) {
+        self.state.replace(state);
+        self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        self.active.store(false, Ordering::Release);
+        self.active_tab.store(0, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.state.clear();
+        self.gateway.clear();
+        self.player_state.clear();
+        self.active.store(false, Ordering::Release);
+        self.active_tab.store(0, Ordering::Release);
+        unsafe {
+            let _ = arcane_set_community_quest_window_visible(0);
+            let _ = arcane_set_community_quest_button_visible(0);
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    fn sync_button_visibility(&self) {
+        if self.gateway.get().is_none() {
+            unsafe {
+                let _ = arcane_set_community_quest_button_visible(0);
+            }
+            return;
+        }
+
+        unsafe {
+            let _ = arcane_try_create_community_quest_button_from_live_ui();
+            let _ = arcane_try_sync_community_quest_button_bounds();
+        }
+    }
+
+    fn clear_active(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            unsafe {
+                let _ = arcane_set_community_quest_window_visible(0);
+            }
+        }
+    }
+
+    fn set_active_tab(&self, tab_index: u32) {
+        let tab_index = tab_index.min(1);
+        if self.active_tab.swap(tab_index, Ordering::AcqRel) == tab_index {
+            return;
+        }
+        if !self.active() {
+            return;
+        }
+        if let Some(state) = self.state.get() {
+            let snapshot = state.snapshot();
+            self.render_snapshot(&snapshot);
+        }
+    }
+
+    fn open_from_native_button(&self) {
+        if self.gateway.get().is_none() {
+            unsafe {
+                let _ = arcane_set_community_quest_button_visible(0);
+            }
+            return;
+        }
+
+        unsafe {
+            let _ = arcane_try_create_community_quest_button_from_live_ui();
+            if arcane_try_sync_community_quest_button_bounds() == 0 {
+                let _ = arcane_set_community_quest_button_visible(0);
+                return;
+            }
+        }
+
+        if self.player_state.get().is_none() {
+            return;
+        }
+
+        if self.active.swap(true, Ordering::AcqRel) {
+            self.clear_active();
+            return;
+        }
+
+        if let (Some(state), Some(gateway)) = (self.state.get(), self.gateway.get()) {
+            let snapshot = state.snapshot();
+            self.render_snapshot(&snapshot);
+            let _ = gateway.send("cqopen");
+        } else if let Some(gateway) = self.gateway.get() {
+            self.show_loading_window();
+            let _ = gateway.send("cqopen");
+        }
+    }
+
+    fn handle_recv_packet(&self, packet: &str) {
+        if !packet_has_header(packet, "cqst") {
+            return;
+        }
+
+        let envelope = PacketEnvelope::from_raw(PacketDirection::Received, packet.to_owned());
+        let Ok(snapshot) = CommunityQuestSnapshot::decode(&envelope) else {
+            return;
+        };
+        if self.active() {
+            self.render_snapshot(&snapshot);
+        }
+    }
+
+    fn show_loading_window(&self) {
+        unsafe {
+            let _ = arcane_set_community_quest_window_visible(1);
+            let _ = arcane_clear_community_quest_window_rows();
+        }
+    }
+
+    fn render_snapshot(&self, snapshot: &CommunityQuestSnapshot) {
+        let remaining = community_quest_remaining_text(snapshot.remaining_minutes);
+        let active_tab = self.active_tab.load(Ordering::Acquire).min(1);
+        unsafe {
+            let _ = arcane_set_community_quest_window_visible(1);
+            let _ = arcane_set_community_quest_window_tab(active_tab);
+            let _ = arcane_clear_community_quest_window_rows();
+        }
+
+        for (index, row) in snapshot.rows.iter().take(3).enumerate() {
+            let title = community_quest_row_description(row);
+            let progress = community_quest_row_progress(row, active_tab, &remaining);
+            let Ok(title) = CString::new(title.replace('\0', " ")) else {
+                continue;
+            };
+            let Ok(progress) = CString::new(progress.replace('\0', " ")) else {
+                continue;
+            };
+
+            unsafe {
+                let _ = arcane_update_community_quest_window_row(
+                    index as u32,
+                    title.as_ptr(),
+                    progress.as_ptr(),
+                    row.reward_buff_card_id.max(0) as u32,
+                    1,
+                );
+            }
+        }
     }
 }
 
@@ -527,6 +714,26 @@ unsafe extern "C" {
     fn arcane_packet_send_hook();
     fn arcane_packet_recv_hook();
     fn arcane_battle_pass_row_render_hook();
+    fn arcane_community_quest_button_create_hook();
+    fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
+    fn arcane_try_sync_community_quest_button_bounds() -> i32;
+    fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
+    fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
+    fn arcane_set_community_quest_window_tab(tab_index: u32) -> i32;
+    fn arcane_clear_community_quest_window_rows() -> i32;
+    fn arcane_update_community_quest_window_row(
+        row_index: u32,
+        title: *const c_char,
+        progress: *const c_char,
+        reward_buff_card_id: u32,
+        visible: i32,
+    ) -> i32;
+    fn arcane_handle_community_quest_window_mouse_message(
+        message: u32,
+        mouse_x: i32,
+        mouse_y: i32,
+    ) -> i32;
+    fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
     fn arcane_install_nscli_capture_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -661,6 +868,7 @@ struct NativeHooks {
     _wing_pre_resolve: Option<InstalledJumpHook>,
     _wing_display: Option<InstalledJumpHook>,
     _window_message_filter: Option<WindowMessageFilter>,
+    _community_quest_button: Option<InstalledTrampoline>,
 }
 
 unsafe impl Send for NativeHooks {}
@@ -712,6 +920,7 @@ struct HostState {
     bootstrap: Option<BootstrapState>,
     nscli_catalog: Option<NscliCatalog>,
     transport_hooks: Option<InstalledTransportHooks>,
+    community_quest_button_hook: Option<InstalledTrampoline>,
     native_hooks: Option<NativeHooks>,
     motion_client: Option<MotionEmoteClient>,
     motion_dispatcher: Option<MotionEmoteDispatcher>,
@@ -827,6 +1036,36 @@ unsafe extern "system" fn arcane_thread_message_filter(
                     message.lParam = 0;
                 }
             }
+            WM_KEYDOWN => {
+                let handled = unsafe {
+                    arcane_handle_community_quest_window_key_message(
+                        message.message,
+                        message.wParam as u32,
+                    )
+                };
+                if handled != 0 {
+                    message.message = WM_NULL;
+                    message.wParam = 0;
+                    message.lParam = 0;
+                }
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE => {
+                let packed = message.lParam as u32;
+                let mouse_x = (packed as u16 as i16) as i32;
+                let mouse_y = ((packed >> 16) as u16 as i16) as i32;
+                let handled = unsafe {
+                    arcane_handle_community_quest_window_mouse_message(
+                        message.message,
+                        mouse_x,
+                        mouse_y,
+                    )
+                };
+                if handled != 0 {
+                    message.message = WM_NULL;
+                    message.wParam = 0;
+                    message.lParam = 0;
+                }
+            }
             _ => {}
         }
     }
@@ -843,6 +1082,7 @@ unsafe extern "system" fn arcane_thread_message_filter(
 
 fn install_window_message_filter(
     motion_dispatcher: Option<&MotionEmoteDispatcher>,
+    force_install: bool,
 ) -> anyhow::Result<Option<WindowMessageFilter>> {
     WINDOW_MESSAGE_FILTER.clear_alt_hotkeys();
     let mut has_alt_hotkey = false;
@@ -854,7 +1094,7 @@ fn install_window_message_filter(
         }
     }
 
-    if !has_alt_hotkey {
+    if !has_alt_hotkey && !force_install {
         return Ok(None);
     }
 
@@ -1095,6 +1335,29 @@ impl ArcaneHost {
             .context("ported layout validation failed")?;
 
         let transport_hooks = install_transport_hooks(verified_client.as_ref())?;
+        let community_quest_button_hook = if config.features.community_quests.enabled {
+            match install_community_quest_button_hook(verified_client.as_ref()) {
+                Ok(hook) => {
+                    bootstrap_log!(
+                        &bootstrap_log_path,
+                        "show phase community quest bottom button hook installed",
+                    );
+                    Some(hook)
+                }
+                Err(error) => {
+                    bootstrap_log!(
+                        &bootstrap_log_path,
+                        &format!(
+                            "show phase community quest bottom button hook unavailable: {error:#}"
+                        ),
+                    );
+                    log::warn!("Community quest bottom button hook unavailable: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         if config.features.ui.enabled {
             let character_creation = CharacterCreationBindings::new(verified_client.clone());
@@ -1176,6 +1439,7 @@ impl ArcaneHost {
         let mut state = self.state.lock().expect("host mutex poisoned");
         if state.bootstrap.is_none() {
             state.transport_hooks = transport_hooks;
+            state.community_quest_button_hook = community_quest_button_hook;
             state.bootstrap = Some(bootstrap);
             state.runtime_handle = Some(handle);
             state.runtime_runner = Some(runner);
@@ -1194,7 +1458,10 @@ impl ArcaneHost {
             nscli_catalog,
             motion_client,
             motion_dispatcher,
+            packet_gateway,
             battle_pass_templates,
+            community_quest_state,
+            player_character_state,
             role_display_catalog,
             wing_display_catalog,
         ) = {
@@ -1263,6 +1530,12 @@ impl ArcaneHost {
             let battle_pass_templates = services
                 .get::<BattlePassTemplateCatalog>()
                 .map(|service| service.as_ref().clone());
+            let community_quest_state = services
+                .get::<CommunityQuestState>()
+                .map(|service| service.as_ref().clone());
+            let player_character_state = services
+                .get::<PlayerCharacterState>()
+                .map(|service| service.as_ref().clone());
             let role_display_catalog = services
                 .get::<RoleDisplayCatalog>()
                 .map(|service| service.as_ref().clone());
@@ -1276,7 +1549,10 @@ impl ArcaneHost {
                 nscli_catalog,
                 motion_client,
                 motion_dispatcher,
+                packet_gateway,
                 battle_pass_templates,
+                community_quest_state,
+                player_character_state,
                 role_display_catalog,
                 wing_display_catalog,
             )
@@ -1288,6 +1564,18 @@ impl ArcaneHost {
             PACKET_CAPTURE_RUNTIME.clear();
         }
 
+        if bootstrap.config.features.community_quests.enabled {
+            if let (Some(state), Some(gateway)) =
+                (community_quest_state.clone(), packet_gateway.clone())
+            {
+                COMMUNITY_QUEST_NATIVE_RUNTIME.replace(state, gateway, player_character_state);
+            } else {
+                COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
+            }
+        } else {
+            COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
+        }
+
         let mut native_hooks = install_native_hooks(
             bootstrap.verified_client.as_ref(),
             install_packet_hooks,
@@ -1295,7 +1583,8 @@ impl ArcaneHost {
             motion_dispatcher.is_some(),
             battle_pass_templates
                 .as_ref()
-                .is_some_and(|catalog| !catalog.templates.is_empty()),
+                .is_some_and(|catalog| !catalog.templates.is_empty())
+                || bootstrap.config.features.community_quests.enabled,
             role_display_catalog.is_some()
                 && bootstrap
                     .config
@@ -1309,15 +1598,18 @@ impl ArcaneHost {
             false,
             wing_display_catalog.is_some()
                 && bootstrap.config.features.character.wing_override_enabled,
+            false,
         )?;
-        native_hooks._window_message_filter =
-            match install_window_message_filter(motion_dispatcher.as_ref()) {
-                Ok(filter) => filter,
-                Err(error) => {
-                    log::warn!("Main window alt-hotkey filter unavailable: {error:#}");
-                    None
-                }
-            };
+        native_hooks._window_message_filter = match install_window_message_filter(
+            motion_dispatcher.as_ref(),
+            bootstrap.config.features.community_quests.enabled,
+        ) {
+            Ok(filter) => filter,
+            Err(error) => {
+                log::warn!("Main window message filter unavailable: {error:#}");
+                None
+            }
+        };
         bootstrap_log!(&bootstrap.bootstrap_log_path, "native hooks installed");
 
         if let Some(catalog) = role_display_catalog.as_ref() {
@@ -1353,9 +1645,10 @@ impl ArcaneHost {
                 );
             });
         }
-        if let Some(catalog) = battle_pass_templates
+        if battle_pass_templates
             .as_ref()
-            .filter(|catalog| !catalog.templates.is_empty())
+            .is_some_and(|catalog| !catalog.templates.is_empty())
+            || bootstrap.config.features.community_quests.enabled
         {
             let battle_pass_ansi_assign =
                 decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ANSI_ASSIGN);
@@ -1363,8 +1656,15 @@ impl ArcaneHost {
                 .verified_client
                 .resolve_symbol(&battle_pass_ansi_assign)
                 .unwrap_or_default();
-            if assign_addr != 0 {
+            if let (Some(catalog), true) = (
+                battle_pass_templates
+                    .as_ref()
+                    .filter(|catalog| !catalog.templates.is_empty()),
+                assign_addr != 0,
+            ) {
                 BATTLE_PASS_RUNTIME.replace_from_catalog(assign_addr, catalog);
+            } else if assign_addr != 0 {
+                BATTLE_PASS_RUNTIME.replace_assign_only(assign_addr);
             } else {
                 BATTLE_PASS_RUNTIME.clear();
             }
@@ -1566,6 +1866,7 @@ impl ArcaneHost {
         state.nscli_catalog = None;
         state.motion_client = None;
         state.transport_hooks = None;
+        state.community_quest_button_hook = None;
         state.native_hooks = None;
         state.motion_dispatcher = None;
         state.battle_pass_templates = None;
@@ -1742,6 +2043,23 @@ fn install_transport_hooks(
     ))
 }
 
+fn install_community_quest_button_hook(
+    client: &VerifiedClient,
+) -> anyhow::Result<InstalledTrampoline> {
+    let target = client
+        .resolve_symbol("CommunityQuestButtonCreateHook")
+        .context("manifest is missing CommunityQuestButtonCreateHook")?;
+    unsafe {
+        InstalledTrampoline::install(
+            target as *mut c_void,
+            arcane_community_quest_button_create_hook as *const c_void,
+            COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN,
+            true,
+        )
+    }
+    .context("failed installing community quest button hook")
+}
+
 fn install_native_hooks(
     client: &VerifiedClient,
     install_packet_hooks: bool,
@@ -1754,6 +2072,7 @@ fn install_native_hooks(
     install_motion_skill_event: bool,
     install_custom_emote_dispatch: bool,
     install_wing_display: bool,
+    install_community_quest_button: bool,
 ) -> anyhow::Result<NativeHooks> {
     let (packet_send, packet_recv) = if install_packet_hooks {
         let packet_send_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_SEND);
@@ -1981,6 +2300,25 @@ fn install_native_hooks(
         (None, None)
     };
 
+    let community_quest_button = if install_community_quest_button {
+        let target = client
+            .resolve_symbol("CommunityQuestButtonCreateHook")
+            .context("manifest is missing CommunityQuestButtonCreateHook")?;
+        Some(
+            unsafe {
+                InstalledTrampoline::install(
+                    target as *mut c_void,
+                    arcane_community_quest_button_create_hook as *const c_void,
+                    COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN,
+                    true,
+                )
+            }
+            .context("failed installing community quest button hook")?,
+        )
+    } else {
+        None
+    };
+
     Ok(NativeHooks {
         _packet_send: packet_send,
         _packet_recv: packet_recv,
@@ -1997,12 +2335,14 @@ fn install_native_hooks(
         _wing_pre_resolve: wing_pre_resolve,
         _wing_display: wing_display,
         _window_message_filter: None,
+        _community_quest_button: community_quest_button,
     })
 }
 
 fn should_install_packet_hooks(config: &SdkConfig) -> bool {
     config.features.packet.enabled
         || config.features.battle_pass.enabled
+        || config.features.community_quests.enabled
         || config.features.raid_list.enabled
         || config.addons.ranked_widget.enabled
         || config.addons.motion_emote.enabled
@@ -2039,6 +2379,71 @@ unsafe fn packet_header_bytes<'a>(packet: *const c_char) -> Option<&'a [u8]> {
         return None;
     }
     Some(unsafe { std::slice::from_raw_parts(bytes, len) })
+}
+
+fn packet_has_header(packet: &str, header: &str) -> bool {
+    let bytes = packet.as_bytes();
+    let header = header.as_bytes();
+    if !bytes.starts_with(header) {
+        return false;
+    }
+    match bytes.get(header.len()) {
+        Some(byte) => *byte == b' ' || *byte == b'^' || *byte == 0,
+        None => true,
+    }
+}
+
+fn community_quest_row_description(row: &CommunityQuestRow) -> &'static str {
+    match row.quest_type {
+        CommunityQuestType::KillMonsters => "Kill Monsters - Defeat monsters within +/- 10 levels.",
+        CommunityQuestType::CompleteQuests => "Complete Quests - Complete quests together.",
+        CommunityQuestType::CompleteRaids => "Complete Raids - Complete raids together.",
+        CommunityQuestType::Unknown(_) => "Community Mission",
+    }
+}
+
+fn community_quest_row_progress(
+    row: &CommunityQuestRow,
+    active_tab: u32,
+    remaining: &str,
+) -> String {
+    if active_tab == 1 {
+        let required = row.personal_required_contribution.max(1);
+        let contribution = row.personal_contribution_value.clamp(0, required);
+        let percent = row.personal_contribution_percent.clamp(0, 100);
+        if percent >= 100 {
+            return format!(
+                "Contribution: Completed ({contribution}/{required})    Time remaining: {remaining}"
+            );
+        }
+        return format!(
+            "Contribution: {percent}% ({contribution}/{required})    Time remaining: {remaining}"
+        );
+    }
+
+    if row.completed {
+        return format!("Completed    Time remaining: {remaining}");
+    }
+
+    format!(
+        "({}/{})    Time remaining: {remaining}",
+        row.current_value.max(0),
+        row.target_value.max(1)
+    )
+}
+
+fn community_quest_remaining_text(remaining_minutes: i32) -> String {
+    let remaining_minutes = remaining_minutes.max(0);
+    let days = remaining_minutes / 1440;
+    let hours = (remaining_minutes % 1440) / 60;
+    let minutes = remaining_minutes % 60;
+    if days > 0 {
+        format!("{days}d, {hours}h, {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h, {minutes}m")
+    } else {
+        format!("{minutes}m")
+    }
 }
 
 fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
@@ -2151,8 +2556,26 @@ pub extern "C" fn arcane_forward_hook_event(name: *const c_char) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_community_quest_native_button_clicked() {
+    COMMUNITY_QUEST_NATIVE_RUNTIME.open_from_native_button();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_community_quest_native_window_closed() {
+    COMMUNITY_QUEST_NATIVE_RUNTIME.clear_active();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_community_quest_native_tab_changed(tab_index: u32) {
+    COMMUNITY_QUEST_NATIVE_RUNTIME.set_active_tab(tab_index);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
-    if !PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet) {
+    COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+
+    let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
+    if !should_capture {
         return;
     }
     if let Some(packet) = c_string(packet) {
@@ -2162,11 +2585,21 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
-    if !PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet) {
+    COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+
+    let received_header = unsafe { packet_header_bytes(packet) };
+    let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
+    let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
+    if !should_capture && !is_community_quest_state {
         return;
     }
     if let Some(packet) = c_string(packet) {
-        HOST.forward_packet(PacketDirection::Received, packet);
+        if should_capture {
+            HOST.forward_packet(PacketDirection::Received, packet.clone());
+        }
+        if is_community_quest_state {
+            COMMUNITY_QUEST_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
     }
 }
 
@@ -2445,9 +2878,7 @@ pub extern "C" fn arcane_apply_battle_pass_row(
         return;
     }
 
-    let Some(catalog) = BATTLE_PASS_RUNTIME.catalog() else {
-        return;
-    };
+    let community_mode = false;
     let assign_addr = BATTLE_PASS_RUNTIME.assign_addr.load(Ordering::Relaxed);
     if assign_addr == 0 {
         return;
@@ -2465,9 +2896,13 @@ pub extern "C" fn arcane_apply_battle_pass_row(
     }
 
     let cache = BATTLE_PASS_RUNTIME.row_caches.row_mut(row_index);
-    if !cache.valid || !cache.key.matches(row, param_text) {
-        cache.key.update(row, param_text);
-        if !catalog.render_description_fields_into(
+    if !cache.valid || !cache.key.matches(row, param_text, community_mode) {
+        cache.key.update(row, param_text, community_mode);
+        let Some(catalog) = BATTLE_PASS_RUNTIME.catalog() else {
+            return;
+        };
+        if !catalog.render_description_fields_with_select_into(
+            row.mission_select_id,
             row.mission_type,
             row.mission_group,
             row.current_value,
@@ -2476,8 +2911,12 @@ pub extern "C" fn arcane_apply_battle_pass_row(
             row.raw_status_value,
             param_text,
             &mut cache.description,
-        ) || cache.description.is_empty()
-        {
+        ) {
+            cache.valid = false;
+            return;
+        }
+
+        if cache.description.is_empty() {
             cache.valid = false;
             return;
         }

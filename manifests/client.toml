@@ -45,6 +45,12 @@ offset_in_func = 0
 resolved_va = 0x005CEFA8
 deref_depth = 0
 
+[symbols.CommunityQuestButtonCreateHook]
+resolved_va = 0x005DBF55
+deref_depth = 0
+ghidra_func = "FUN_005dbab4"
+offset_in_func = 1185
+
 [symbols.CharCreateCtorLevel80Literal]
 resolved_va = 0x00769A4C
 deref_depth = 0

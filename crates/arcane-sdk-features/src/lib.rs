@@ -1,4 +1,5 @@
 mod battle_pass;
+mod community_quests;
 mod core;
 mod raid_list;
 
@@ -8,6 +9,10 @@ pub use battle_pass::{
     BattlePassMissionRowState, BattlePassOpenStatePayload, BattlePassRewardRow,
     BattlePassRewardState, BattlePassRewardTrackSnapshot, BattlePassState, BattlePassStateSnapshot,
     BattlePassTemplateCatalog, apply_battle_pass_packet,
+};
+pub use community_quests::{
+    CommunityQuestFeature, CommunityQuestRewardType, CommunityQuestRow, CommunityQuestSnapshot,
+    CommunityQuestState, CommunityQuestType,
 };
 pub use core::{
     CharacterCustomizationCatalog, CharacterFeature, ConnectionFeature, DiscordFeature,
@@ -54,6 +59,9 @@ pub fn install_core_features(builder: &mut SdkAppBuilder, config: &SdkConfig) {
     }
     if config.features.battle_pass.enabled {
         builder.register_feature(BattlePassFeature::new(config.features.battle_pass.clone()));
+    }
+    if config.features.community_quests.enabled {
+        builder.register_feature(CommunityQuestFeature::default());
     }
     if config.features.raid_list.enabled {
         builder.register_feature(RaidListFeature::default());

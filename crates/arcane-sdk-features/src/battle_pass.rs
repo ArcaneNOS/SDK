@@ -4,6 +4,7 @@ use arcane_sdk_runtime::{
     packet::{PacketDecoder, PacketEnvelope},
 };
 use parking_lot::RwLock;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -49,7 +50,8 @@ impl BattlePassTemplateCatalog {
     }
 
     pub fn render_description(&self, row: &BattlePassMissionRow) -> Option<String> {
-        self.render_description_fields(
+        self.render_description_fields_with_select(
+            row.mission_select_id,
             row.mission_type,
             row.mission_group,
             row.current_value,
@@ -70,8 +72,33 @@ impl BattlePassTemplateCatalog {
         raw_status_value: i32,
         param_text: &str,
     ) -> Option<String> {
+        self.render_description_fields_with_select(
+            0,
+            mission_type,
+            mission_group,
+            current_value,
+            target_value,
+            param_value,
+            raw_status_value,
+            param_text,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_description_fields_with_select(
+        &self,
+        mission_select_id: i16,
+        mission_type: i16,
+        mission_group: i16,
+        current_value: i32,
+        target_value: i32,
+        param_value: i32,
+        raw_status_value: i32,
+        param_text: &str,
+    ) -> Option<String> {
         let mut description = String::new();
-        if !self.render_description_fields_into(
+        if !self.render_description_fields_with_select_into(
+            mission_select_id,
             mission_type,
             mission_group,
             current_value,
@@ -98,12 +125,46 @@ impl BattlePassTemplateCatalog {
         param_text: &str,
         output: &mut String,
     ) -> bool {
+        self.render_description_fields_with_select_into(
+            0,
+            mission_type,
+            mission_group,
+            current_value,
+            target_value,
+            param_value,
+            raw_status_value,
+            param_text,
+            output,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_description_fields_with_select_into(
+        &self,
+        mission_select_id: i16,
+        mission_type: i16,
+        mission_group: i16,
+        current_value: i32,
+        target_value: i32,
+        param_value: i32,
+        raw_status_value: i32,
+        param_text: &str,
+        output: &mut String,
+    ) -> bool {
         let Some(template) = self.templates.get(&(mission_type as i32)) else {
             return false;
         };
 
         output.clear();
         let template = template.description_template.as_str();
+        let effective_param_value =
+            battle_pass_param_value_fallback(mission_select_id, mission_type, param_value);
+        let effective_param_text = battle_pass_param_text_fallback(
+            mission_select_id,
+            mission_type,
+            param_value,
+            param_text,
+        );
         let mut cursor = 0;
         while let Some(relative_start) = template[cursor..].find('{') {
             let start = cursor + relative_start;
@@ -126,12 +187,12 @@ impl BattlePassTemplateCatalog {
                     let _ = write!(output, "{target_value}");
                 }
                 "{param}" => {
-                    let _ = write!(output, "{param_value}");
+                    let _ = write!(output, "{effective_param_value}");
                 }
                 "{raw_status}" => {
                     let _ = write!(output, "{raw_status_value}");
                 }
-                "{param_text}" => output.push_str(param_text),
+                "{param_text}" => output.push_str(effective_param_text.as_ref()),
                 token => output.push_str(token),
             }
             cursor = end;
@@ -145,7 +206,8 @@ impl BattlePassTemplateCatalog {
         row: &arcane_sdk_bindings::BattlePassMissionRow,
     ) -> Option<String> {
         let param_text = read_native_ansi_text(row.param_text);
-        self.render_description_fields(
+        self.render_description_fields_with_select(
+            row.mission_select_id,
             row.mission_type,
             row.mission_group,
             row.current_value,
@@ -162,7 +224,8 @@ impl BattlePassTemplateCatalog {
         output: &mut String,
     ) -> bool {
         let param_text = read_native_ansi_text(row.param_text);
-        self.render_description_fields_into(
+        self.render_description_fields_with_select_into(
+            row.mission_select_id,
             row.mission_type,
             row.mission_group,
             row.current_value,
@@ -172,6 +235,40 @@ impl BattlePassTemplateCatalog {
             param_text.as_str(),
             output,
         )
+    }
+}
+
+fn battle_pass_param_value_fallback(
+    mission_select_id: i16,
+    mission_type: i16,
+    param_value: i32,
+) -> i32 {
+    match (mission_type, mission_select_id, param_value) {
+        (101, 110, _) | (101, _, 2060) => 3,
+        (101, 205, _) | (101, _, 2100) => 4,
+        _ => param_value,
+    }
+}
+
+fn battle_pass_param_text_fallback<'a>(
+    mission_select_id: i16,
+    mission_type: i16,
+    param_value: i32,
+    param_text: &'a str,
+) -> Cow<'a, str> {
+    if !param_text.trim().is_empty() {
+        return Cow::Borrowed(param_text);
+    }
+
+    match (mission_type, mission_select_id, param_value) {
+        (29, _, 23) => Cow::Borrowed("Zenas"),
+        (29, _, 24) => Cow::Borrowed("Erenia"),
+        (47, 107, _) | (47, _, 3331) => Cow::Borrowed("Eri Windspear and Rect Lat's Choice"),
+        (47, 206, _) | (47, _, 5513) => Cow::Borrowed("The Burning Sword"),
+        (47, 306, _) | (47, _, 6072) => Cow::Borrowed("Angels vs. Demons 27"),
+        (101, 110, _) | (101, _, 3) | (101, _, 2060) => Cow::Borrowed("3"),
+        (101, 205, _) | (101, _, 4) | (101, _, 2100) => Cow::Borrowed("4"),
+        _ => Cow::Borrowed(param_text),
     }
 }
 
@@ -775,6 +872,59 @@ mod tests {
         assert_eq!(
             snapshot.missions[1].row_state,
             BattlePassMissionRowState::Locked
+        );
+    }
+
+    #[test]
+    fn custom_battle_pass_params_fall_back_to_pdf_labels() {
+        let catalog = BattlePassTemplateCatalog {
+            source: None,
+            templates: BTreeMap::from([
+                (
+                    47,
+                    MissionTextOverride {
+                        description_template: "Complete Quest {param_text}.".to_owned(),
+                    },
+                ),
+                (
+                    101,
+                    MissionTextOverride {
+                        description_template: "Make SP {param} one time.".to_owned(),
+                    },
+                ),
+            ]),
+        };
+
+        let quest_row = BattlePassMissionRow::new(
+            107,
+            47,
+            1,
+            0,
+            1,
+            BattlePassMissionParameter::Number(0),
+            30,
+            1,
+            0,
+        );
+        let sp_row = BattlePassMissionRow::new(
+            110,
+            101,
+            1,
+            0,
+            1,
+            BattlePassMissionParameter::Number(2060),
+            30,
+            1,
+            0,
+        );
+
+        assert_eq!(
+            catalog.render_description(&quest_row).as_deref(),
+            Some("Complete Quest Eri Windspear and Rect Lat's Choice.")
+        );
+        assert_eq!(
+            catalog.render_description(&sp_row).as_deref(),
+            Some("Make SP 3 one time.")
         );
     }
 

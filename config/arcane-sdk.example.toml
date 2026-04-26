@@ -33,6 +33,9 @@ enabled = true
 [features.battle_pass]
 enabled = true
 
+[features.community_quests]
+enabled = true
+
 [features.packet]
 enabled = true
 

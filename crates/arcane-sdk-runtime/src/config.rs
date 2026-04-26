@@ -179,6 +179,8 @@ pub struct FeaturesConfig {
     #[serde(default)]
     pub battle_pass: BattlePassFeatureConfig,
     #[serde(default)]
+    pub community_quests: ToggleConfig,
+    #[serde(default)]
     pub packet: ToggleConfig,
     #[serde(default)]
     pub raid_list: ToggleConfig,
@@ -195,6 +197,7 @@ impl Default for FeaturesConfig {
             map: ToggleConfig::enabled(),
             game_file: ToggleConfig::enabled(),
             battle_pass: BattlePassFeatureConfig::default(),
+            community_quests: ToggleConfig::enabled(),
             packet: ToggleConfig::enabled(),
             raid_list: ToggleConfig::enabled(),
             ui: UiFeatureConfig::default(),

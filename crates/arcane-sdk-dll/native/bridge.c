@@ -15,6 +15,15 @@ extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player
 extern void arcane_draw_extra_left_reputation_icon(uint32_t layout_pointer, uint32_t player_object);
 extern int arcane_resolve_wing_pre_override(int style_id, int level);
 extern int arcane_resolve_wing_override(void* wing);
+extern void arcane_community_quest_native_button_clicked(void);
+extern void arcane_community_quest_native_window_closed(void);
+extern void arcane_community_quest_native_tab_changed(uint32_t tab_index);
+
+void arcane_community_quest_button_click_handler(void);
+void arcane_community_quest_button_noop_handler(void);
+void arcane_community_quest_window_close_handler(void);
+__declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
+static void __stdcall arcane_dispatch_community_quest_window_closed(void);
 
 typedef struct ArcaneJumpHookHandle
 {
@@ -62,6 +71,73 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_CUSTOM_EMOTE_STATUS_STORAGE_RVA 0x0038B474u
 #define ARCANE_CUSTOM_EMOTE_LOCAL_ID 0x75u
 #define ARCANE_CUSTOM_EMOTE_EFFECT_TOKEN 0x975u
+#define ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA 0x0032F0C8u
+#define ARCANE_COMMUNITY_QUEST_BUTTON_CTOR_RVA 0x00366C00u
+#define ARCANE_COMMUNITY_QUEST_SET_BOUNDS_RVA 0x0007C888u
+#define ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA 0x000A536Cu
+#define ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA 0x000A4D44u
+#define ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA 0x0007CA1Cu
+#define ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA 0x0007CA0Cu
+#define ARCANE_COMMUNITY_QUEST_GET_MOUSE_POSITION_RVA 0x0007A874u
+#define ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA 0x0051D32Cu
+#define ARCANE_COMMUNITY_QUEST_BATTLE_PASS_BUTTON_OFFSET 0xC8u
+#define ARCANE_COMMUNITY_QUEST_BUTTON_LEFT 32
+#define ARCANE_COMMUNITY_QUEST_BUTTON_TOP 1
+#define ARCANE_COMMUNITY_QUEST_BUTTON_SIZE 30
+#define ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET 0x5F000108u
+#define ARCANE_TEW_ANSI_ASSIGN_RVA 0x00005AF4u
+#define ARCANE_TEW_PANEL_CLASS_RVA 0x0009E528u
+#define ARCANE_TEW_PANEL_CTOR_RVA 0x000A47C8u
+#define ARCANE_TEW_LABELS_CLASS_RVA 0x0009DF70u
+#define ARCANE_TEW_LABELS_CTOR_RVA 0x000A1CD4u
+#define ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA 0x0009E7DCu
+#define ARCANE_TEW_GRAPHIC_BUTTON_CTOR_RVA 0x000A57C0u
+#define ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA 0x0032DB8Cu
+#define ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA 0x00337BD8u
+#define ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA 0x00337CFCu
+#define ARCANE_COMMUNITY_QUEST_PANEL_SET_MODE_RVA 0x000A4D98u
+#define ARCANE_COMMUNITY_QUEST_PANEL_SET_STRETCH_RVA 0x000A5344u
+#define ARCANE_COMMUNITY_QUEST_FRAME_SHEET 0x5F000039u
+#define ARCANE_COMMUNITY_QUEST_FRAME_DESC_PTR_RVA 0x0038E4B4u
+#define ARCANE_COMMUNITY_QUEST_FRAME_STRETCH_PTR_RVA 0x0038BBC4u
+#define ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA 0x0038D020u
+#define ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA 0x0038C068u
+#define ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA 0x0038D5A4u
+#define ARCANE_COMMUNITY_QUEST_HEADER_DESC_PTR_RVA 0x0038C47Cu
+#define ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA 0x0038E550u
+#define ARCANE_COMMUNITY_QUEST_CLOSE_DESC_PTR_RVA 0x0038E92Cu
+#define ARCANE_COMMUNITY_QUEST_WINDOW_LEFT 70
+#define ARCANE_COMMUNITY_QUEST_WINDOW_TOP 40
+#define ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH 520
+#define ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT 250
+#define ARCANE_COMMUNITY_QUEST_WINDOW_DRAG_HEIGHT 28
+#define ARCANE_COMMUNITY_QUEST_TASK_TAB_LEFT 11
+#define ARCANE_COMMUNITY_QUEST_TASK_TAB_RIGHT 103
+#define ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_LEFT 106
+#define ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_RIGHT 218
+#define ARCANE_COMMUNITY_QUEST_TAB_TOP 33
+#define ARCANE_COMMUNITY_QUEST_TAB_BOTTOM 60
+#define ARCANE_COMMUNITY_QUEST_ROW_COUNT 3u
+#define ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR 0xFFFFFFFFu
+#define ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR 0xFFE5D7B7u
+#define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
+#define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
+#define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
+#define ARCANE_COMMUNITY_QUEST_CARD_DATA_LIST_RVA 0x0038C188u
+#define ARCANE_COMMUNITY_QUEST_CARD_LOOKUP_RVA 0x000D3ACCu
+#define ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET 0x0Cu
+#define ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA 0x000CBD2Cu
+#define ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA 0x000CE944u
+#define ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA 0x000072FCu
+#define ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET 0xB0u
+#define ARCANE_COMMUNITY_QUEST_INFO_MANAGER_PTR_RVA 0x0038CCB4u
+#define ARCANE_COMMUNITY_QUEST_SHOW_INFO_RVA 0x00354184u
+#define ARCANE_COMMUNITY_QUEST_HOVER_INFO_MANAGER_GLOBAL_RVA 0x0051D5ACu
+#define ARCANE_COMMUNITY_QUEST_SLOT_MANAGER_GLOBAL_RVA 0x0051D5B0u
+#define ARCANE_COMMUNITY_QUEST_SHOW_HOVER_INFO_RVA 0x00339B50u
+#define ARCANE_COMMUNITY_QUEST_HIDE_HOVER_INFO_RVA 0x0033AA2Cu
+#define ARCANE_COMMUNITY_QUEST_REFRESH_WIDGET_RVA 0x0007CDACu
+#define ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW 0xFFFFFFFFu
 static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
@@ -87,6 +163,43 @@ static uint8_t g_custom_emote_dispatch_handled = 0;
 static uint8_t g_motion_dispatch_handled = 0;
 static int32_t g_wing_pre_override_result = (int32_t)0x80000000u;
 static int32_t g_wing_override_result = (int32_t)0x80000000u;
+static uintptr_t g_community_quest_button = 0;
+static uintptr_t g_community_quest_button_root = 0;
+static uintptr_t g_community_quest_window = 0;
+static uintptr_t g_community_quest_window_root = 0;
+static uintptr_t g_community_quest_window_title = 0;
+static uintptr_t g_community_quest_window_header = 0;
+static uintptr_t g_community_quest_window_task_tab_panel = 0;
+static uintptr_t g_community_quest_window_personal_tab_panel = 0;
+static uintptr_t g_community_quest_window_header_label = 0;
+static uintptr_t g_community_quest_window_personal_tab_label = 0;
+static uintptr_t g_community_quest_window_body = 0;
+static uintptr_t g_community_quest_window_close_button = 0;
+static uint8_t g_community_quest_window_dragging = 0;
+static int16_t g_community_quest_window_drag_offset_x = 0;
+static int16_t g_community_quest_window_drag_offset_y = 0;
+static uint32_t g_community_quest_active_tab = 0;
+static uint32_t g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+static const uint16_t g_community_quest_button_descriptors[3][4] = {
+    {400, 454, 30, 30},
+    {430, 454, 30, 30},
+    {460, 454, 30, 30},
+};
+typedef struct ArcaneCommunityQuestRowWidgets
+{
+    uintptr_t panel;
+    uintptr_t title_label;
+    uintptr_t category_label;
+    uintptr_t progress_label;
+    uintptr_t reward_slot;
+    uintptr_t reward_slot_data;
+    uint32_t reward_buff_card_id;
+    uint8_t visible;
+} ArcaneCommunityQuestRowWidgets;
+
+static ArcaneCommunityQuestRowWidgets g_community_quest_rows[ARCANE_COMMUNITY_QUEST_ROW_COUNT];
+
+static void arcane_community_quest_clear_reward_buff_hover_info(void);
 
 static uintptr_t arcane_main_module_base(void)
 {
@@ -784,6 +897,1934 @@ static void __stdcall arcane_dispatch_battle_pass_row(
     }
 }
 
+static void arcane_native_set_widget_visible(uintptr_t set_visible_fn, uintptr_t widget, uint8_t visible)
+{
+    if (set_visible_fn == 0 || widget == 0)
+    {
+        return;
+    }
+
+    __asm
+    {
+        mov dl, visible
+        mov eax, widget
+        call set_visible_fn
+    }
+}
+
+static void arcane_community_quest_pack_rect(
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom,
+    uint32_t* rect)
+{
+    rect[0] = ((uint32_t)(uint16_t)left) | ((uint32_t)(uint16_t)top << 16);
+    rect[1] = ((uint32_t)(uint16_t)right) | ((uint32_t)(uint16_t)bottom << 16);
+}
+
+static uint8_t arcane_community_quest_read_widget_local_rect(
+    uintptr_t widget,
+    int32_t* left,
+    int32_t* top,
+    int32_t* right,
+    int32_t* bottom)
+{
+    uint32_t rect_start;
+    uint32_t rect_end;
+
+    if (widget == 0 || left == NULL || top == NULL || right == NULL || bottom == NULL)
+    {
+        return 0;
+    }
+
+    rect_start = *(uint32_t*)(widget + 0x10);
+    rect_end = *(uint32_t*)(widget + 0x14);
+    *left = (int32_t)(int16_t)(rect_start & 0xFFFFu);
+    *top = (int32_t)(int16_t)(rect_start >> 16);
+    *right = (int32_t)(int16_t)(rect_end & 0xFFFFu);
+    *bottom = (int32_t)(int16_t)(rect_end >> 16);
+    return *right > *left && *bottom > *top;
+}
+
+static uint8_t arcane_community_quest_read_widget_absolute_rect(
+    uintptr_t widget,
+    int32_t* left,
+    int32_t* top,
+    int32_t* right,
+    int32_t* bottom)
+{
+    uintptr_t parent;
+    uintptr_t current;
+    uint32_t depth;
+    int32_t local_left;
+    int32_t local_top;
+    int32_t local_right;
+    int32_t local_bottom;
+    int32_t absolute_left;
+    int32_t absolute_top;
+    int32_t width;
+    int32_t height;
+
+    if (!arcane_community_quest_read_widget_local_rect(widget, &local_left, &local_top, &local_right, &local_bottom))
+    {
+        return 0;
+    }
+
+    absolute_left = local_left;
+    absolute_top = local_top;
+    width = local_right - local_left;
+    height = local_bottom - local_top;
+    current = widget;
+    parent = *(uintptr_t*)(current + 0x08);
+    depth = 0;
+    while (parent != 0 && parent != current && depth < 16)
+    {
+        if (!arcane_community_quest_read_widget_local_rect(parent, &local_left, &local_top, &local_right, &local_bottom))
+        {
+            break;
+        }
+
+        absolute_left += local_left;
+        absolute_top += local_top;
+        current = parent;
+        parent = *(uintptr_t*)(current + 0x08);
+        ++depth;
+    }
+
+    *left = absolute_left;
+    *top = absolute_top;
+    *right = absolute_left + width;
+    *bottom = absolute_top + height;
+    return *right > *left && *bottom > *top;
+}
+
+static uint8_t arcane_community_quest_read_widget_parent_absolute_origin(
+    uintptr_t widget,
+    int32_t* left,
+    int32_t* top)
+{
+    uintptr_t parent;
+    int32_t parent_left;
+    int32_t parent_top;
+    int32_t parent_right;
+    int32_t parent_bottom;
+
+    if (left == NULL || top == NULL)
+    {
+        return 0;
+    }
+
+    *left = 0;
+    *top = 0;
+    if (widget == 0)
+    {
+        return 0;
+    }
+
+    parent = *(uintptr_t*)(widget + 0x08);
+    if (parent == 0)
+    {
+        return 1;
+    }
+
+    if (!arcane_community_quest_read_widget_absolute_rect(parent, &parent_left, &parent_top, &parent_right, &parent_bottom))
+    {
+        return 0;
+    }
+
+    *left = parent_left;
+    *top = parent_top;
+    return 1;
+}
+
+static uint8_t arcane_community_quest_read_native_mouse_position(int32_t* mouse_x, int32_t* mouse_y)
+{
+    uintptr_t exe_base;
+    uintptr_t get_mouse_position_fn;
+    uint32_t packed_position;
+
+    if (mouse_x == NULL || mouse_y == NULL)
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    get_mouse_position_fn = exe_base + ARCANE_COMMUNITY_QUEST_GET_MOUSE_POSITION_RVA;
+    packed_position = 0;
+    __asm
+    {
+        call get_mouse_position_fn
+        mov packed_position, eax
+    }
+
+    *mouse_x = (int32_t)(int16_t)(packed_position & 0xFFFFu);
+    *mouse_y = (int32_t)(int16_t)(packed_position >> 16);
+    return 1;
+}
+
+static void arcane_community_quest_set_bounds(uintptr_t widget, int16_t left, int16_t top, int16_t right, int16_t bottom)
+{
+    uintptr_t exe_base;
+    uintptr_t set_bounds_fn;
+    uint32_t rect[2];
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || widget == 0)
+    {
+        return;
+    }
+
+    arcane_community_quest_pack_rect(left, top, right, bottom, rect);
+    set_bounds_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_BOUNDS_RVA;
+    __asm
+    {
+        mov eax, widget
+        lea edx, rect
+        call set_bounds_fn
+    }
+}
+
+static uintptr_t arcane_community_quest_construct_widget(uintptr_t class_rva, uintptr_t ctor_rva, uintptr_t parent_widget)
+{
+    uintptr_t exe_base;
+    uintptr_t class_ptr;
+    uintptr_t ctor_fn;
+    uintptr_t widget;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || parent_widget == 0)
+    {
+        return 0;
+    }
+
+    class_ptr = *(uintptr_t*)(exe_base + class_rva);
+    ctor_fn = exe_base + ctor_rva;
+    widget = 0;
+    if (class_ptr == 0 || ctor_fn == 0)
+    {
+        return 0;
+    }
+
+    __asm
+    {
+        mov ecx, parent_widget
+        mov dl, 1
+        mov eax, class_ptr
+        call ctor_fn
+        mov widget, eax
+    }
+
+    return widget;
+}
+
+static void arcane_community_quest_apply_panel_skin(
+    uintptr_t panel,
+    uint32_t sheet,
+    uintptr_t descriptor_ptr_rva,
+    uintptr_t stretch_ptr_rva)
+{
+    uintptr_t exe_base;
+    uintptr_t set_mode_fn;
+    uintptr_t set_image_fn;
+    uintptr_t set_stretch_fn;
+    uintptr_t descriptor;
+    uintptr_t stretch_descriptor;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || panel == 0)
+    {
+        return;
+    }
+
+    set_mode_fn = exe_base + ARCANE_COMMUNITY_QUEST_PANEL_SET_MODE_RVA;
+    set_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    set_stretch_fn = exe_base + ARCANE_COMMUNITY_QUEST_PANEL_SET_STRETCH_RVA;
+    descriptor = *(uintptr_t*)(exe_base + descriptor_ptr_rva);
+    stretch_descriptor = *(uintptr_t*)(exe_base + stretch_ptr_rva);
+
+    *(uint32_t*)(panel + 0x51) = sheet;
+    if (descriptor != 0)
+    {
+        __asm
+        {
+            mov ecx, descriptor
+            xor edx, edx
+            mov eax, panel
+            call set_image_fn
+        }
+    }
+
+    __asm
+    {
+        mov dl, 5
+        mov eax, panel
+        call set_mode_fn
+    }
+
+    if (stretch_descriptor != 0)
+    {
+        __asm
+        {
+            mov edx, stretch_descriptor
+            mov eax, panel
+            call set_stretch_fn
+        }
+    }
+}
+
+static void arcane_community_quest_assign_label_text(uintptr_t label, const char* text)
+{
+    uintptr_t exe_base;
+    char* delphi_text;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || label == 0)
+    {
+        return;
+    }
+
+    delphi_text = arcane_make_delphi_string(text != NULL ? text : "");
+    if (delphi_text == NULL)
+    {
+        return;
+    }
+
+    arcane_native_assign_ansi_string(
+        (void*)(exe_base + ARCANE_TEW_ANSI_ASSIGN_RVA),
+        label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET,
+        delphi_text);
+}
+
+static uintptr_t arcane_community_quest_create_panel(
+    uintptr_t parent_widget,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom,
+    uintptr_t descriptor_ptr_rva,
+    uintptr_t stretch_ptr_rva)
+{
+    uintptr_t panel;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    panel = arcane_community_quest_construct_widget(
+        ARCANE_TEW_PANEL_CLASS_RVA,
+        ARCANE_TEW_PANEL_CTOR_RVA,
+        parent_widget);
+    if (panel == 0)
+    {
+        return 0;
+    }
+
+    arcane_community_quest_set_bounds(panel, left, top, right, bottom);
+    arcane_community_quest_apply_panel_skin(
+        panel,
+        ARCANE_COMMUNITY_QUEST_FRAME_SHEET,
+        descriptor_ptr_rva,
+        stretch_ptr_rva);
+
+    exe_base = arcane_main_module_base();
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, panel, 1);
+    return panel;
+}
+
+static uint8_t arcane_community_quest_read_window_rect(
+    int16_t* left,
+    int16_t* top,
+    int16_t* right,
+    int16_t* bottom)
+{
+    int32_t absolute_left;
+    int32_t absolute_top;
+    int32_t absolute_right;
+    int32_t absolute_bottom;
+
+    if (g_community_quest_window == 0 || left == NULL || top == NULL || right == NULL || bottom == NULL)
+    {
+        return 0;
+    }
+
+    if (!arcane_community_quest_read_widget_absolute_rect(
+        g_community_quest_window,
+        &absolute_left,
+        &absolute_top,
+        &absolute_right,
+        &absolute_bottom))
+    {
+        return 0;
+    }
+
+    *left = (int16_t)absolute_left;
+    *top = (int16_t)absolute_top;
+    *right = (int16_t)absolute_right;
+    *bottom = (int16_t)absolute_bottom;
+    return *right > *left && *bottom > *top;
+}
+
+static uintptr_t arcane_community_quest_create_label(
+    uintptr_t parent_widget,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom,
+    uint32_t color,
+    const char* text)
+{
+    uintptr_t label;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint8_t* style;
+    uint16_t* text_rect;
+    int16_t width;
+    int16_t height;
+
+    label = arcane_community_quest_construct_widget(
+        ARCANE_TEW_LABELS_CLASS_RVA,
+        ARCANE_TEW_LABELS_CTOR_RVA,
+        parent_widget);
+    if (label == 0)
+    {
+        return 0;
+    }
+
+    arcane_community_quest_set_bounds(label, left, top, right, bottom);
+    style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
+    style[0] = 1;
+    style[1] = 0xFF;
+    *(uint32_t*)(style + 2) = color;
+    *(uint32_t*)(style + 6) = 0xFF292523u;
+    style[10] = 1;
+
+    width = (int16_t)(right - left);
+    height = (int16_t)(bottom - top);
+    text_rect = (uint16_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET);
+    text_rect[0] = 1;
+    text_rect[1] = 1;
+    text_rect[2] = (uint16_t)(width > 2 ? width - 2 : width);
+    text_rect[3] = (uint16_t)(height > 2 ? height - 2 : height);
+    *(uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET + 0x0C) = 1;
+
+    arcane_community_quest_assign_label_text(label, text);
+    exe_base = arcane_main_module_base();
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, label, 1);
+    return label;
+}
+
+static void arcane_community_quest_set_label_color(uintptr_t label, uint32_t color)
+{
+    uint8_t* style;
+
+    if (label == 0)
+    {
+        return;
+    }
+
+    style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
+    *(uint32_t*)(style + 2) = color;
+}
+
+static uintptr_t arcane_community_quest_create_reward_slot(
+    uintptr_t parent_widget,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom)
+{
+    uintptr_t slot;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    slot = arcane_community_quest_construct_widget(
+        ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA,
+        ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA,
+        parent_widget);
+    if (slot == 0)
+    {
+        return 0;
+    }
+
+    arcane_community_quest_set_bounds(slot, left, top, right, bottom);
+    exe_base = arcane_main_module_base();
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    *(uint32_t*)(slot + 0x41) = 0xFFFFFFFFu;
+    *(uint32_t*)(slot + 0x60) = 0;
+    *(uint8_t*)(slot + 0x8C) = 1;
+    arcane_native_set_widget_visible(set_visible_fn, slot, 1);
+    return slot;
+}
+
+static uintptr_t arcane_community_quest_lookup_card_from(
+    uintptr_t data_list_rva,
+    uintptr_t lookup_rva,
+    uint32_t card_id)
+{
+    uintptr_t exe_base;
+    uintptr_t lookup_fn;
+    uintptr_t card_list_holder;
+    uintptr_t card_list;
+    uintptr_t card_data;
+
+    if (card_id == 0)
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    __try
+    {
+        lookup_fn = exe_base + lookup_rva;
+        card_list_holder = *(const uintptr_t*)(exe_base + data_list_rva);
+        card_list = card_list_holder != 0 ? *(const uintptr_t*)card_list_holder : 0;
+        if (lookup_fn == 0 || card_list == 0)
+        {
+            return 0;
+        }
+
+        card_data = 0;
+        __asm
+        {
+            mov eax, card_list
+            mov edx, card_id
+            call lookup_fn
+            mov card_data, eax
+        }
+
+        return card_data;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+static uintptr_t arcane_community_quest_lookup_buff_card(uint32_t buff_card_id)
+{
+    return arcane_community_quest_lookup_card_from(
+        ARCANE_COMMUNITY_QUEST_CARD_DATA_LIST_RVA,
+        ARCANE_COMMUNITY_QUEST_CARD_LOOKUP_RVA,
+        buff_card_id);
+}
+
+static void arcane_community_quest_patch_custom_buff_card_info(uintptr_t card_data)
+{
+    uint16_t card_id;
+
+    if (card_data == 0)
+    {
+        return;
+    }
+
+    card_id = *(uint16_t*)card_data;
+    if (card_id != 5023u && card_id != 5024u && card_id != 5025u)
+    {
+        return;
+    }
+
+    /*
+     * The stock information panel uses a signed 16-bit seconds field here,
+     * so it cannot render a 24-hour community reward duration correctly.
+     * Hide that stock line; the custom description and live buff packet carry
+     * the day/until-reset duration.
+     */
+    *(uint16_t*)(card_data + ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET) = 0;
+}
+
+static uint32_t arcane_community_quest_stock_fallback_buff_card_id(uint32_t buff_card_id)
+{
+    switch (buff_card_id)
+    {
+    case 5023:
+        return 360;
+    case 5024:
+        return 4267;
+    case 5025:
+        return 4265;
+    default:
+        return 0;
+    }
+}
+
+static void arcane_community_quest_release_reward_slot(uintptr_t slot_data)
+{
+    uintptr_t exe_base;
+    uintptr_t release_fn;
+
+    if (slot_data == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    release_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA;
+    __asm
+    {
+        push slot_data
+        call release_fn
+        pop ecx
+    }
+}
+
+static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRowWidgets* row)
+{
+    uintptr_t exe_base;
+    uintptr_t reward_slot;
+    uintptr_t set_interactive_fn;
+    uintptr_t slot_data;
+    uint8_t* slot;
+
+    if (row == NULL || row->reward_slot == 0)
+    {
+        return;
+    }
+
+    reward_slot = row->reward_slot;
+    slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
+    slot_data = *(uintptr_t*)slot;
+    if (slot_data != 0)
+    {
+        arcane_community_quest_release_reward_slot(slot_data);
+    }
+
+    memset(slot, 0, 0x20);
+    row->reward_slot_data = 0;
+    row->reward_buff_card_id = 0;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base != 0)
+    {
+        set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+        __asm
+        {
+            xor edx, edx
+            mov eax, reward_slot
+            call set_interactive_fn
+        }
+    }
+
+    *(uint32_t*)(reward_slot + 0x41) = 0xFFFFFFFFu;
+    *(uint8_t*)(reward_slot + 0x8C) = 0;
+    *(uint8_t*)(reward_slot + 0xD0) = 0;
+    *(uint8_t*)(reward_slot + 0x19) = 0;
+}
+
+static int arcane_community_quest_configure_reward_buff_slot(
+    ArcaneCommunityQuestRowWidgets* row,
+    uint32_t reward_buff_card_id)
+{
+    uintptr_t exe_base;
+    uintptr_t card_data;
+    uintptr_t reward_slot;
+    uintptr_t slot_context;
+    uintptr_t init_slot_fn;
+    uintptr_t set_interactive_fn;
+    uintptr_t slot_data;
+    uint8_t* slot;
+    uint32_t slot_aux;
+    uint32_t fallback_buff_card_id;
+
+    if (row == NULL || row->reward_slot == 0 || reward_buff_card_id == 0)
+    {
+        arcane_community_quest_clear_reward_buff_slot(row);
+        return 0;
+    }
+
+    arcane_community_quest_clear_reward_buff_slot(row);
+
+    card_data = arcane_community_quest_lookup_buff_card(reward_buff_card_id);
+    if (card_data == 0)
+    {
+        fallback_buff_card_id = arcane_community_quest_stock_fallback_buff_card_id(reward_buff_card_id);
+        if (fallback_buff_card_id != 0)
+        {
+            card_data = arcane_community_quest_lookup_buff_card(fallback_buff_card_id);
+            if (card_data != 0)
+            {
+                reward_buff_card_id = fallback_buff_card_id;
+            }
+        }
+        if (card_data == 0)
+        {
+            return 0;
+        }
+    }
+    arcane_community_quest_patch_custom_buff_card_info(card_data);
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    slot_context = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA);
+    if (slot_context == 0)
+    {
+        return 0;
+    }
+
+    reward_slot = row->reward_slot;
+    slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
+    *(uint32_t*)(reward_slot + 0x60) = 0;
+    *(uint8_t*)(reward_slot + 0xB4) = 9;
+    *(uint16_t*)(reward_slot + 0xB6) = 0;
+    *(uint16_t*)(reward_slot + 0xB8) = *(uint16_t*)card_data;
+
+    init_slot_fn = exe_base + ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA;
+    slot_aux = *(uint16_t*)(card_data + 0xB0);
+    __asm
+    {
+        push slot_aux
+        mov edx, slot
+        mov ecx, card_data
+        mov eax, slot_context
+        call init_slot_fn
+    }
+
+    slot_data = *(uintptr_t*)slot;
+    if (slot_data == 0)
+    {
+        return 0;
+    }
+
+    *(uint16_t*)(slot_data + 0x20) = 0xFFFFu;
+    *(uint8_t*)(slot_data + 0x36) = 10;
+    *(uint32_t*)(reward_slot + 0x41) = 0xFFFFFFFFu;
+    *(uint32_t*)(reward_slot + 0xC0) = *(uint32_t*)(reward_slot + 0xBC);
+
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    __asm
+    {
+        mov edx, 1
+        mov eax, reward_slot
+        call set_interactive_fn
+    }
+
+    row->reward_slot_data = slot_data;
+    row->reward_buff_card_id = reward_buff_card_id;
+    *(uint8_t*)(reward_slot + 0x8C) = 1;
+    *(uint8_t*)(reward_slot + 0xD0) = 0;
+    *(uint8_t*)(reward_slot + 0x19) = 1;
+    return 1;
+}
+
+static void arcane_community_quest_configure_close_button(uintptr_t button)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_count_fn;
+    uintptr_t set_state_image_fn;
+    uintptr_t descriptor_base;
+    uint16_t state_index;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || button == 0)
+    {
+        return;
+    }
+
+    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    descriptor_base = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_CLOSE_DESC_PTR_RVA);
+    *(uint32_t*)(button + 0x51) = ARCANE_COMMUNITY_QUEST_FRAME_SHEET;
+    __asm
+    {
+        mov dx, 3
+        mov eax, button
+        call set_state_count_fn
+    }
+
+    if (descriptor_base != 0)
+    {
+        for (state_index = 0; state_index < 3; ++state_index)
+        {
+            __asm
+            {
+                mov ecx, descriptor_base
+                mov dx, state_index
+                mov eax, button
+                call set_state_image_fn
+            }
+            descriptor_base += 8;
+        }
+    }
+
+    *(uint32_t*)(button + 0x41) = 0xFFFFFFFFu;
+    *(uintptr_t*)(button + 0xBC) = g_community_quest_window;
+    *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_community_quest_window_close_handler;
+}
+
+static uintptr_t arcane_create_community_quest_window(uintptr_t root_widget)
+{
+    uintptr_t exe_base;
+    uintptr_t parent_widget;
+    uintptr_t set_visible_fn;
+    uintptr_t close_button;
+    uint32_t row_index;
+    int16_t row_top;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    if (root_widget == 0)
+    {
+        return 0;
+    }
+    if (g_community_quest_window != 0 && g_community_quest_window_root == root_widget)
+    {
+        return g_community_quest_window;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    parent_widget = *(uintptr_t*)(root_widget + 0x08);
+    if (parent_widget == 0)
+    {
+        parent_widget = root_widget;
+    }
+
+    g_community_quest_window = arcane_community_quest_create_panel(
+        parent_widget,
+        ARCANE_COMMUNITY_QUEST_WINDOW_LEFT,
+        ARCANE_COMMUNITY_QUEST_WINDOW_TOP,
+        ARCANE_COMMUNITY_QUEST_WINDOW_LEFT + ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH,
+        ARCANE_COMMUNITY_QUEST_WINDOW_TOP + ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT,
+        ARCANE_COMMUNITY_QUEST_FRAME_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_FRAME_STRETCH_PTR_RVA);
+    if (g_community_quest_window == 0)
+    {
+        return 0;
+    }
+    g_community_quest_window_root = root_widget;
+
+    g_community_quest_window_title = arcane_community_quest_create_label(
+        g_community_quest_window,
+        8,
+        5,
+        ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 34,
+        24,
+        0xFFFFFFFFu,
+        "Community mission");
+
+    close_button = arcane_community_quest_construct_widget(
+        ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA,
+        ARCANE_TEW_GRAPHIC_BUTTON_CTOR_RVA,
+        g_community_quest_window);
+    g_community_quest_window_close_button = close_button;
+    if (close_button != 0)
+    {
+        arcane_community_quest_set_bounds(
+            close_button,
+            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 24,
+            4,
+            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 4,
+            24);
+        arcane_community_quest_configure_close_button(close_button);
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, close_button, 1);
+    }
+
+    g_community_quest_window_header = arcane_community_quest_create_panel(
+        g_community_quest_window,
+        8,
+        31,
+        ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 8,
+        60,
+        ARCANE_COMMUNITY_QUEST_HEADER_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+    g_community_quest_window_task_tab_panel = arcane_community_quest_create_panel(
+        g_community_quest_window,
+        ARCANE_COMMUNITY_QUEST_TASK_TAB_LEFT,
+        ARCANE_COMMUNITY_QUEST_TAB_TOP,
+        ARCANE_COMMUNITY_QUEST_TASK_TAB_RIGHT,
+        58,
+        ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+    g_community_quest_window_personal_tab_panel = arcane_community_quest_create_panel(
+        g_community_quest_window,
+        ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_LEFT,
+        36,
+        ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_RIGHT,
+        58,
+        ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+    g_community_quest_window_header_label = arcane_community_quest_create_label(
+        g_community_quest_window_task_tab_panel != 0 ? g_community_quest_window_task_tab_panel : g_community_quest_window,
+        g_community_quest_window_task_tab_panel != 0 ? 8 : 16,
+        g_community_quest_window_task_tab_panel != 0 ? 4 : 37,
+        g_community_quest_window_task_tab_panel != 0 ? 84 : 98,
+        g_community_quest_window_task_tab_panel != 0 ? 22 : 56,
+        ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR,
+        "Task List");
+    g_community_quest_window_personal_tab_label = arcane_community_quest_create_label(
+        g_community_quest_window_personal_tab_panel != 0 ? g_community_quest_window_personal_tab_panel : g_community_quest_window,
+        g_community_quest_window_personal_tab_panel != 0 ? 9 : 110,
+        g_community_quest_window_personal_tab_panel != 0 ? 4 : 37,
+        g_community_quest_window_personal_tab_panel != 0 ? 104 : 220,
+        g_community_quest_window_personal_tab_panel != 0 ? 22 : 56,
+        ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR,
+        "My Progress");
+
+    g_community_quest_window_body = arcane_community_quest_create_panel(
+        g_community_quest_window,
+        8,
+        63,
+        ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 8,
+        ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT - 8,
+        ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+    if (g_community_quest_window_body != 0)
+    {
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_body, 1);
+    }
+
+    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    {
+        row_top = (int16_t)(8 + row_index * 55);
+        row = &g_community_quest_rows[row_index];
+        row->visible = 0;
+        row->reward_buff_card_id = 0;
+        row->panel = arcane_community_quest_create_panel(
+            g_community_quest_window_body != 0 ? g_community_quest_window_body : g_community_quest_window,
+            8,
+            row_top,
+            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 34,
+            (int16_t)(row_top + 50),
+            ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+            ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+        row->title_label = arcane_community_quest_create_label(
+            row->panel,
+            12,
+            5,
+            390,
+            22,
+            0xFFFFFFFFu,
+            "");
+        row->category_label = arcane_community_quest_create_label(
+            row->panel,
+            12,
+            21,
+            240,
+            37,
+            0xFFA28A84u,
+            "Daily Tasks");
+        row->progress_label = arcane_community_quest_create_label(
+            row->panel,
+            12,
+            35,
+            410,
+            49,
+            0xFF84A2FFu,
+            "");
+        row->reward_slot = arcane_community_quest_create_reward_slot(
+            row->panel,
+            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 82,
+            10,
+            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 52,
+            40);
+    }
+
+    arcane_set_community_quest_window_tab(g_community_quest_active_tab);
+    arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, g_community_quest_window, 0);
+    return g_community_quest_window;
+}
+
+__declspec(dllexport) int arcane_set_community_quest_window_visible(int visible)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+    uintptr_t set_visible_fn;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0)
+        {
+            return 0;
+        }
+
+        root_widget = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA);
+        if (root_widget == 0)
+        {
+            return 0;
+        }
+
+        if (arcane_create_community_quest_window(root_widget) == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window, visible != 0 ? 1 : 0);
+        if (visible == 0)
+        {
+            arcane_community_quest_clear_reward_buff_hover_info();
+            g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index)
+{
+    __try
+    {
+        g_community_quest_active_tab = tab_index != 0 ? 1 : 0;
+        arcane_community_quest_set_label_color(
+            g_community_quest_window_header_label,
+            g_community_quest_active_tab == 0 ? ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR : ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR);
+        arcane_community_quest_set_label_color(
+            g_community_quest_window_personal_tab_label,
+            g_community_quest_active_tab == 1 ? ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR : ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR);
+        arcane_community_quest_set_bounds(
+            g_community_quest_window_task_tab_panel,
+            ARCANE_COMMUNITY_QUEST_TASK_TAB_LEFT,
+            g_community_quest_active_tab == 0 ? ARCANE_COMMUNITY_QUEST_TAB_TOP : 36,
+            ARCANE_COMMUNITY_QUEST_TASK_TAB_RIGHT,
+            58);
+        arcane_community_quest_set_bounds(
+            g_community_quest_window_personal_tab_panel,
+            ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_LEFT,
+            g_community_quest_active_tab == 1 ? ARCANE_COMMUNITY_QUEST_TAB_TOP : 36,
+            ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_RIGHT,
+            58);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_handle_community_quest_window_key_message(
+    uint32_t message,
+    uint32_t virtual_key)
+{
+    __try
+    {
+        if ((message != 0x0100u && message != 0x0104u) || virtual_key != 0x1Bu)
+        {
+            return 0;
+        }
+        if (g_community_quest_window == 0 || *(uint8_t*)(g_community_quest_window + 0x18) == 0)
+        {
+            return 0;
+        }
+
+        arcane_set_community_quest_window_visible(0);
+        arcane_dispatch_community_quest_window_closed();
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t row_index;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_community_quest_clear_reward_buff_hover_info();
+        g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+        {
+            row = &g_community_quest_rows[row_index];
+            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->category_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, 0);
+            row->visible = 0;
+            arcane_community_quest_clear_reward_buff_slot(row);
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_update_community_quest_window_row(
+    uint32_t row_index,
+    const char* title,
+    const char* progress,
+    uint32_t reward_buff_card_id,
+    int visible)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+    uintptr_t set_visible_fn;
+    ArcaneCommunityQuestRowWidgets* row;
+    int has_reward_slot;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+        {
+            return 0;
+        }
+
+        root_widget = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA);
+        if (root_widget == 0)
+        {
+            return 0;
+        }
+
+        if (arcane_create_community_quest_window(root_widget) == 0)
+        {
+            return 0;
+        }
+
+        row = &g_community_quest_rows[row_index];
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        if (visible == 0)
+        {
+            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->category_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, 0);
+            row->visible = 0;
+            arcane_community_quest_clear_reward_buff_slot(row);
+            return 1;
+        }
+
+        arcane_community_quest_assign_label_text(row->title_label, title);
+        arcane_community_quest_assign_label_text(
+            row->category_label,
+            g_community_quest_active_tab == 1 ? "Your Contribution" : "Daily Tasks");
+        arcane_community_quest_assign_label_text(row->progress_label, progress);
+        has_reward_slot = arcane_community_quest_configure_reward_buff_slot(row, reward_buff_card_id);
+
+        arcane_native_set_widget_visible(set_visible_fn, row->panel, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->title_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->category_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, has_reward_slot != 0 ? 1 : 0);
+        row->visible = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+static uint32_t arcane_community_quest_hit_test_reward_slot(
+    int32_t mouse_x,
+    int32_t mouse_y,
+    int32_t* out_left,
+    int32_t* out_top)
+{
+    uint32_t row_index;
+    int32_t reward_left;
+    int32_t reward_top;
+    int32_t reward_right;
+    int32_t reward_bottom;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    {
+        row = &g_community_quest_rows[row_index];
+        if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+        {
+            continue;
+        }
+
+        if (!arcane_community_quest_read_widget_absolute_rect(
+            row->reward_slot,
+            &reward_left,
+            &reward_top,
+            &reward_right,
+            &reward_bottom))
+        {
+            continue;
+        }
+
+        if (mouse_x >= reward_left &&
+            mouse_x < reward_right &&
+            mouse_y >= reward_top &&
+            mouse_y < reward_bottom)
+        {
+            if (out_left != NULL)
+            {
+                *out_left = reward_left;
+            }
+            if (out_top != NULL)
+            {
+                *out_top = reward_top;
+            }
+            return row_index;
+        }
+    }
+
+    return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+}
+
+static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
+{
+    uintptr_t exe_base;
+    uintptr_t slot_mouse_fn;
+    uintptr_t reward_slot;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    {
+        return;
+    }
+
+    row = &g_community_quest_rows[row_index];
+    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    reward_slot = row->reward_slot;
+    slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
+    __asm
+    {
+        push 0
+        xor ecx, ecx
+        xor edx, edx
+        mov dl, 0x10
+        mov eax, reward_slot
+        call slot_mouse_fn
+    }
+}
+
+static void arcane_community_quest_show_reward_buff_hover_info(uint32_t row_index)
+{
+    uintptr_t exe_base;
+    uintptr_t hover_info_manager;
+    uintptr_t set_visible_fn;
+    uintptr_t show_hover_info_fn;
+    uintptr_t reward_slot;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    {
+        return;
+    }
+
+    row = &g_community_quest_rows[row_index];
+    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    hover_info_manager = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_HOVER_INFO_MANAGER_GLOBAL_RVA);
+    if (hover_info_manager == 0)
+    {
+        return;
+    }
+
+    reward_slot = row->reward_slot;
+    show_hover_info_fn = exe_base + ARCANE_COMMUNITY_QUEST_SHOW_HOVER_INFO_RVA;
+    __asm
+    {
+        mov eax, hover_info_manager
+        mov edx, reward_slot
+        mov cl, 1
+        call show_hover_info_fn
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, hover_info_manager, 0);
+}
+
+static void arcane_community_quest_clear_reward_buff_hover_info(void)
+{
+    uintptr_t exe_base;
+    uintptr_t hover_info_manager;
+    uintptr_t slot_manager;
+    uintptr_t hide_hover_info_fn;
+    uintptr_t refresh_widget_fn;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    hover_info_manager = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_HOVER_INFO_MANAGER_GLOBAL_RVA);
+    if (hover_info_manager != 0)
+    {
+        hide_hover_info_fn = exe_base + ARCANE_COMMUNITY_QUEST_HIDE_HOVER_INFO_RVA;
+        *(uint32_t*)(hover_info_manager + 0x60) = 0;
+        *(uint8_t*)(hover_info_manager + 0xE0) = 0;
+        *(uint8_t*)(hover_info_manager + 0xE1) = 0;
+        __asm
+        {
+            xor edx, edx
+            mov eax, hover_info_manager
+            call hide_hover_info_fn
+        }
+    }
+
+    slot_manager = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MANAGER_GLOBAL_RVA);
+    if (slot_manager != 0)
+    {
+        refresh_widget_fn = exe_base + ARCANE_COMMUNITY_QUEST_REFRESH_WIDGET_RVA;
+        __asm
+        {
+            mov eax, slot_manager
+            call refresh_widget_fn
+        }
+    }
+}
+
+static void arcane_community_quest_update_reward_slot_hover(
+    uint32_t row_index,
+    int32_t mouse_x,
+    int32_t mouse_y,
+    uint8_t hovered)
+{
+    uintptr_t exe_base;
+    uintptr_t slot_mouse_fn;
+    uintptr_t reward_slot;
+    ArcaneCommunityQuestRowWidgets* row;
+    uint32_t mouse_flags;
+
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    {
+        return;
+    }
+
+    row = &g_community_quest_rows[row_index];
+    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base != 0)
+    {
+        reward_slot = row->reward_slot;
+        slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
+        mouse_flags = hovered != 0 ? 0x08u : 0x48u;
+        __asm
+        {
+            push mouse_y
+            mov ecx, mouse_x
+            mov edx, mouse_flags
+            mov eax, reward_slot
+            call slot_mouse_fn
+        }
+
+        if (hovered != 0)
+        {
+            arcane_community_quest_show_reward_buff_hover_info(row_index);
+        }
+        else
+        {
+            arcane_community_quest_clear_reward_buff_hover_info();
+        }
+    }
+}
+
+__declspec(dllexport) int arcane_handle_community_quest_window_mouse_message(
+    uint32_t message,
+    int32_t mouse_x,
+    int32_t mouse_y)
+{
+    uintptr_t exe_base;
+    int16_t left;
+    int16_t top;
+    int16_t right;
+    int16_t bottom;
+    int16_t next_left;
+    int16_t next_top;
+    int32_t parent_left;
+    int32_t parent_top;
+    int32_t reward_left;
+    int32_t reward_top;
+    int32_t native_mouse_x;
+    int32_t native_mouse_y;
+    uint32_t reward_row;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0)
+        {
+            g_community_quest_window_dragging = 0;
+            return 0;
+        }
+        if (*(uint8_t*)(g_community_quest_window + 0x18) == 0)
+        {
+            g_community_quest_window_dragging = 0;
+            return 0;
+        }
+        native_mouse_x = mouse_x;
+        native_mouse_y = mouse_y;
+        arcane_community_quest_read_native_mouse_position(&native_mouse_x, &native_mouse_y);
+        if (!arcane_community_quest_read_window_rect(&left, &top, &right, &bottom))
+        {
+            g_community_quest_window_dragging = 0;
+            return 0;
+        }
+
+        if (message == 0x0201u &&
+            mouse_y >= top + ARCANE_COMMUNITY_QUEST_TAB_TOP &&
+            mouse_y < top + ARCANE_COMMUNITY_QUEST_TAB_BOTTOM)
+        {
+            if (mouse_x >= left + ARCANE_COMMUNITY_QUEST_TASK_TAB_LEFT &&
+                mouse_x < left + ARCANE_COMMUNITY_QUEST_TASK_TAB_RIGHT)
+            {
+                arcane_set_community_quest_window_tab(0);
+                arcane_community_quest_native_tab_changed(0);
+                return 1;
+            }
+            if (mouse_x >= left + ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_LEFT &&
+                mouse_x < left + ARCANE_COMMUNITY_QUEST_PERSONAL_TAB_RIGHT)
+            {
+                arcane_set_community_quest_window_tab(1);
+                arcane_community_quest_native_tab_changed(1);
+                return 1;
+            }
+        }
+
+        reward_left = 0;
+        reward_top = 0;
+        reward_row = arcane_community_quest_hit_test_reward_slot(native_mouse_x, native_mouse_y, &reward_left, &reward_top);
+        if (message == 0x0204u && reward_row != ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+        {
+            arcane_community_quest_clear_reward_buff_hover_info();
+            g_community_quest_hover_reward_row = reward_row;
+            arcane_community_quest_show_reward_buff_info(reward_row);
+            return 1;
+        }
+        if (message == 0x0205u && reward_row != ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+        {
+            return 1;
+        }
+
+        if (message == 0x0201u)
+        {
+            if (mouse_x >= left &&
+                mouse_x < right - 28 &&
+                mouse_y >= top &&
+                mouse_y < top + ARCANE_COMMUNITY_QUEST_WINDOW_DRAG_HEIGHT)
+            {
+                g_community_quest_window_dragging = 1;
+                g_community_quest_window_drag_offset_x = (int16_t)(mouse_x - left);
+                g_community_quest_window_drag_offset_y = (int16_t)(mouse_y - top);
+                return 1;
+            }
+            return 0;
+        }
+
+        if (message == 0x0202u)
+        {
+            if (g_community_quest_window_dragging != 0)
+            {
+                g_community_quest_window_dragging = 0;
+                return 1;
+            }
+            return 0;
+        }
+
+        if (message == 0x0200u && g_community_quest_window_dragging != 0)
+        {
+            parent_left = 0;
+            parent_top = 0;
+            arcane_community_quest_read_widget_parent_absolute_origin(
+                g_community_quest_window,
+                &parent_left,
+                &parent_top);
+            next_left = (int16_t)(mouse_x - g_community_quest_window_drag_offset_x - parent_left);
+            next_top = (int16_t)(mouse_y - g_community_quest_window_drag_offset_y - parent_top);
+            arcane_community_quest_set_bounds(
+                g_community_quest_window,
+                next_left,
+                next_top,
+                (int16_t)(next_left + ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH),
+                (int16_t)(next_top + ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT));
+            return 1;
+        }
+
+        if (message == 0x0200u)
+        {
+            if (reward_row == ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+            {
+                if (g_community_quest_hover_reward_row != ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+                {
+                    arcane_community_quest_update_reward_slot_hover(
+                        g_community_quest_hover_reward_row,
+                        native_mouse_x,
+                        native_mouse_y,
+                        0);
+                }
+                g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+                return 0;
+            }
+
+            if (g_community_quest_hover_reward_row == reward_row)
+            {
+                return 0;
+            }
+
+            if (g_community_quest_hover_reward_row != ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+            {
+                arcane_community_quest_update_reward_slot_hover(
+                    g_community_quest_hover_reward_row,
+                    native_mouse_x,
+                    native_mouse_y,
+                    0);
+            }
+            g_community_quest_hover_reward_row = reward_row;
+            arcane_community_quest_update_reward_slot_hover(
+                reward_row,
+                native_mouse_x,
+                native_mouse_y,
+                1);
+            return 0;
+        }
+
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_community_quest_window_dragging = 0;
+        return 0;
+    }
+}
+
+void arcane_community_quest_button_click_handler(void);
+void arcane_community_quest_button_noop_handler(void);
+void arcane_community_quest_window_close_handler(void);
+
+static uintptr_t arcane_create_community_quest_button(
+    uintptr_t root_widget,
+    uintptr_t parent_widget,
+    uintptr_t battle_pass_button)
+{
+    uintptr_t exe_base;
+    uintptr_t button_class;
+    uintptr_t ctor_fn;
+    uintptr_t set_bounds_fn;
+    uintptr_t set_state_count_fn;
+    uintptr_t set_state_image_fn;
+    uintptr_t set_visible_fn;
+    uintptr_t button;
+    uintptr_t descriptor;
+    uint32_t rect[2];
+    uint32_t battle_pass_rect_start;
+    uint32_t battle_pass_rect_end;
+    int16_t button_left;
+    int16_t button_top;
+    int16_t button_right;
+    int16_t button_bottom;
+    uint8_t button_visible;
+    uint16_t state_index;
+
+    if (root_widget == 0)
+    {
+        return 0;
+    }
+    if (g_community_quest_button != 0 && g_community_quest_button_root == root_widget)
+    {
+        return g_community_quest_button;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    if (parent_widget == 0 && battle_pass_button != 0)
+    {
+        parent_widget = *(uintptr_t*)(battle_pass_button + 0x08);
+    }
+    if (parent_widget == 0)
+    {
+        parent_widget = root_widget;
+    }
+
+    button_class = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA);
+    if (button_class == 0)
+    {
+        return 0;
+    }
+
+    ctor_fn = exe_base + ARCANE_COMMUNITY_QUEST_BUTTON_CTOR_RVA;
+    set_bounds_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_BOUNDS_RVA;
+    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    button = 0;
+
+    __asm
+    {
+        mov ecx, parent_widget
+        mov dl, 1
+        mov eax, button_class
+        call ctor_fn
+        mov button, eax
+    }
+    if (button == 0)
+    {
+        return 0;
+    }
+
+    if (battle_pass_button != 0)
+    {
+        battle_pass_rect_start = *(uint32_t*)(battle_pass_button + 0x10);
+        battle_pass_rect_end = *(uint32_t*)(battle_pass_button + 0x14);
+        button_left = (int16_t)((battle_pass_rect_end & 0xFFFFu) + 2);
+        button_right = (int16_t)(button_left + ARCANE_COMMUNITY_QUEST_BUTTON_SIZE);
+        button_top = (int16_t)(battle_pass_rect_start >> 16);
+        button_bottom = (int16_t)(battle_pass_rect_end >> 16);
+    }
+    else
+    {
+        button_left = ARCANE_COMMUNITY_QUEST_BUTTON_LEFT;
+        button_top = ARCANE_COMMUNITY_QUEST_BUTTON_TOP;
+        button_right = (int16_t)(button_left + ARCANE_COMMUNITY_QUEST_BUTTON_SIZE);
+        button_bottom = (int16_t)(button_top + ARCANE_COMMUNITY_QUEST_BUTTON_SIZE);
+    }
+    button_visible = 0;
+    if (battle_pass_button != 0 && *(uint8_t*)(battle_pass_button + 0x18) != 0)
+    {
+        button_visible = 1;
+    }
+
+    rect[0] = ((uint32_t)(uint16_t)button_left) | ((uint32_t)(uint16_t)button_top << 16);
+    rect[1] = ((uint32_t)(uint16_t)button_right) | ((uint32_t)(uint16_t)button_bottom << 16);
+
+    __asm
+    {
+        mov eax, button
+        lea edx, rect
+        call set_bounds_fn
+    }
+
+    *(uint32_t*)(button + 0x51) = ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET;
+    __asm
+    {
+        mov dx, 3
+        mov eax, button
+        call set_state_count_fn
+    }
+
+    for (state_index = 0; state_index < 3; ++state_index)
+    {
+        descriptor = (uintptr_t)&g_community_quest_button_descriptors[state_index][0];
+        __asm
+        {
+            mov ecx, descriptor
+            mov dx, state_index
+            mov eax, button
+            call set_state_image_fn
+        }
+    }
+
+    *(uint32_t*)(button + 0x41) = 0xFFFFFFFFu;
+    *(uint32_t*)(button + 0x60) = 0;
+    *(uintptr_t*)(button + 0xBC) = root_widget;
+    *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_community_quest_button_click_handler;
+    *(uintptr_t*)(button + 0xEC) = root_widget;
+    *(uintptr_t*)(button + 0xE8) = (uintptr_t)arcane_community_quest_button_noop_handler;
+    *(uintptr_t*)(button + 0xF4) = root_widget;
+    *(uintptr_t*)(button + 0xF0) = (uintptr_t)arcane_community_quest_button_noop_handler;
+
+    __asm
+    {
+        mov dl, button_visible
+        mov eax, button
+        call set_visible_fn
+    }
+
+    g_community_quest_button = button;
+    g_community_quest_button_root = root_widget;
+    return button;
+}
+
+__declspec(dllexport) int arcane_set_community_quest_button_visible(int visible)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_button == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        __asm
+        {
+            mov dl, byte ptr visible
+            mov eax, g_community_quest_button
+            call set_visible_fn
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_try_read_community_quest_button_rect(
+    int* out_left,
+    int* out_top,
+    int* out_right,
+    int* out_bottom)
+{
+    uint32_t rect_start;
+    uint32_t rect_end;
+
+    if (out_left == NULL || out_top == NULL || out_right == NULL || out_bottom == NULL)
+    {
+        return 0;
+    }
+
+    __try
+    {
+        if (g_community_quest_button == 0)
+        {
+            return 0;
+        }
+
+        rect_start = *(uint32_t*)(g_community_quest_button + 0x10);
+        rect_end = *(uint32_t*)(g_community_quest_button + 0x14);
+        *out_left = (int)(int16_t)(rect_start & 0xFFFFu);
+        *out_top = (int)(int16_t)(rect_start >> 16);
+        *out_right = (int)(int16_t)(rect_end & 0xFFFFu);
+        *out_bottom = (int)(int16_t)(rect_end >> 16);
+        return *out_right > *out_left && *out_bottom > *out_top;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_try_create_community_quest_button_from_live_ui(void)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+    uintptr_t battle_pass_button;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0)
+        {
+            return 0;
+        }
+
+        root_widget = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA);
+        if (root_widget == 0)
+        {
+            return 0;
+        }
+
+        battle_pass_button = *(uintptr_t*)(root_widget + ARCANE_COMMUNITY_QUEST_BATTLE_PASS_BUTTON_OFFSET);
+        if (battle_pass_button == 0)
+        {
+            return 0;
+        }
+
+        return arcane_create_community_quest_button(root_widget, 0, battle_pass_button) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+    uintptr_t battle_pass_button;
+    uintptr_t set_bounds_fn;
+    uintptr_t set_visible_fn;
+    uint32_t battle_pass_rect_start;
+    uint32_t battle_pass_rect_end;
+    int16_t battle_pass_left;
+    int16_t battle_pass_right;
+    int16_t battle_pass_top;
+    int16_t battle_pass_bottom;
+    int16_t button_left;
+    int16_t button_right;
+    uint32_t rect[2];
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_button == 0)
+        {
+            return 0;
+        }
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+
+        root_widget = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA);
+        if (root_widget == 0 || root_widget != g_community_quest_button_root)
+        {
+            return 0;
+        }
+
+        battle_pass_button = *(uintptr_t*)(root_widget + ARCANE_COMMUNITY_QUEST_BATTLE_PASS_BUTTON_OFFSET);
+        if (battle_pass_button == 0)
+        {
+            __asm
+            {
+                xor dl, dl
+                mov eax, g_community_quest_button
+                call set_visible_fn
+            }
+            return 0;
+        }
+
+        if (*(uint8_t*)(battle_pass_button + 0x18) == 0)
+        {
+            __asm
+            {
+                xor dl, dl
+                mov eax, g_community_quest_button
+                call set_visible_fn
+            }
+            return 1;
+        }
+
+        battle_pass_rect_start = *(uint32_t*)(battle_pass_button + 0x10);
+        battle_pass_rect_end = *(uint32_t*)(battle_pass_button + 0x14);
+        battle_pass_left = (int16_t)(battle_pass_rect_start & 0xFFFFu);
+        battle_pass_right = (int16_t)(battle_pass_rect_end & 0xFFFFu);
+        battle_pass_top = (int16_t)(battle_pass_rect_start >> 16);
+        battle_pass_bottom = (int16_t)(battle_pass_rect_end >> 16);
+        if (battle_pass_left <= 0 || battle_pass_right <= battle_pass_left || battle_pass_bottom <= battle_pass_top)
+        {
+            __asm
+            {
+                xor dl, dl
+                mov eax, g_community_quest_button
+                call set_visible_fn
+            }
+            return 0;
+        }
+
+        button_left = (int16_t)(battle_pass_right + 2);
+        button_right = (int16_t)(button_left + ARCANE_COMMUNITY_QUEST_BUTTON_SIZE);
+        rect[0] = ((uint32_t)(uint16_t)button_left) | ((uint32_t)(uint16_t)battle_pass_top << 16);
+        rect[1] = ((uint32_t)(uint16_t)button_right) | ((uint32_t)(uint16_t)battle_pass_bottom << 16);
+
+        if (*(uint32_t*)(g_community_quest_button + 0x10) == rect[0] &&
+            *(uint32_t*)(g_community_quest_button + 0x14) == rect[1])
+        {
+            __asm
+            {
+                mov dl, 1
+                mov eax, g_community_quest_button
+                call set_visible_fn
+            }
+            return 1;
+        }
+
+        set_bounds_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_BOUNDS_RVA;
+        __asm
+        {
+            mov eax, g_community_quest_button
+            lea edx, rect
+            call set_bounds_fn
+        }
+
+        __asm
+        {
+            mov dl, 1
+            mov eax, g_community_quest_button
+            call set_visible_fn
+        }
+
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+static void __stdcall arcane_dispatch_community_quest_button_create(
+    uintptr_t root_widget,
+    uintptr_t parent_widget,
+    uintptr_t battle_pass_button)
+{
+    __try
+    {
+        arcane_create_community_quest_button(root_widget, parent_widget, battle_pass_button);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_dispatch_community_quest_button_clicked(void)
+{
+    __try
+    {
+        arcane_community_quest_native_button_clicked();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
 static void __stdcall arcane_dispatch_role_name_override(
     uint32_t frame_base,
     uint32_t player_object)
@@ -791,6 +2832,17 @@ static void __stdcall arcane_dispatch_role_name_override(
     __try
     {
         arcane_apply_role_name_override(frame_base, player_object);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_dispatch_community_quest_window_closed(void)
+{
+    __try
+    {
+        arcane_community_quest_native_window_closed();
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -933,6 +2985,54 @@ __declspec(naked) void arcane_battle_pass_row_render_hook(void)
         push edi
         push esi
         call arcane_dispatch_battle_pass_row
+        ret
+    }
+}
+
+__declspec(naked) void arcane_community_quest_button_create_hook(void)
+{
+    __asm
+    {
+        push esi
+        push edi
+        push ebx
+        call arcane_dispatch_community_quest_button_create
+        ret
+    }
+}
+
+__declspec(naked) void arcane_community_quest_button_click_handler(void)
+{
+    __asm
+    {
+        pushad
+        pushfd
+        call arcane_dispatch_community_quest_button_clicked
+        popfd
+        popad
+        mov eax, 1
+        ret
+    }
+}
+
+__declspec(naked) void arcane_community_quest_button_noop_handler(void)
+{
+    __asm
+    {
+        ret
+    }
+}
+
+__declspec(naked) void arcane_community_quest_window_close_handler(void)
+{
+    __asm
+    {
+        pushad
+        pushfd
+        call arcane_dispatch_community_quest_window_closed
+        popfd
+        popad
+        mov eax, 1
         ret
     }
 }
