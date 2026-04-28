@@ -58,6 +58,7 @@ const EMBEDDED_SDK_CONFIG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_sdk_config.bin"));
 const EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_manifest.bin"));
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
+const GOLD_EATER_REWARD_COUNT: usize = 10;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
 const BATTLE_PASS_ROW_RENDER_HOOK_LEN: u32 = 7;
@@ -163,6 +164,8 @@ static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
 static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
     Lazy::new(CommunityQuestNativeRuntimeState::default);
+static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
+    Lazy::new(GoldEaterNativeRuntimeState::default);
 static WING_DISPLAY_RUNTIME: Lazy<WingDisplayRuntimeState> =
     Lazy::new(WingDisplayRuntimeState::default);
 static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::default);
@@ -589,6 +592,376 @@ impl CommunityQuestNativeRuntimeState {
     }
 }
 
+#[derive(Clone, Default)]
+struct GoldEaterReward {
+    item_vnum: u32,
+    amount: u32,
+    tier: u32,
+    selected: bool,
+}
+
+#[derive(Clone, Default)]
+struct GoldEaterSnapshot {
+    spin_cost: u32,
+    rewards: Vec<GoldEaterReward>,
+    selected_index: Option<usize>,
+    status: String,
+    revealed: bool,
+}
+
+#[derive(Default)]
+struct GoldEaterNativeRuntimeState {
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    snapshot: RuntimeSnapshotCell<GoldEaterSnapshot>,
+    active: AtomicBool,
+    spinning: AtomicBool,
+    spin_sequence: AtomicU64,
+}
+
+impl GoldEaterNativeRuntimeState {
+    fn replace(&self, gateway: ClientPacketGateway) {
+        self.gateway.replace(gateway);
+        self.snapshot.clear();
+        self.active.store(false, Ordering::Release);
+        self.spinning.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn clear(&self) {
+        self.gateway.clear();
+        self.snapshot.clear();
+        self.active.store(false, Ordering::Release);
+        self.spinning.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        unsafe {
+            let _ = arcane_set_gold_eater_window_visible(0);
+        }
+    }
+
+    fn clear_active(&self) {
+        self.active.store(false, Ordering::Release);
+        self.spinning.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        if let Some(gateway) = self.gateway.get() {
+            let _ = gateway.send("geclose");
+        }
+        if let Some(mut snapshot) = self.snapshot.get().cloned() {
+            snapshot.rewards.clear();
+            snapshot.selected_index = None;
+            snapshot.status = "Spin to reveal the rewards.".to_string();
+            snapshot.revealed = false;
+            self.snapshot.replace(snapshot);
+        }
+        unsafe {
+            let _ = arcane_clear_gold_eater_rewards();
+            let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_set_gold_eater_window_visible(0);
+        }
+    }
+
+    fn spin_from_native_button(&self) {
+        if self.gateway.get().is_none() || self.spinning.load(Ordering::Acquire) {
+            return;
+        }
+
+        if let Some(mut snapshot) = self.snapshot.get().cloned() {
+            if snapshot.revealed {
+                self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+                snapshot.rewards.clear();
+                snapshot.selected_index = None;
+                snapshot.status = "Spin to reveal the rewards.".to_string();
+                snapshot.revealed = false;
+                self.render_snapshot(&snapshot);
+                self.snapshot.replace(snapshot);
+                return;
+            }
+
+            snapshot.status = "Requesting spin...".to_string();
+            self.render_snapshot(&snapshot);
+            self.snapshot.replace(snapshot);
+        }
+
+        if self.spinning.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        if let Some(gateway) = self.gateway.get() {
+            if gateway.send("gespin").is_err() {
+                self.spinning.store(false, Ordering::Release);
+            }
+        } else {
+            self.spinning.store(false, Ordering::Release);
+        }
+    }
+
+    fn handle_recv_packet(&self, packet: &str) {
+        if packet_has_header(packet, "gest") {
+            if let Some(snapshot) = Self::decode_state(packet) {
+                self.active.store(true, Ordering::Release);
+                self.spinning.store(false, Ordering::Release);
+                self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+                self.render_snapshot(&snapshot);
+                self.snapshot.replace(snapshot);
+            }
+            return;
+        }
+
+        if packet_has_header(packet, "geres") {
+            if let Some(snapshot) = Self::decode_result(packet) {
+                if !self.spinning.load(Ordering::Acquire) {
+                    let reset_snapshot = Self::empty_snapshot(snapshot.spin_cost);
+                    self.active.store(true, Ordering::Release);
+                    self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+                    self.render_snapshot(&reset_snapshot);
+                    self.snapshot.replace(reset_snapshot);
+                    return;
+                }
+                self.active.store(true, Ordering::Release);
+                self.start_spin_animation(snapshot);
+            } else {
+                self.spinning.store(false, Ordering::Release);
+            }
+            return;
+        }
+
+        if packet_has_header(packet, "gefin") {
+            self.spinning.store(false, Ordering::Release);
+            self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+            if let Some(mut snapshot) = self.snapshot.get().cloned() {
+                snapshot.status = "Reward delivered to your inventory.".to_string();
+                self.render_snapshot(&snapshot);
+                self.snapshot.replace(snapshot);
+            }
+        }
+    }
+
+    fn decode_state(packet: &str) -> Option<GoldEaterSnapshot> {
+        let mut parts = packet.split_whitespace();
+        if parts.next()? != "gest" {
+            return None;
+        }
+        let spin_cost = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        Some(Self::empty_snapshot(spin_cost))
+    }
+
+    fn empty_snapshot(spin_cost: u32) -> GoldEaterSnapshot {
+        GoldEaterSnapshot {
+            spin_cost,
+            rewards: Vec::new(),
+            selected_index: None,
+            status: "Spin to reveal the rewards.".to_string(),
+            revealed: false,
+        }
+    }
+
+    fn decode_result(packet: &str) -> Option<GoldEaterSnapshot> {
+        let mut parts = packet.split_whitespace();
+        if parts.next()? != "geres" {
+            return None;
+        }
+
+        let selected_index = parts.next()?.parse::<usize>().ok()?;
+        let spin_cost = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let reward_count = parts.next()?.parse::<usize>().ok()?;
+        let mut rewards = Vec::with_capacity(reward_count.min(10));
+        for index in 0..reward_count.min(10) {
+            let item_vnum = parts.next()?.parse::<u32>().ok()?;
+            let amount = parts.next()?.parse::<u32>().ok()?;
+            let tier = parts.next()?.parse::<u32>().ok()?;
+            rewards.push(GoldEaterReward {
+                item_vnum,
+                amount,
+                tier,
+                selected: index == selected_index,
+            });
+        }
+
+        Some(GoldEaterSnapshot {
+            spin_cost,
+            rewards,
+            selected_index: Some(selected_index),
+            status: "Wheel spinning...".to_string(),
+            revealed: true,
+        })
+    }
+
+    fn start_spin_animation(&self, snapshot: GoldEaterSnapshot) {
+        let selected_index = snapshot.selected_index.unwrap_or(0).min(9);
+        let sequence = self
+            .spin_sequence
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let snapshot_for_animation = snapshot.clone();
+
+        self.spinning.store(true, Ordering::Release);
+        unsafe {
+            let _ = arcane_set_gold_eater_window_visible(1);
+            let _ = arcane_clear_gold_eater_rewards();
+            let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
+            let _ = arcane_set_gold_eater_action_mode(0);
+        }
+        if let Ok(status) = CString::new("Revealing rewards...") {
+            unsafe {
+                let _ = arcane_set_gold_eater_status(status.as_ptr());
+            }
+        }
+        self.snapshot.replace(snapshot);
+
+        thread::spawn(move || {
+            for (index, reward) in snapshot_for_animation
+                .rewards
+                .iter()
+                .take(GOLD_EATER_REWARD_COUNT)
+                .enumerate()
+            {
+                if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
+                    return;
+                }
+
+                unsafe {
+                    let _ = arcane_update_gold_eater_reward(
+                        index as u32,
+                        reward.item_vnum,
+                        reward.amount,
+                        reward.tier,
+                        0,
+                        1,
+                    );
+                }
+            }
+
+            if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
+                return;
+            }
+
+            if let Ok(status) = CString::new("Wheel spinning...") {
+                unsafe {
+                    let _ = arcane_set_gold_eater_status(status.as_ptr());
+                }
+            }
+
+            let total_steps = 30usize;
+            let start_index = (selected_index + GOLD_EATER_REWARD_COUNT
+                - ((total_steps - 1) % GOLD_EATER_REWARD_COUNT))
+                % GOLD_EATER_REWARD_COUNT;
+
+            for step in 0..total_steps {
+                if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
+                    return;
+                }
+
+                unsafe {
+                    let highlighted_index = (start_index + step) % GOLD_EATER_REWARD_COUNT;
+                    let _ = arcane_set_gold_eater_highlight_index(highlighted_index as u32);
+                }
+                let delay_ms = if step < 8 {
+                    58
+                } else if step < 18 {
+                    78
+                } else {
+                    78 + ((step - 17) as u64 * 10)
+                };
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+
+            if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
+                return;
+            }
+
+            unsafe {
+                let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
+            }
+
+            if let Some(mut snapshot) = GOLD_EATER_NATIVE_RUNTIME.snapshot.get().cloned() {
+                snapshot.status = "Delivering reward...".to_string();
+                if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
+                    unsafe {
+                        let _ = arcane_set_gold_eater_status(status.as_ptr());
+                    }
+                }
+                GOLD_EATER_NATIVE_RUNTIME.snapshot.replace(snapshot);
+            }
+
+            if let Some(gateway) = GOLD_EATER_NATIVE_RUNTIME.gateway.get() {
+                if gateway.send("geclaim").is_err() {
+                    GOLD_EATER_NATIVE_RUNTIME
+                        .spinning
+                        .store(false, Ordering::Release);
+                }
+            } else {
+                GOLD_EATER_NATIVE_RUNTIME
+                    .spinning
+                    .store(false, Ordering::Release);
+            }
+        });
+    }
+
+    fn is_spin_sequence_current(&self, sequence: u64) -> bool {
+        self.active.load(Ordering::Acquire)
+            && self.spinning.load(Ordering::Acquire)
+            && self.spin_sequence.load(Ordering::Acquire) == sequence
+    }
+
+    fn render_snapshot(&self, snapshot: &GoldEaterSnapshot) {
+        unsafe {
+            let _ = arcane_set_gold_eater_window_visible(1);
+            let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
+            let clear_mode = snapshot.revealed && !self.spinning.load(Ordering::Acquire);
+            let _ = arcane_set_gold_eater_action_mode(clear_mode as i32);
+            if !snapshot.revealed {
+                let _ = arcane_clear_gold_eater_rewards();
+            }
+        }
+
+        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
+            unsafe {
+                let _ = arcane_set_gold_eater_status(status.as_ptr());
+            }
+        }
+
+        if !snapshot.revealed {
+            return;
+        }
+
+        for (index, reward) in snapshot.rewards.iter().take(10).enumerate() {
+            let selected = !self.spinning.load(Ordering::Acquire) && reward.selected;
+            unsafe {
+                let updated = arcane_update_gold_eater_reward(
+                    index as u32,
+                    reward.item_vnum,
+                    reward.amount,
+                    reward.tier,
+                    selected as i32,
+                    1,
+                );
+                if updated == 0 {
+                    log::warn!(
+                        "Gold Eater reward slot {index} could not render item_vnum={} amount={} tier={}",
+                        reward.item_vnum,
+                        reward.amount,
+                        reward.tier
+                    );
+                }
+            }
+        }
+
+        if let Some(selected_index) = snapshot.selected_index {
+            log::debug!("Gold Eater selected reward slot {selected_index}");
+            if !self.spinning.load(Ordering::Acquire) {
+                unsafe {
+                    let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct WingDisplayRuntimeState {
     catalog: RuntimeSnapshotCell<WingDisplayCatalog>,
@@ -732,12 +1105,32 @@ unsafe extern "C" {
         reward_buff_card_id: u32,
         visible: i32,
     ) -> i32;
+    fn arcane_set_gold_eater_window_visible(visible: i32) -> i32;
+    fn arcane_clear_gold_eater_rewards() -> i32;
+    fn arcane_update_gold_eater_reward(
+        reward_index: u32,
+        item_vnum: u32,
+        amount: u32,
+        tier: u32,
+        selected: i32,
+        visible: i32,
+    ) -> i32;
+    fn arcane_set_gold_eater_highlight_index(reward_index: u32) -> i32;
+    fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
+    fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
+    fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
     fn arcane_handle_community_quest_window_mouse_message(
         message: u32,
         mouse_x: i32,
         mouse_y: i32,
     ) -> i32;
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
+    fn arcane_handle_gold_eater_window_mouse_message(
+        message: u32,
+        mouse_x: i32,
+        mouse_y: i32,
+    ) -> i32;
+    fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
     fn arcane_install_nscli_capture_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -1042,10 +1435,18 @@ unsafe extern "system" fn arcane_thread_message_filter(
             }
             WM_KEYDOWN => {
                 let handled = unsafe {
-                    arcane_handle_community_quest_window_key_message(
+                    let handled = arcane_handle_community_quest_window_key_message(
                         message.message,
                         message.wParam as u32,
-                    )
+                    );
+                    if handled != 0 {
+                        handled
+                    } else {
+                        arcane_handle_gold_eater_window_key_message(
+                            message.message,
+                            message.wParam as u32,
+                        )
+                    }
                 };
                 if handled != 0 {
                     message.message = WM_NULL;
@@ -1058,11 +1459,20 @@ unsafe extern "system" fn arcane_thread_message_filter(
                 let mouse_x = (packed as u16 as i16) as i32;
                 let mouse_y = ((packed >> 16) as u16 as i16) as i32;
                 let handled = unsafe {
-                    arcane_handle_community_quest_window_mouse_message(
+                    let handled = arcane_handle_community_quest_window_mouse_message(
                         message.message,
                         mouse_x,
                         mouse_y,
-                    )
+                    );
+                    if handled != 0 {
+                        handled
+                    } else {
+                        arcane_handle_gold_eater_window_mouse_message(
+                            message.message,
+                            mouse_x,
+                            mouse_y,
+                        )
+                    }
                 };
                 if handled != 0 {
                     message.message = WM_NULL;
@@ -1580,6 +1990,12 @@ impl ArcaneHost {
             COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
         }
 
+        if let Some(gateway) = packet_gateway.clone() {
+            GOLD_EATER_NATIVE_RUNTIME.replace(gateway);
+        } else {
+            GOLD_EATER_NATIVE_RUNTIME.clear();
+        }
+
         let mut native_hooks = install_native_hooks(
             bootstrap.verified_client.as_ref(),
             install_packet_hooks,
@@ -1606,7 +2022,7 @@ impl ArcaneHost {
         )?;
         native_hooks._window_message_filter = match install_window_message_filter(
             motion_dispatcher.as_ref(),
-            bootstrap.config.features.community_quests.enabled,
+            bootstrap.config.features.community_quests.enabled || packet_gateway.is_some(),
         ) {
             Ok(filter) => filter,
             Err(error) => {
@@ -1883,6 +2299,8 @@ impl ArcaneHost {
         MOTION_RUNTIME.clear();
         EVENT_RUNTIME.clear();
         PACKET_CAPTURE_RUNTIME.clear();
+        COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
+        GOLD_EATER_NATIVE_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
@@ -2575,6 +2993,16 @@ pub extern "C" fn arcane_community_quest_native_tab_changed(tab_index: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_gold_eater_native_spin_clicked() {
+    GOLD_EATER_NATIVE_RUNTIME.spin_from_native_button();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_gold_eater_native_window_closed() {
+    GOLD_EATER_NATIVE_RUNTIME.clear_active();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
 
@@ -2593,8 +3021,10 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
 
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
+    let is_gold_eater_state = received_header
+        .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
-    if !should_capture && !is_community_quest_state {
+    if !should_capture && !is_community_quest_state && !is_gold_eater_state {
         return;
     }
     if let Some(packet) = c_string(packet) {
@@ -2603,6 +3033,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_community_quest_state {
             COMMUNITY_QUEST_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_gold_eater_state {
+            GOLD_EATER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
     }
 }
