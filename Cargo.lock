@@ -62,10 +62,12 @@ dependencies = [
  "arcane-sdk-runtime",
  "arcane-sdk-security",
  "cc",
+ "hex",
  "image",
  "log",
  "once_cell",
  "parking_lot",
+ "sha2",
  "windows-sys",
  "zeroize",
 ]

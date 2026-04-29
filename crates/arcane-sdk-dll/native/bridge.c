@@ -6,6 +6,9 @@
 
 extern void arcane_capture_sent_packet(const char* packet);
 extern void arcane_capture_recv_packet(const char* packet);
+extern int arcane_rewrite_sent_packet(char* packet);
+extern char* arcane_rewrite_sent_packet_alloc(const char* packet);
+extern void arcane_free_rust_c_string(char* value);
 extern void arcane_capture_nscli_list(void* list);
 extern int arcane_handle_key_bind(unsigned short key_code, unsigned char modifier);
 extern int arcane_handle_motion_dispatch_from_ptr(void* item_wrapper);
@@ -536,16 +539,47 @@ static uint32_t arcane_pack_extra_left_nameplate_point(
     return arcane_pack_world_overlay_point(exe_base, center_x, center_y);
 }
 
-void arcane_packet_send_hook(void)
+static char* arcane_prepare_sent_packet(char* packet)
 {
-    char* packet;
+    char* rewritten;
+    char* delphi_packet;
 
-    __asm
+    if (packet == NULL)
     {
-        mov packet, edx
+        return NULL;
     }
 
+    rewritten = arcane_rewrite_sent_packet_alloc(packet);
+    if (rewritten != NULL)
+    {
+        delphi_packet = arcane_make_delphi_string(rewritten);
+        arcane_free_rust_c_string(rewritten);
+        if (delphi_packet != NULL)
+        {
+            arcane_capture_sent_packet(delphi_packet);
+            return delphi_packet;
+        }
+    }
+
+    arcane_rewrite_sent_packet(packet);
     arcane_capture_sent_packet(packet);
+    return NULL;
+}
+
+__declspec(naked) void arcane_packet_send_hook(void)
+{
+    __asm
+    {
+        mov eax, dword ptr[esp + 28]
+        push eax
+        call arcane_prepare_sent_packet
+        add esp, 4
+        test eax, eax
+        jz done
+        mov dword ptr[esp + 28], eax
+    done:
+        ret
+    }
 }
 
 void arcane_packet_recv_hook(void)
@@ -2696,6 +2730,31 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
     }
 }
 
+__declspec(dllexport) int arcane_hide_existing_gold_eater_window(void)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_gold_eater_window == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_window, 0);
+        g_gold_eater_window_dragging = 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_gold_eater_window_dragging = 0;
+        return 0;
+    }
+}
+
 __declspec(dllexport) int arcane_clear_gold_eater_rewards(void)
 {
     uint32_t reward_index;
@@ -3007,6 +3066,33 @@ __declspec(dllexport) int arcane_set_community_quest_window_visible(int visible)
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_hide_existing_community_quest_window(void)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window, 0);
+        arcane_community_quest_clear_reward_buff_hover_info();
+        g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        g_community_quest_window_dragging = 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_community_quest_window_dragging = 0;
         return 0;
     }
 }

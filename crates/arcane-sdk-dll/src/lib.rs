@@ -21,6 +21,7 @@ use arcane_sdk_runtime::{
 use arcane_sdk_security::{InstalledTransportHooks, install_security, install_transport_crypto};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex as ParkingMutex;
+use sha2::{Digest, Sha256};
 use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -29,6 +30,7 @@ use std::fs::OpenOptions;
 #[cfg(debug_assertions)]
 use std::io::Write;
 use std::mem::size_of;
+use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -40,6 +42,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HMODULE, SysAllocStringLen, SysFreeString};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -86,6 +89,14 @@ const SYMBOL_WINSOCK_RECV: &[u8] = &[
 ];
 const SYMBOL_PACKET_SEND: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2B, 0x3E, 0xD0, 0xF5];
 const SYMBOL_PACKET_RECV: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2A, 0x3E, 0xDD, 0xE7];
+const NOS0577_ATTESTATION_SCHEME: &str = "arcane-nos0577-v1";
+const NOS0577_PROOF_HEX_LEN: usize = 32;
+const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
+const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
+    0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
+    0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
+    0x71, 0x50, 0xBC, 0x80, 0xF4, 0x72, 0x08, 0x7E, 0x58, 0xAA, 0x92, 0xD8, 0x75, 0x1A, 0x77,
+];
 const SYMBOL_NSCLI_DATA_NOS: &[u8] = &[
     0xD8, 0xBA, 0xAF, 0x43, 0x6B, 0x21, 0x19, 0x2F, 0xDF, 0xDF, 0xBB, 0x84,
 ];
@@ -455,13 +466,23 @@ impl CommunityQuestNativeRuntimeState {
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
         unsafe {
-            let _ = arcane_set_community_quest_window_visible(0);
+            let _ = arcane_hide_existing_community_quest_window();
             let _ = arcane_set_community_quest_button_visible(0);
         }
     }
 
     fn active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    fn close_for_screen_exit(&self) {
+        let was_active = self.active.swap(false, Ordering::AcqRel);
+        unsafe {
+            if was_active {
+                let _ = arcane_hide_existing_community_quest_window();
+            }
+            let _ = arcane_set_community_quest_button_visible(0);
+        }
     }
 
     fn sync_button_visibility(&self) {
@@ -481,7 +502,7 @@ impl CommunityQuestNativeRuntimeState {
     fn clear_active(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
             unsafe {
-                let _ = arcane_set_community_quest_window_visible(0);
+                let _ = arcane_hide_existing_community_quest_window();
             }
         }
     }
@@ -514,10 +535,6 @@ impl CommunityQuestNativeRuntimeState {
                 let _ = arcane_set_community_quest_button_visible(0);
                 return;
             }
-        }
-
-        if self.player_state.get().is_none() {
-            return;
         }
 
         if self.active.swap(true, Ordering::AcqRel) {
@@ -612,6 +629,7 @@ struct GoldEaterSnapshot {
 #[derive(Default)]
 struct GoldEaterNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     snapshot: RuntimeSnapshotCell<GoldEaterSnapshot>,
     active: AtomicBool,
     spinning: AtomicBool,
@@ -619,8 +637,13 @@ struct GoldEaterNativeRuntimeState {
 }
 
 impl GoldEaterNativeRuntimeState {
-    fn replace(&self, gateway: ClientPacketGateway) {
+    fn replace(&self, gateway: ClientPacketGateway, player_state: Option<PlayerCharacterState>) {
         self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
         self.snapshot.clear();
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
@@ -629,12 +652,24 @@ impl GoldEaterNativeRuntimeState {
 
     fn clear(&self) {
         self.gateway.clear();
+        self.player_state.clear();
         self.snapshot.clear();
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         unsafe {
-            let _ = arcane_set_gold_eater_window_visible(0);
+            let _ = arcane_hide_existing_gold_eater_window();
+        }
+    }
+
+    fn close_for_screen_exit(&self) {
+        self.active.store(false, Ordering::Release);
+        self.spinning.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        unsafe {
+            let _ = arcane_clear_gold_eater_rewards();
+            let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_hide_existing_gold_eater_window();
         }
     }
 
@@ -655,7 +690,7 @@ impl GoldEaterNativeRuntimeState {
         unsafe {
             let _ = arcane_clear_gold_eater_rewards();
             let _ = arcane_set_gold_eater_action_mode(0);
-            let _ = arcane_set_gold_eater_window_visible(0);
+            let _ = arcane_hide_existing_gold_eater_window();
         }
     }
 
@@ -1095,6 +1130,7 @@ unsafe extern "C" {
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
     fn arcane_try_sync_community_quest_button_bounds() -> i32;
     fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
+    fn arcane_hide_existing_community_quest_window() -> i32;
     fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
     fn arcane_set_community_quest_window_tab(tab_index: u32) -> i32;
     fn arcane_clear_community_quest_window_rows() -> i32;
@@ -1115,6 +1151,7 @@ unsafe extern "C" {
         selected: i32,
         visible: i32,
     ) -> i32;
+    fn arcane_hide_existing_gold_eater_window() -> i32;
     fn arcane_set_gold_eater_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
@@ -1592,6 +1629,10 @@ impl ArcaneHost {
         self.enqueue_or_buffer(QueuedEvent::Packet(direction, raw));
     }
 
+    fn rewrite_nos0577_attestation(&self, raw: &str) -> Option<String> {
+        rewrite_nos0577_raw_packet(raw, "high-level")
+    }
+
     fn forward_hook(&self, name: String) {
         if let Some(handle) = EVENT_RUNTIME.handle() {
             let _ = handle.enqueue_event(SdkEvent::HookTriggered { name });
@@ -1982,7 +2023,11 @@ impl ArcaneHost {
             if let (Some(state), Some(gateway)) =
                 (community_quest_state.clone(), packet_gateway.clone())
             {
-                COMMUNITY_QUEST_NATIVE_RUNTIME.replace(state, gateway, player_character_state);
+                COMMUNITY_QUEST_NATIVE_RUNTIME.replace(
+                    state,
+                    gateway,
+                    player_character_state.clone(),
+                );
             } else {
                 COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
             }
@@ -1991,7 +2036,7 @@ impl ArcaneHost {
         }
 
         if let Some(gateway) = packet_gateway.clone() {
-            GOLD_EATER_NATIVE_RUNTIME.replace(gateway);
+            GOLD_EATER_NATIVE_RUNTIME.replace(gateway, player_character_state.clone());
         } else {
             GOLD_EATER_NATIVE_RUNTIME.clear();
         }
@@ -2460,8 +2505,12 @@ fn install_transport_hooks(
         .context("manifest is missing WinsockRecv")?;
 
     Ok(Some(
-        install_transport_crypto(send_wrapper, recv_wrapper)
-            .context("failed installing Rust transport crypto hooks")?,
+        install_transport_crypto(
+            send_wrapper,
+            recv_wrapper,
+            Some(rewrite_nos0577_transport_plaintext),
+        )
+        .context("failed installing Rust transport crypto hooks")?,
     ))
 }
 
@@ -2781,6 +2830,302 @@ fn c_string(value: *const c_char) -> Option<String> {
     )
 }
 
+fn packet_token_spans(packet: &str) -> Vec<Range<usize>> {
+    let bytes = packet.as_bytes();
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+
+    while cursor < bytes.len() {
+        while cursor < bytes.len() && is_nos0577_separator(bytes[cursor]) {
+            cursor += 1;
+        }
+
+        if cursor >= bytes.len() {
+            break;
+        }
+
+        let start = cursor;
+        while cursor < bytes.len() && !is_nos0577_separator(bytes[cursor]) {
+            cursor += 1;
+        }
+        spans.push(start..cursor);
+    }
+
+    spans
+}
+
+fn is_nos0577_separator(byte: u8) -> bool {
+    byte == b' ' || byte == b'\x0B'
+}
+
+fn nos0577_attestation_proof(
+    packet: &str,
+    token_spans: &[Range<usize>],
+    machine_tag: &str,
+) -> Option<String> {
+    let mut message = Vec::new();
+    message.extend_from_slice(NOS0577_ATTESTATION_SCHEME.as_bytes());
+    message.push(0x1F);
+    message.extend_from_slice(machine_tag.as_bytes());
+
+    for span in token_spans.iter().take(7) {
+        message.push(0x1F);
+        message.extend_from_slice(packet[span.clone()].as_bytes());
+    }
+
+    let mut secret = nos0577_attestation_secret();
+    let mac = hmac_sha256(&secret, &message);
+    secret.zeroize();
+    message.zeroize();
+
+    Some(hex::encode(&mac[..8]))
+}
+
+fn rewrite_nos0577_attestation_packet(
+    raw: &str,
+    token_spans: Vec<Range<usize>>,
+    md5_span: Range<usize>,
+) -> Option<String> {
+    let packed_attestation = packed_nos0577_attestation(raw, &token_spans)?;
+    let mut rewritten = raw.to_owned();
+    rewritten.replace_range(md5_span, &packed_attestation);
+    Some(rewritten)
+}
+
+fn packed_nos0577_attestation(raw: &str, token_spans: &[Range<usize>]) -> Option<String> {
+    let machine_tag = client_machine_tag()?;
+    let proof = nos0577_attestation_proof(raw, token_spans, &machine_tag)?;
+    Some(machine_tag + &proof)
+}
+
+fn rewrite_nos0577_raw_packet(raw: &str, context: &str) -> Option<String> {
+    let token_spans = packet_token_spans(raw);
+    if token_spans.len() < 7 || &raw[token_spans[0].clone()] != "NoS0577" {
+        return None;
+    }
+
+    if token_spans.len() == 7 {
+        let packed_attestation = packed_nos0577_attestation(raw, &token_spans)?;
+        let mut rewritten = raw.to_owned();
+        if !rewritten
+            .as_bytes()
+            .last()
+            .is_some_and(|byte| is_nos0577_separator(*byte))
+        {
+            rewritten.push(' ');
+        }
+        rewritten.push_str(&packed_attestation);
+        log::warn!("NoS0577 {context} attestation appended");
+        return Some(rewritten);
+    }
+
+    let md5_span = token_spans[7].clone();
+    if md5_span.len() != NOS0577_PROOF_HEX_LEN {
+        log::warn!(
+            "NoS0577 {context} attestation rewrite skipped tokens={} md5_len={}",
+            token_spans.len(),
+            md5_span.len()
+        );
+        return None;
+    }
+
+    let rewritten = rewrite_nos0577_attestation_packet(raw, token_spans, md5_span)?;
+    log::warn!("NoS0577 {context} attestation rewrite applied");
+    Some(rewritten)
+}
+
+fn rewrite_nos0577_transport_plaintext(plaintext: &[u8]) -> Option<Vec<u8>> {
+    let raw = std::str::from_utf8(plaintext).ok()?;
+    rewrite_nos0577_raw_packet(raw, "transport").map(String::into_bytes)
+}
+
+fn client_machine_tag() -> Option<String> {
+    let hypervisor_vendor = detect_hypervisor_vendor();
+    let mut components = Vec::new();
+    components.extend_from_slice(b"arcane-machine-v1");
+    components.push(0x1F);
+    components.extend_from_slice(cpu_identity().as_bytes());
+    components.push(0x1F);
+    components.extend_from_slice(system_volume_serial().unwrap_or(0).to_string().as_bytes());
+    components.push(0x1F);
+    if let Ok(parallelism) = std::thread::available_parallelism() {
+        components.extend_from_slice(parallelism.get().to_string().as_bytes());
+    }
+    components.push(0x1F);
+    if let Some(vendor) = hypervisor_vendor {
+        components.extend_from_slice(b"hv:");
+        components.extend_from_slice(vendor.as_bytes());
+    } else {
+        components.extend_from_slice(b"hv:none");
+    }
+
+    let mut secret = nos0577_attestation_secret();
+    let mac = hmac_sha256(&secret, &components);
+    secret.zeroize();
+    components.zeroize();
+
+    Some(hex::encode(&mac[..8]))
+}
+
+#[cfg(target_arch = "x86")]
+fn cpu_identity() -> String {
+    use std::arch::x86::__cpuid;
+    cpu_identity_from_cpuid(|leaf| unsafe { __cpuid(leaf) })
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpu_identity() -> String {
+    use std::arch::x86_64::__cpuid;
+    cpu_identity_from_cpuid(|leaf| unsafe { __cpuid(leaf) })
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn cpu_identity_from_cpuid<F>(cpuid: F) -> String
+where
+    F: Fn(u32) -> std::arch::x86::CpuidResult,
+{
+    let leaf0 = cpuid(0);
+    let leaf1 = cpuid(1);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&leaf0.ebx.to_le_bytes());
+    bytes.extend_from_slice(&leaf0.edx.to_le_bytes());
+    bytes.extend_from_slice(&leaf0.ecx.to_le_bytes());
+    bytes.extend_from_slice(&leaf1.eax.to_le_bytes());
+    bytes.extend_from_slice(&leaf1.ebx.to_le_bytes());
+    bytes.extend_from_slice(&leaf1.ecx.to_le_bytes());
+    bytes.extend_from_slice(&leaf1.edx.to_le_bytes());
+
+    let max_extended = cpuid(0x8000_0000).eax;
+    if max_extended >= 0x8000_0004 {
+        for leaf in 0x8000_0002..=0x8000_0004 {
+            let result = cpuid(leaf);
+            bytes.extend_from_slice(&result.eax.to_le_bytes());
+            bytes.extend_from_slice(&result.ebx.to_le_bytes());
+            bytes.extend_from_slice(&result.ecx.to_le_bytes());
+            bytes.extend_from_slice(&result.edx.to_le_bytes());
+        }
+    }
+
+    String::from_utf8_lossy(&bytes)
+        .trim_matches('\0')
+        .trim()
+        .to_owned()
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn cpu_identity() -> String {
+    "unknown-cpu".to_owned()
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn detect_hypervisor_vendor() -> Option<String> {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::__cpuid;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::__cpuid;
+
+    let feature_leaf = unsafe { __cpuid(1) };
+    if (feature_leaf.ecx & (1 << 31)) == 0 {
+        return None;
+    }
+
+    let vendor_leaf = unsafe { __cpuid(0x4000_0000) };
+    let mut vendor = [0u8; 12];
+    vendor[..4].copy_from_slice(&vendor_leaf.ebx.to_le_bytes());
+    vendor[4..8].copy_from_slice(&vendor_leaf.ecx.to_le_bytes());
+    vendor[8..12].copy_from_slice(&vendor_leaf.edx.to_le_bytes());
+
+    let vendor = String::from_utf8_lossy(&vendor);
+    let vendor = vendor.trim_matches('\0').trim().to_owned();
+    (!vendor.is_empty()).then_some(vendor)
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn detect_hypervisor_vendor() -> Option<String> {
+    None
+}
+
+fn system_volume_serial() -> Option<u32> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+    let root = if drive.ends_with('\\') {
+        drive
+    } else {
+        format!("{drive}\\")
+    };
+    let root = wide_null(&root);
+    let mut serial = 0u32;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (ok != 0).then_some(serial)
+}
+
+fn wide_null(input: &str) -> Vec<u16> {
+    input.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn nos0577_attestation_secret() -> Vec<u8> {
+    if let Some(secret) = option_env!("ARCANE_NOS0577_SECRET") {
+        if !secret.is_empty() {
+            return secret.as_bytes().to_vec();
+        }
+    }
+
+    let mut secret = NOS0577_SECRET_OBFUSCATED.to_vec();
+    for (index, byte) in secret.iter_mut().enumerate() {
+        *byte ^= nos0577_secret_mask(index);
+    }
+    secret
+}
+
+fn nos0577_secret_mask(index: usize) -> u8 {
+    0x5D ^ (((index.wrapping_mul(37)).wrapping_add(0xA9)) & 0xFF) as u8
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut normalized_key = [0u8; NOS0577_HMAC_BLOCK_SIZE];
+    if key.len() > NOS0577_HMAC_BLOCK_SIZE {
+        let digest = Sha256::digest(key);
+        normalized_key[..digest.len()].copy_from_slice(&digest);
+    } else {
+        normalized_key[..key.len()].copy_from_slice(key);
+    }
+
+    let mut inner_pad = [0x36u8; NOS0577_HMAC_BLOCK_SIZE];
+    let mut outer_pad = [0x5Cu8; NOS0577_HMAC_BLOCK_SIZE];
+    for index in 0..NOS0577_HMAC_BLOCK_SIZE {
+        inner_pad[index] ^= normalized_key[index];
+        outer_pad[index] ^= normalized_key[index];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner_hash);
+    let digest = outer.finalize();
+
+    normalized_key.zeroize();
+    inner_pad.zeroize();
+    outer_pad.zeroize();
+
+    let mut output = [0u8; 32];
+    output.copy_from_slice(&digest);
+    output
+}
+
 unsafe fn packet_header_bytes<'a>(packet: *const c_char) -> Option<&'a [u8]> {
     if packet.is_null() {
         return None;
@@ -2813,6 +3158,24 @@ fn packet_has_header(packet: &str, header: &str) -> bool {
         Some(byte) => *byte == b' ' || *byte == b'^' || *byte == 0,
         None => true,
     }
+}
+
+fn packet_closes_native_windows(direction: PacketDirection, packet: &str) -> bool {
+    match direction {
+        PacketDirection::Sent => packet_has_header(packet, "NoS0577"),
+        PacketDirection::Received => {
+            packet_has_header(packet, "NsTeST") || packet_has_header(packet, "failc")
+        }
+    }
+}
+
+fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
+    if !packet_closes_native_windows(direction, packet) {
+        return;
+    }
+
+    COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();
+    GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
 }
 
 fn community_quest_row_description(row: &CommunityQuestRow) -> &'static str {
@@ -3003,15 +3366,91 @@ pub extern "C" fn arcane_gold_eater_native_window_closed() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_rewrite_sent_packet(packet: *mut c_char) -> i32 {
+    if packet.is_null() {
+        return 0;
+    }
+
+    let Some(raw) = c_string(packet) else {
+        return 0;
+    };
+    let is_nos0577 = packet_has_header(&raw, "NoS0577");
+    let Some(rewritten) = HOST.rewrite_nos0577_attestation(&raw) else {
+        if is_nos0577 {
+            let token_spans = packet_token_spans(&raw);
+            let md5_len = token_spans.get(7).map_or(0, Range::len);
+            if token_spans.len() == 7 {
+                log::warn!("NoS0577 high-level attestation append deferred to transport layer");
+            } else {
+                log::warn!(
+                    "NoS0577 attestation rewrite skipped tokens={} md5_len={}",
+                    token_spans.len(),
+                    md5_len
+                );
+            }
+        }
+        return 0;
+    };
+    if rewritten.len() != raw.len() {
+        if is_nos0577 {
+            log::warn!(
+                "NoS0577 attestation rewrite skipped length mismatch old={} new={}",
+                raw.len(),
+                rewritten.len()
+            );
+        }
+        return 0;
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(rewritten.as_ptr(), packet.cast::<u8>(), rewritten.len());
+    }
+    if is_nos0577 {
+        log::warn!("NoS0577 attestation rewrite applied");
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_rewrite_sent_packet_alloc(packet: *const c_char) -> *mut c_char {
+    if packet.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let Some(raw) = c_string(packet) else {
+        return std::ptr::null_mut();
+    };
+    let Some(rewritten) = HOST.rewrite_nos0577_attestation(&raw) else {
+        return std::ptr::null_mut();
+    };
+    if rewritten == raw {
+        return std::ptr::null_mut();
+    }
+
+    CString::new(rewritten)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_free_rust_c_string(value: *mut c_char) {
+    if !value.is_null() {
+        unsafe {
+            let _ = CString::from_raw(value);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
-    if !should_capture {
-        return;
-    }
     if let Some(packet) = c_string(packet) {
-        HOST.forward_packet(PacketDirection::Sent, packet);
+        close_native_windows_for_screen_packet(PacketDirection::Sent, packet.as_str());
+        if should_capture {
+            HOST.forward_packet(PacketDirection::Sent, packet);
+        }
     }
 }
 
@@ -3024,10 +3463,11 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_gold_eater_state = received_header
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
-    if !should_capture && !is_community_quest_state && !is_gold_eater_state {
-        return;
-    }
     if let Some(packet) = c_string(packet) {
+        close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
+        if !should_capture && !is_community_quest_state && !is_gold_eater_state {
+            return;
+        }
         if should_capture {
             HOST.forward_packet(PacketDirection::Received, packet.clone());
         }
@@ -3037,6 +3477,52 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         if is_gold_eater_state {
             GOLD_EATER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nos0577_attestation_proof_matches_server_format() {
+        let packet =
+            "NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0 0123456789abcdef0123456789abcdef";
+        let spans = packet_token_spans(packet);
+
+        assert_eq!(spans.len(), 8);
+        assert_eq!(
+            nos0577_attestation_proof(packet, &spans, "0011223344556677").as_deref(),
+            Some("f5473ce8758b41fa")
+        );
+    }
+
+    #[test]
+    fn nos0577_attestation_treats_vertical_tab_like_server_space() {
+        let packet =
+            "NoS0577 61757468 install-1 nonce-1 0\x0B1.2.3.4 0 0123456789abcdef0123456789abcdef";
+        let normalized =
+            "NoS0577 61757468 install-1 nonce-1 0 1.2.3.4 0 0123456789abcdef0123456789abcdef";
+        let spans = packet_token_spans(packet);
+        let normalized_spans = packet_token_spans(normalized);
+
+        assert_eq!(spans.len(), 8);
+        assert_eq!(
+            nos0577_attestation_proof(packet, &spans, "0011223344556677"),
+            nos0577_attestation_proof(normalized, &normalized_spans, "0011223344556677")
+        );
+    }
+
+    #[test]
+    fn nos0577_transport_rewrite_appends_missing_attestation_token() {
+        let packet = b"NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0";
+        let rewritten = rewrite_nos0577_transport_plaintext(packet).expect("rewrite");
+        let rewritten = std::str::from_utf8(&rewritten).expect("utf8");
+        let spans = packet_token_spans(rewritten);
+
+        assert_eq!(spans.len(), 8);
+        assert_eq!(&rewritten[spans[0].clone()], "NoS0577");
+        assert_eq!(spans[7].len(), NOS0577_PROOF_HEX_LEN);
     }
 }
 

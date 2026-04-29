@@ -12,9 +12,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow.workspace = true
+hex.workspace = true
 log.workspace = true
 once_cell.workspace = true
 parking_lot.workspace = true
+sha2.workspace = true
 windows-sys.workspace = true
 zeroize.workspace = true
 

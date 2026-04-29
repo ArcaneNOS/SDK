@@ -83,6 +83,7 @@ type SendFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PCSTR, i32, SEND_RECV_FLAGS) -> i32;
 type RecvFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PSTR, i32, SEND_RECV_FLAGS) -> i32;
+pub type SendPlaintextRewriteHook = fn(&[u8]) -> Option<Vec<u8>>;
 static TRANSPORT: Lazy<Mutex<TransportRuntime>> =
     Lazy::new(|| Mutex::new(TransportRuntime::default()));
 pub struct InstalledTransportHooks {
@@ -104,6 +105,7 @@ unsafe impl Sync for InstalledTransportHooks {}
 struct TransportRuntime {
     original_send: Option<SendFn>,
     original_recv: Option<RecvFn>,
+    send_rewrite_hook: Option<SendPlaintextRewriteHook>,
     send_patches: Vec<CallPatch>,
     recv_patches: Vec<CallPatch>,
     connections: HashMap<SOCKET, ConnectionState>,
@@ -204,6 +206,7 @@ fn protocol_mask(index: usize) -> u8 {
 pub fn install_transport_crypto(
     send_wrapper: usize,
     recv_wrapper: usize,
+    send_rewrite_hook: Option<SendPlaintextRewriteHook>,
 ) -> anyhow::Result<InstalledTransportHooks> {
     anyhow::ensure!(send_wrapper != 0, "WinsockSend wrapper address is null");
     anyhow::ensure!(recv_wrapper != 0, "WinsockRecv wrapper address is null");
@@ -246,6 +249,7 @@ pub fn install_transport_crypto(
         let mut runtime = TRANSPORT.lock();
         runtime.original_send = Some(original_send);
         runtime.original_recv = Some(original_recv);
+        runtime.send_rewrite_hook = send_rewrite_hook;
         runtime.connections.clear();
         runtime.send_patches = send_patches;
         runtime.recv_patches = recv_patches;
@@ -734,6 +738,7 @@ fn transport_send_impl(
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
+    let send_rewrite_hook = runtime.send_rewrite_hook;
 
     let connection = runtime
         .connections
@@ -773,6 +778,26 @@ fn transport_send_impl(
     }
 
     let plaintext = unsafe { slice::from_raw_parts(buffer.cast::<u8>(), len as usize) };
+    let rewritten_plaintext;
+    let plaintext = if let Some(rewrite_hook) = send_rewrite_hook {
+        if let Some(candidate) = rewrite_hook(plaintext) {
+            if candidate.len() <= MAX_FRAME_PLAINTEXT {
+                rewritten_plaintext = candidate;
+                rewritten_plaintext.as_slice()
+            } else {
+                log::warn!(
+                    "transport plaintext rewrite ignored oversized candidate old={} new={}",
+                    plaintext.len(),
+                    candidate.len()
+                );
+                plaintext
+            }
+        } else {
+            plaintext
+        }
+    } else {
+        plaintext
+    };
     let frame = connection
         .session
         .as_mut()
@@ -1304,6 +1329,7 @@ fn remove_transport_runtime() {
         let mut runtime = TRANSPORT.lock();
         runtime.original_send = None;
         runtime.original_recv = None;
+        runtime.send_rewrite_hook = None;
         runtime.connections.clear();
         (
             std::mem::take(&mut runtime.send_patches),
