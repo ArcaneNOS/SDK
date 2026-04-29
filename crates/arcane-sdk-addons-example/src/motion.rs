@@ -84,6 +84,15 @@ impl MotionEmoteClient {
         push_byte(buffer, &mut cursor, 0)?;
         CStr::from_bytes_until_nul(&buffer[..cursor]).ok()
     }
+
+    #[cfg(test)]
+    fn format_packet(character_id: i32, motion_id: i32) -> String {
+        let mut packet = [0u8; 64];
+        Self::format_packet_into(&mut packet, character_id, motion_id)
+            .expect("test packet should fit")
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 fn push_bytes(buffer: &mut [u8], cursor: &mut usize, bytes: &[u8]) -> Option<()> {
