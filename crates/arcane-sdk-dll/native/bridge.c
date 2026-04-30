@@ -132,6 +132,15 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
+#define ARCANE_MAP_BOSS_MINIMAP_WIDGET_GLOBAL_RVA 0x0051D17Cu
+#define ARCANE_MAP_BOSS_WIDGET_WIDTH 260
+#define ARCANE_MAP_BOSS_WIDGET_HEIGHT 32
+#define ARCANE_MAP_BOSS_WIDGET_GAP 6
+#define ARCANE_MAP_BOSS_WIDGET_TOP_INSET 3
+#define ARCANE_MAP_BOSS_WIDGET_MIN_LEFT 4
+#define ARCANE_MAP_BOSS_LABEL_PADDING_X 7
+#define ARCANE_MAP_BOSS_LABEL_PADDING_Y 5
+#define ARCANE_MAP_BOSS_TEXT_COLOR 0xFFFFFFFFu
 #define ARCANE_COMMUNITY_QUEST_CARD_DATA_LIST_RVA 0x0038C188u
 #define ARCANE_COMMUNITY_QUEST_CARD_LOOKUP_RVA 0x000D3ACCu
 #define ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET 0x0Cu
@@ -230,6 +239,10 @@ typedef struct ArcaneCommunityQuestRowWidgets
 static ArcaneCommunityQuestRowWidgets g_community_quest_rows[ARCANE_COMMUNITY_QUEST_ROW_COUNT];
 
 static void arcane_community_quest_clear_reward_buff_hover_info(void);
+
+static uintptr_t g_map_boss_widget = 0;
+static uintptr_t g_map_boss_widget_root = 0;
+static uintptr_t g_map_boss_widget_label = 0;
 
 typedef struct ArcaneGoldEaterRewardSlot
 {
@@ -1547,6 +1560,219 @@ static void arcane_community_quest_set_label_color(uintptr_t label, uint32_t col
 
     style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
     *(uint32_t*)(style + 2) = color;
+}
+
+static uint8_t arcane_map_boss_read_minimap_anchor(
+    uintptr_t* out_parent,
+    int16_t* out_left,
+    int16_t* out_top,
+    int16_t* out_right,
+    int16_t* out_bottom)
+{
+    uintptr_t exe_base;
+    uintptr_t minimap;
+    uintptr_t parent;
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+
+    if (out_parent == NULL || out_left == NULL || out_top == NULL || out_right == NULL || out_bottom == NULL)
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    minimap = *(uintptr_t*)(exe_base + ARCANE_MAP_BOSS_MINIMAP_WIDGET_GLOBAL_RVA);
+    if (minimap == 0 || *(uint8_t*)(minimap + 0x18) == 0)
+    {
+        return 0;
+    }
+
+    parent = *(uintptr_t*)(minimap + 0x08);
+    if (parent == 0)
+    {
+        return 0;
+    }
+
+    if (!arcane_community_quest_read_widget_local_rect(minimap, &left, &top, &right, &bottom))
+    {
+        return 0;
+    }
+    if (right <= left || bottom <= top)
+    {
+        return 0;
+    }
+
+    *out_parent = parent;
+    *out_left = (int16_t)left;
+    *out_top = (int16_t)top;
+    *out_right = (int16_t)right;
+    *out_bottom = (int16_t)bottom;
+    return 1;
+}
+
+static void arcane_map_boss_set_cached_widget_visible(uint8_t visible)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, g_map_boss_widget, visible);
+    arcane_native_set_widget_visible(set_visible_fn, g_map_boss_widget_label, visible);
+}
+
+static uintptr_t arcane_create_map_boss_widget(uintptr_t parent_widget)
+{
+    uintptr_t panel;
+    uintptr_t label;
+
+    if (parent_widget == 0)
+    {
+        return 0;
+    }
+    if (g_map_boss_widget != 0 && g_map_boss_widget_root == parent_widget)
+    {
+        return g_map_boss_widget;
+    }
+
+    if (g_map_boss_widget != 0)
+    {
+        arcane_map_boss_set_cached_widget_visible(0);
+    }
+    g_map_boss_widget = 0;
+    g_map_boss_widget_root = 0;
+    g_map_boss_widget_label = 0;
+
+    panel = arcane_community_quest_create_panel(
+        parent_widget,
+        0,
+        0,
+        ARCANE_MAP_BOSS_WIDGET_WIDTH,
+        ARCANE_MAP_BOSS_WIDGET_HEIGHT,
+        ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+    if (panel == 0)
+    {
+        return 0;
+    }
+
+    label = arcane_community_quest_create_label(
+        panel,
+        ARCANE_MAP_BOSS_LABEL_PADDING_X,
+        ARCANE_MAP_BOSS_LABEL_PADDING_Y,
+        ARCANE_MAP_BOSS_WIDGET_WIDTH - ARCANE_MAP_BOSS_LABEL_PADDING_X,
+        ARCANE_MAP_BOSS_WIDGET_HEIGHT - ARCANE_MAP_BOSS_LABEL_PADDING_Y,
+        ARCANE_MAP_BOSS_TEXT_COLOR,
+        "");
+    if (label == 0)
+    {
+        arcane_native_set_widget_visible(
+            arcane_main_module_base() + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA,
+            panel,
+            0);
+        return 0;
+    }
+
+    g_map_boss_widget = panel;
+    g_map_boss_widget_root = parent_widget;
+    g_map_boss_widget_label = label;
+    arcane_map_boss_set_cached_widget_visible(0);
+    return panel;
+}
+
+static uint8_t arcane_sync_map_boss_widget_bounds(void)
+{
+    uintptr_t parent_widget;
+    int16_t minimap_left;
+    int16_t minimap_top;
+    int16_t minimap_right;
+    int16_t minimap_bottom;
+    int16_t widget_left;
+    int16_t widget_top;
+    int16_t widget_right;
+    int16_t widget_bottom;
+
+    if (!arcane_map_boss_read_minimap_anchor(
+            &parent_widget,
+            &minimap_left,
+            &minimap_top,
+            &minimap_right,
+            &minimap_bottom))
+    {
+        return 0;
+    }
+
+    if (arcane_create_map_boss_widget(parent_widget) == 0)
+    {
+        return 0;
+    }
+
+    widget_right = (int16_t)(minimap_left - ARCANE_MAP_BOSS_WIDGET_GAP);
+    widget_left = (int16_t)(widget_right - ARCANE_MAP_BOSS_WIDGET_WIDTH);
+    if (widget_left < ARCANE_MAP_BOSS_WIDGET_MIN_LEFT)
+    {
+        widget_left = ARCANE_MAP_BOSS_WIDGET_MIN_LEFT;
+        widget_right = (int16_t)(widget_left + ARCANE_MAP_BOSS_WIDGET_WIDTH);
+    }
+
+    widget_top = (int16_t)(minimap_top + ARCANE_MAP_BOSS_WIDGET_TOP_INSET);
+    widget_bottom = (int16_t)(widget_top + ARCANE_MAP_BOSS_WIDGET_HEIGHT);
+    arcane_community_quest_set_bounds(
+        g_map_boss_widget,
+        widget_left,
+        widget_top,
+        widget_right,
+        widget_bottom);
+    return 1;
+}
+
+__declspec(dllexport) int arcane_hide_map_boss_widget(void)
+{
+    __try
+    {
+        arcane_map_boss_set_cached_widget_visible(0);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_set_map_boss_widget_text(const char* text, int visible)
+{
+    __try
+    {
+        if (visible == 0 || text == NULL || text[0] == '\0')
+        {
+            return arcane_hide_map_boss_widget();
+        }
+
+        if (!arcane_sync_map_boss_widget_bounds())
+        {
+            return 0;
+        }
+
+        arcane_community_quest_assign_label_text(g_map_boss_widget_label, text);
+        arcane_map_boss_set_cached_widget_visible(1);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
 }
 
 static uintptr_t arcane_community_quest_create_reward_slot(

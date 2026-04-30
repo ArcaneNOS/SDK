@@ -177,6 +177,8 @@ static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
     Lazy::new(CommunityQuestNativeRuntimeState::default);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
+static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
+    Lazy::new(MapBossWidgetNativeRuntimeState::default);
 static WING_DISPLAY_RUNTIME: Lazy<WingDisplayRuntimeState> =
     Lazy::new(WingDisplayRuntimeState::default);
 static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::default);
@@ -997,6 +999,113 @@ impl GoldEaterNativeRuntimeState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MapBossWidgetPacket {
+    Show { text: String },
+    Hide,
+}
+
+impl MapBossWidgetPacket {
+    fn decode(packet: &str) -> anyhow::Result<Self> {
+        let mut cursor = 0usize;
+        let header = read_space_delimited_field(packet, &mut cursor)
+            .ok_or_else(|| anyhow::anyhow!("missing map boss packet header"))?;
+        anyhow::ensure!(header == "ark_boss", "expected ark_boss packet");
+
+        let current_or_command = read_space_delimited_field(packet, &mut cursor)
+            .ok_or_else(|| anyhow::anyhow!("missing map boss packet command"))?;
+        if matches_ignore_ascii_case(current_or_command, "hide")
+            || matches_ignore_ascii_case(current_or_command, "clear")
+        {
+            return Ok(Self::Hide);
+        }
+
+        let current = current_or_command
+            .parse::<i32>()
+            .map_err(|error| anyhow::anyhow!("invalid map boss current value: {error}"))?
+            .max(0);
+        let target = read_space_delimited_field(packet, &mut cursor)
+            .ok_or_else(|| anyhow::anyhow!("missing map boss target value"))?
+            .parse::<i32>()
+            .map_err(|error| anyhow::anyhow!("invalid map boss target value: {error}"))?;
+        if target <= 0 {
+            return Ok(Self::Hide);
+        }
+
+        let current = current.min(target);
+        let template = trim_ascii_whitespace(&packet[cursor..]);
+        let text = if template.is_empty() {
+            format!("Kill {current}/{target} mobs before next boss")
+        } else {
+            format_map_boss_template(template, current, target)
+        };
+
+        Ok(Self::Show { text })
+    }
+}
+
+#[derive(Default)]
+struct MapBossWidgetNativeRuntimeState {
+    active: AtomicBool,
+    text: ParkingMutex<String>,
+}
+
+impl MapBossWidgetNativeRuntimeState {
+    fn handle_recv_packet(&self, packet: &str) {
+        if packet_has_header(packet, "mapout") {
+            self.clear();
+            return;
+        }
+        if !packet_has_header(packet, "ark_boss") {
+            return;
+        }
+
+        match MapBossWidgetPacket::decode(packet) {
+            Ok(MapBossWidgetPacket::Show { text }) => self.show(text),
+            Ok(MapBossWidgetPacket::Hide) => self.clear(),
+            Err(error) => {
+                log::warn!("Map boss widget ignored malformed ark_boss packet: {error:#}")
+            }
+        }
+    }
+
+    fn show(&self, text: String) {
+        {
+            let mut current = self.text.lock();
+            current.clear();
+            current.push_str(&text);
+        }
+        self.active.store(true, Ordering::Release);
+        self.sync();
+    }
+
+    fn clear(&self) {
+        self.active.store(false, Ordering::Release);
+        self.text.lock().clear();
+        unsafe {
+            let _ = arcane_hide_map_boss_widget();
+        }
+    }
+
+    fn sync(&self) {
+        if !self.active.load(Ordering::Acquire) {
+            return;
+        }
+
+        let text = self.text.lock().clone();
+        if text.is_empty() {
+            return;
+        }
+        let Ok(text) = CString::new(text.replace('\0', " ")) else {
+            return;
+        };
+
+        unsafe {
+            let _ = arcane_set_map_boss_widget_text(text.as_ptr(), 1);
+        }
+    }
+}
+
 #[derive(Default)]
 struct WingDisplayRuntimeState {
     catalog: RuntimeSnapshotCell<WingDisplayCatalog>,
@@ -1156,6 +1265,8 @@ unsafe extern "C" {
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
     fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
+    fn arcane_set_map_boss_widget_text(text: *const c_char, visible: i32) -> i32;
+    fn arcane_hide_map_boss_widget() -> i32;
     fn arcane_handle_community_quest_window_mouse_message(
         message: u32,
         mouse_x: i32,
@@ -2815,6 +2926,7 @@ fn should_install_packet_hooks(config: &SdkConfig) -> bool {
         || config.features.battle_pass.enabled
         || config.features.community_quests.enabled
         || config.features.raid_list.enabled
+        || config.features.ui.enabled
         || config.addons.ranked_widget.enabled
         || config.addons.motion_emote.enabled
 }
@@ -3160,6 +3272,39 @@ fn packet_has_header(packet: &str, header: &str) -> bool {
     }
 }
 
+fn read_space_delimited_field<'a>(packet: &'a str, cursor: &mut usize) -> Option<&'a str> {
+    while *cursor < packet.len() && packet.as_bytes()[*cursor] == b' ' {
+        *cursor += 1;
+    }
+    if *cursor >= packet.len() {
+        return None;
+    }
+
+    let end = packet[*cursor..]
+        .find(' ')
+        .map(|offset| *cursor + offset)
+        .unwrap_or(packet.len());
+    let field = &packet[*cursor..end];
+    *cursor = if end < packet.len() { end + 1 } else { end };
+    Some(field)
+}
+
+fn trim_ascii_whitespace(value: &str) -> &str {
+    value.trim_matches(|character: char| character.is_ascii_whitespace())
+}
+
+fn matches_ignore_ascii_case(value: &str, expected: &str) -> bool {
+    value.eq_ignore_ascii_case(expected)
+}
+
+fn format_map_boss_template(template: &str, current: i32, target: i32) -> String {
+    template
+        .replace("{current}", &current.to_string())
+        .replace("{target}", &target.to_string())
+        .replace("{x}", &current.to_string())
+        .replace("{y}", &target.to_string())
+}
+
 fn packet_closes_native_windows(direction: PacketDirection, packet: &str) -> bool {
     match direction {
         PacketDirection::Sent => packet_has_header(packet, "NoS0577"),
@@ -3176,6 +3321,7 @@ fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &s
 
     COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();
     GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
+    MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
 }
 
 fn community_quest_row_description(row: &CommunityQuestRow) -> &'static str {
@@ -3444,6 +3590,7 @@ pub extern "C" fn arcane_free_rust_c_string(value: *mut c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+    MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
     if let Some(packet) = c_string(packet) {
@@ -3457,15 +3604,22 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+    MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
 
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
     let is_gold_eater_state = received_header
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
+    let is_map_boss_widget_state =
+        received_header.is_some_and(|header| header == b"ark_boss" || header == b"mapout");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = c_string(packet) {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
-        if !should_capture && !is_community_quest_state && !is_gold_eater_state {
+        if !should_capture
+            && !is_community_quest_state
+            && !is_gold_eater_state
+            && !is_map_boss_widget_state
+        {
             return;
         }
         if should_capture {
@@ -3476,6 +3630,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_gold_eater_state {
             GOLD_EATER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_map_boss_widget_state {
+            MAP_BOSS_WIDGET_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
     }
 }
@@ -3523,6 +3680,42 @@ mod tests {
         assert_eq!(spans.len(), 8);
         assert_eq!(&rewritten[spans[0].clone()], "NoS0577");
         assert_eq!(spans[7].len(), NOS0577_PROOF_HEX_LEN);
+    }
+
+    #[test]
+    fn map_boss_widget_packet_formats_default_text() {
+        let update =
+            MapBossWidgetPacket::decode("ark_boss 7 20").expect("boss widget packet should parse");
+
+        assert_eq!(
+            update,
+            MapBossWidgetPacket::Show {
+                text: "Kill 7/20 mobs before next boss".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn map_boss_widget_packet_supports_custom_template() {
+        let update = MapBossWidgetPacket::decode(
+            "ark_boss 3 12 Defeat {current}/{target} monsters to call the boss",
+        )
+        .expect("boss widget packet should parse");
+
+        assert_eq!(
+            update,
+            MapBossWidgetPacket::Show {
+                text: "Defeat 3/12 monsters to call the boss".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn map_boss_widget_packet_hides_explicitly() {
+        let update =
+            MapBossWidgetPacket::decode("ark_boss hide").expect("boss widget packet should parse");
+
+        assert_eq!(update, MapBossWidgetPacket::Hide);
     }
 }
 
