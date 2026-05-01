@@ -4,7 +4,7 @@ expected_executable_name = "localhost.exe"
 [logging]
 path = "arcane-sdk.log"
 level = "info"
-console_enabled = true
+console_enabled = false
 
 [features.character]
 enabled = true

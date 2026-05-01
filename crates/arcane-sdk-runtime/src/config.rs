@@ -443,6 +443,15 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_payload_config_keeps_console_disabled() {
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/arcane-sdk.toml");
+        let config = SdkConfig::load(config_path).expect("checked-in SDK config should parse");
+
+        assert!(!config.logging.console_enabled);
+    }
+
+    #[test]
     fn security_defaults_include_hardening_blocklist() {
         let config = SdkConfig::default();
         assert!(config.security.block_debugger);

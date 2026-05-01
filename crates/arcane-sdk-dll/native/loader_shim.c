@@ -144,7 +144,7 @@ static int arcane_config_path(char* buffer, DWORD buffer_len)
 
 static int arcane_read_console_enabled_from_config(void)
 {
-    return 1;
+    return 0;
 }
 
 static int arcane_should_enable_console(void)
