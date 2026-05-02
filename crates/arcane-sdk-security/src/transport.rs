@@ -18,8 +18,8 @@ use windows_sys::Win32::Networking::WinSock::{
     TIMEVAL, WSAEWOULDBLOCK, WSAGetLastError, WSASetLastError, getpeername, getsockname, select,
 };
 use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAKEY_BLOB,
-    BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_SHA256_ALGORITHM,
+    BCRYPT_KEY_HANDLE, BCRYPT_OAEP_PADDING_INFO, BCRYPT_PAD_OAEP, BCRYPT_RSA_ALGORITHM,
+    BCRYPT_RSAKEY_BLOB, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_SHA256_ALGORITHM,
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptEncrypt,
     BCryptGenRandom, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
 };
@@ -37,6 +37,7 @@ const CLIENT_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x57, 0x36];
 const HANDSHAKE_ACK: &[u8; 4] = &[0x3B, 0x31, 0x55, 0x36];
 const SERVER_HELLO_SIZE: usize = 4 + 32 + 64;
 const CLIENT_HELLO_SIZE: usize = 4 + 256;
+const HANDSHAKE_IO_TIMEOUT_SECONDS: i32 = 15;
 const HKDF_SALT: &[u8] = &[
     0x3B, 0x17, 0x77, 0x66, 0x58, 0x44, 0x84, 0xB1, 0x93, 0xF3, 0xFF, 0xCF, 0xC1, 0x2B, 0x3C, 0x56,
     0x1C, 0x26,
@@ -106,6 +107,8 @@ struct TransportRuntime {
     original_send: Option<SendFn>,
     original_recv: Option<RecvFn>,
     send_rewrite_hook: Option<SendPlaintextRewriteHook>,
+    rsa_key: Option<BCryptKey>,
+    rsa_algorithm: Option<BCryptAlgorithm>,
     send_patches: Vec<CallPatch>,
     recv_patches: Vec<CallPatch>,
     connections: HashMap<SOCKET, ConnectionState>,
@@ -172,6 +175,9 @@ enum BufferedFrameState {
 struct BCryptAlgorithm(windows_sys::Win32::Security::Cryptography::BCRYPT_ALG_HANDLE);
 struct BCryptKey(windows_sys::Win32::Security::Cryptography::BCRYPT_KEY_HANDLE);
 
+unsafe impl Send for BCryptAlgorithm {}
+unsafe impl Send for BCryptKey {}
+
 struct GeneratedEcdhKey {
     secret: EphemeralSecret,
     public_xy: [u8; 64],
@@ -213,6 +219,9 @@ pub fn install_transport_crypto(
 
     remove_transport_runtime();
 
+    let (rsa_algorithm, rsa_key) =
+        import_rsa_public_key().context("failed importing transport RSA public key")?;
+
     let (send_patches, real_send) = patch_known_callsites(
         send_wrapper,
         SEND_WRAPPER_CALL_OFFSETS,
@@ -250,6 +259,8 @@ pub fn install_transport_crypto(
         runtime.original_send = Some(original_send);
         runtime.original_recv = Some(original_recv);
         runtime.send_rewrite_hook = send_rewrite_hook;
+        runtime.rsa_algorithm = Some(rsa_algorithm);
+        runtime.rsa_key = Some(rsa_key);
         runtime.connections.clear();
         runtime.send_patches = send_patches;
         runtime.recv_patches = recv_patches;
@@ -738,6 +749,11 @@ fn transport_send_impl(
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
+    let rsa_key = runtime
+        .rsa_key
+        .as_ref()
+        .map(|key| key.0)
+        .context("transport RSA key is not initialized")?;
     let send_rewrite_hook = runtime.send_rewrite_hook;
 
     let connection = runtime
@@ -757,6 +773,7 @@ fn transport_send_impl(
                 socket,
                 original_send,
                 original_recv,
+                rsa_key,
                 Some(server_hello),
             )
             .context("failed restarting transport session after a fresh server hello")?;
@@ -765,9 +782,14 @@ fn transport_send_impl(
 
     if !connection.handshake_done {
         log::info!("Rust transport handshake start for send socket=0x{socket:08X}");
-        if let Err(error) =
-            perform_handshake(connection, socket, original_send, original_recv, None)
-        {
+        if let Err(error) = perform_handshake(
+            connection,
+            socket,
+            original_send,
+            original_recv,
+            rsa_key,
+            None,
+        ) {
             connection.clear_crypto();
             anyhow::bail!("send-side handshake failed: {error:#}");
         }
@@ -825,6 +847,11 @@ fn transport_recv_impl(
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
+    let rsa_key = runtime
+        .rsa_key
+        .as_ref()
+        .map(|key| key.0)
+        .context("transport RSA key is not initialized")?;
 
     if (flags != 0 && flags != MSG_PEEK) || len <= 0 || buffer.is_null() {
         return Ok(unsafe { original_recv(socket, buffer, len, flags) });
@@ -880,6 +907,7 @@ fn transport_recv_impl(
                 socket,
                 original_send,
                 original_recv,
+                rsa_key,
                 Some(server_hello),
             )
             .context("failed completing handshake from a buffered server hello")?;
@@ -962,6 +990,7 @@ fn perform_handshake(
     socket: SOCKET,
     original_send: SendFn,
     original_recv: RecvFn,
+    rsa_key: BCRYPT_KEY_HANDLE,
     initial_server_hello: Option<[u8; SERVER_HELLO_SIZE]>,
 ) -> anyhow::Result<()> {
     let mut server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
@@ -1000,7 +1029,7 @@ fn perform_handshake(
     payload[32..64].copy_from_slice(&server_challenge);
     payload[64..128].copy_from_slice(&ecdh_key.public_xy);
 
-    let mut ciphertext = rsa_encrypt_payload(&payload)?;
+    let mut ciphertext = rsa_encrypt_payload(&payload, rsa_key)?;
     let mut handshake = [0u8; CLIENT_HELLO_SIZE];
     handshake[..client_hello_magic.len()].copy_from_slice(&client_hello_magic);
     handshake[4..].copy_from_slice(&ciphertext);
@@ -1157,7 +1186,7 @@ fn generate_session_random() -> anyhow::Result<[u8; 32]> {
     Ok(output)
 }
 
-fn rsa_encrypt_payload(payload: &[u8; 128]) -> anyhow::Result<[u8; 256]> {
+fn import_rsa_public_key() -> anyhow::Result<(BCryptAlgorithm, BCryptKey)> {
     let algorithm = open_algorithm(BCRYPT_RSA_ALGORITHM)?;
 
     let blob_len = size_of::<BCRYPT_RSAKEY_BLOB>() + RSA_EXPONENT.len() + RSA_MODULUS.len();
@@ -1187,9 +1216,12 @@ fn rsa_encrypt_payload(payload: &[u8; 128]) -> anyhow::Result<[u8; 256]> {
             0,
         )
     };
+    blob.zeroize();
     ensure_status(status, "BCryptImportKeyPair(RSA)")?;
-    let key = BCryptKey(key);
+    Ok((algorithm, BCryptKey(key)))
+}
 
+fn rsa_encrypt_payload(payload: &[u8; 128], key: BCRYPT_KEY_HANDLE) -> anyhow::Result<[u8; 256]> {
     let mut padding = BCRYPT_OAEP_PADDING_INFO {
         pszAlgId: BCRYPT_SHA256_ALGORITHM,
         pbLabel: null_mut(),
@@ -1200,7 +1232,7 @@ fn rsa_encrypt_payload(payload: &[u8; 128]) -> anyhow::Result<[u8; 256]> {
     let mut written = 0u32;
     let status = unsafe {
         BCryptEncrypt(
-            key.0,
+            key,
             payload.as_ptr(),
             payload.len() as u32,
             (&mut padding as *mut BCRYPT_OAEP_PADDING_INFO).cast(),
@@ -1218,7 +1250,6 @@ fn rsa_encrypt_payload(payload: &[u8; 128]) -> anyhow::Result<[u8; 256]> {
         "unexpected RSA ciphertext length"
     );
 
-    blob.zeroize();
     Ok(ciphertext)
 }
 
@@ -1331,6 +1362,8 @@ fn remove_transport_runtime() {
         runtime.original_recv = None;
         runtime.send_rewrite_hook = None;
         runtime.connections.clear();
+        runtime.rsa_key = None;
+        runtime.rsa_algorithm = None;
         (
             std::mem::take(&mut runtime.send_patches),
             std::mem::take(&mut runtime.recv_patches),
@@ -1381,10 +1414,23 @@ fn send_all(original_send: SendFn, socket: SOCKET, data: &[u8]) -> anyhow::Resul
     while sent < data.len() {
         let result =
             unsafe { original_send(socket, data[sent..].as_ptr(), (data.len() - sent) as i32, 0) };
-        if result <= 0 {
+        if result > 0 {
+            sent += result as usize;
+            continue;
+        }
+
+        if result == 0 {
             return Ok(false);
         }
-        sent += result as usize;
+
+        let wsa_error = unsafe { WSAGetLastError() };
+        if wsa_error == WSAEWOULDBLOCK {
+            if wait_for_write(socket, HANDSHAKE_IO_TIMEOUT_SECONDS)? {
+                continue;
+            }
+        }
+
+        return Ok(false);
     }
     Ok(true)
 }
@@ -1392,7 +1438,7 @@ fn send_all(original_send: SendFn, socket: SOCKET, data: &[u8]) -> anyhow::Resul
 fn recv_exact(original_recv: RecvFn, socket: SOCKET, buffer: &mut [u8]) -> anyhow::Result<bool> {
     let mut total = 0usize;
     while total < buffer.len() {
-        if !wait_for_read(socket, 5)? {
+        if !wait_for_read(socket, HANDSHAKE_IO_TIMEOUT_SECONDS)? {
             return Ok(false);
         }
 
@@ -1431,6 +1477,23 @@ fn wait_for_read(socket: SOCKET, timeout_seconds: i32) -> anyhow::Result<bool> {
     let ready = unsafe { select(0, &mut readfds, null_mut(), null_mut(), &timeout) };
     if ready == SOCKET_ERROR {
         anyhow::bail!("select() failed while waiting for handshake traffic");
+    }
+
+    Ok(ready > 0)
+}
+
+fn wait_for_write(socket: SOCKET, timeout_seconds: i32) -> anyhow::Result<bool> {
+    let mut writefds = FD_SET::default();
+    writefds.fd_count = 1;
+    writefds.fd_array[0] = socket;
+    let timeout = TIMEVAL {
+        tv_sec: timeout_seconds,
+        tv_usec: 0,
+    };
+
+    let ready = unsafe { select(0, null_mut(), &mut writefds, null_mut(), &timeout) };
+    if ready == SOCKET_ERROR {
+        anyhow::bail!("select() failed while waiting for handshake send readiness");
     }
 
     Ok(ready > 0)
