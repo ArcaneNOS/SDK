@@ -89,6 +89,7 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA 0x0007CA0Cu
 #define ARCANE_COMMUNITY_QUEST_GET_MOUSE_POSITION_RVA 0x0007A874u
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA 0x0051D32Cu
+#define ARCANE_CLIENT_MODAL_UI_STATE_RVA 0x0032545Cu
 #define ARCANE_COMMUNITY_QUEST_BATTLE_PASS_BUTTON_OFFSET 0xC8u
 #define ARCANE_COMMUNITY_QUEST_BUTTON_LEFT 32
 #define ARCANE_COMMUNITY_QUEST_BUTTON_TOP 1
@@ -269,6 +270,7 @@ static uintptr_t g_gold_eater_cost_label = 0;
 static uint8_t g_gold_eater_window_dragging = 0;
 static int16_t g_gold_eater_window_drag_offset_x = 0;
 static int16_t g_gold_eater_window_drag_offset_y = 0;
+static uint8_t g_gold_eater_client_modal_active = 0;
 static uint32_t g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
 static ArcaneGoldEaterRewardSlot g_gold_eater_rewards[ARCANE_GOLD_EATER_REWARD_COUNT];
 static const uint16_t g_gold_eater_wheel_image_descriptor[4] = {
@@ -312,6 +314,45 @@ static void arcane_gold_eater_format_gold(uint32_t cost, char* buffer, size_t bu
 static uintptr_t arcane_main_module_base(void)
 {
     return (uintptr_t)GetModuleHandleW(NULL);
+}
+
+static void arcane_gold_eater_set_client_modal_state(uint8_t active)
+{
+    uintptr_t exe_base;
+    uintptr_t modal_state_fn;
+
+    if ((active != 0) == (g_gold_eater_client_modal_active != 0))
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    modal_state_fn = exe_base + ARCANE_CLIENT_MODAL_UI_STATE_RVA;
+    if (active != 0)
+    {
+        __asm
+        {
+            mov dl, 0x1
+            xor eax, eax
+            call modal_state_fn
+        }
+        g_gold_eater_client_modal_active = 1;
+        return;
+    }
+
+    __asm
+    {
+        mov dl, 0x1
+        xor eax, eax
+        mov al, 0x1
+        call modal_state_fn
+    }
+    g_gold_eater_client_modal_active = 0;
 }
 
 static uint8_t arcane_read_current_custom_emote_id(void)
@@ -2947,6 +2988,11 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
         if (visible == 0)
         {
             g_gold_eater_window_dragging = 0;
+            arcane_gold_eater_set_client_modal_state(0);
+        }
+        else
+        {
+            arcane_gold_eater_set_client_modal_state(1);
         }
         return 1;
     }
@@ -2964,14 +3010,18 @@ __declspec(dllexport) int arcane_hide_existing_gold_eater_window(void)
     __try
     {
         exe_base = arcane_main_module_base();
-        if (exe_base == 0 || g_gold_eater_window == 0)
+        if (exe_base == 0)
         {
             return 0;
         }
 
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_window, 0);
+        if (g_gold_eater_window != 0)
+        {
+            set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+            arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_window, 0);
+        }
         g_gold_eater_window_dragging = 0;
+        arcane_gold_eater_set_client_modal_state(0);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
