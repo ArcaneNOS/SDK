@@ -272,6 +272,8 @@ pub struct UiFeatureConfig {
     pub login_layout_enabled: bool,
     #[serde(default = "default_enabled")]
     pub standard_info_resize_enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub upgrade_bar_timing_enabled: bool,
 }
 
 impl Default for UiFeatureConfig {
@@ -280,6 +282,7 @@ impl Default for UiFeatureConfig {
             enabled: true,
             login_layout_enabled: true,
             standard_info_resize_enabled: true,
+            upgrade_bar_timing_enabled: true,
         }
     }
 }

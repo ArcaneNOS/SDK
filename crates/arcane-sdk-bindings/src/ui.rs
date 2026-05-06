@@ -72,6 +72,14 @@ const SYMBOL_CHAR_INFO_RIGHT_PANEL_X: &[u8] = &[
     0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xEC, 0xF8, 0x93, 0xBF, 0x5E, 0x5D, 0x01, 0x2D,
     0xC3, 0xD5, 0xC4,
 ];
+const UPGRADE_GURI_BAR_EXPECTED_MS: u32 = 5_000;
+const UPGRADE_GURI_BAR_DESIRED_MS: u32 = 1_000;
+const UPGRADE_GURI_BAR_SCAN_BACK: usize = 0x200;
+const UPGRADE_GURI_PACKET_LITERAL: &[u8] = &[
+    0x06, 0x00, 0x00, 0x00, b'u', b'p', b'_', b'g', b'r', b' ', 0x00, 0x00,
+];
+const UPGRADE_GURI_DURATION_PREFIX: &[u8] = &[0x6A, 0xFE, 0x68];
+const UPGRADE_GURI_DURATION_SUFFIX: &[u8] = &[0x68, 0x52, 0x09, 0x00, 0x00];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
@@ -165,6 +173,19 @@ pub struct StandardInfoPatchResult {
 pub struct CharacterCreationBadgeLiteralPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpgradeGuriBarDurationPatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+    pub desired_ms: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct UpgradeGuriBarDurationPatchOffsets {
+    patch_offsets: Vec<usize>,
+    already_patched_count: usize,
 }
 
 #[derive(Clone)]
@@ -578,6 +599,122 @@ impl CharacterCreationBindings {
             .chain(std::iter::once(0))
             .collect::<Vec<_>>()
     }
+}
+
+#[derive(Clone)]
+pub struct UpgradeGuriBarTimingBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl UpgradeGuriBarTimingBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn patch_upgrade_guri_bar_duration(&self) -> Option<UpgradeGuriBarDurationPatchResult> {
+        self.patch_upgrade_guri_bar_duration_ms(UPGRADE_GURI_BAR_DESIRED_MS)
+    }
+
+    pub fn patch_upgrade_guri_bar_duration_ms(
+        &self,
+        desired_ms: u32,
+    ) -> Option<UpgradeGuriBarDurationPatchResult> {
+        let base_address = self.client.executable.base_address;
+        let image = self
+            .client
+            .image_slice(base_address, self.client.executable.image_size as usize)?;
+        let scan = find_upgrade_guri_bar_duration_patch_offsets(image, desired_ms);
+        if scan.patch_offsets.is_empty() && scan.already_patched_count == 0 {
+            return None;
+        }
+
+        let mut patched_count = 0usize;
+        let mut already_patched_count = scan.already_patched_count;
+        for offset in scan.patch_offsets {
+            let address = base_address + offset;
+            let current = self.client.try_read_value::<u32>(address)?;
+            if current == desired_ms {
+                already_patched_count += 1;
+                continue;
+            }
+            if current != UPGRADE_GURI_BAR_EXPECTED_MS {
+                return None;
+            }
+            if !unsafe { patch_memory(address, &desired_ms.to_le_bytes()) } {
+                return None;
+            }
+            patched_count += 1;
+        }
+
+        Some(UpgradeGuriBarDurationPatchResult {
+            patched_count,
+            already_patched_count,
+            desired_ms,
+        })
+    }
+}
+
+fn find_upgrade_guri_bar_duration_patch_offsets(
+    image: &[u8],
+    desired_ms: u32,
+) -> UpgradeGuriBarDurationPatchOffsets {
+    let mut result = UpgradeGuriBarDurationPatchOffsets::default();
+    let mut cursor = 0usize;
+    let pattern_len =
+        UPGRADE_GURI_DURATION_PREFIX.len() + size_of::<u32>() + UPGRADE_GURI_DURATION_SUFFIX.len();
+
+    while let Some(relative_literal_offset) =
+        find_next_subslice(&image[cursor..], UPGRADE_GURI_PACKET_LITERAL)
+    {
+        let literal_offset = cursor + relative_literal_offset;
+        if literal_offset >= pattern_len {
+            let window_start = literal_offset.saturating_sub(UPGRADE_GURI_BAR_SCAN_BACK);
+            let window_end = literal_offset - pattern_len;
+            for candidate in window_start..=window_end {
+                if image.get(candidate..candidate + UPGRADE_GURI_DURATION_PREFIX.len())
+                    != Some(UPGRADE_GURI_DURATION_PREFIX)
+                {
+                    continue;
+                }
+
+                let immediate_offset = candidate + UPGRADE_GURI_DURATION_PREFIX.len();
+                let suffix_offset = immediate_offset + size_of::<u32>();
+                if image.get(suffix_offset..suffix_offset + UPGRADE_GURI_DURATION_SUFFIX.len())
+                    != Some(UPGRADE_GURI_DURATION_SUFFIX)
+                {
+                    continue;
+                }
+
+                let current_ms = u32::from_le_bytes([
+                    image[immediate_offset],
+                    image[immediate_offset + 1],
+                    image[immediate_offset + 2],
+                    image[immediate_offset + 3],
+                ]);
+                if current_ms == desired_ms {
+                    result.already_patched_count += 1;
+                } else if current_ms == UPGRADE_GURI_BAR_EXPECTED_MS {
+                    result.patch_offsets.push(immediate_offset);
+                }
+            }
+        }
+
+        cursor = literal_offset + UPGRADE_GURI_PACKET_LITERAL.len();
+    }
+
+    result.patch_offsets.sort_unstable();
+    result.patch_offsets.dedup();
+    result
+}
+
+fn find_next_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2505,4 +2642,39 @@ unsafe fn patch_memory(address: usize, bytes: &[u8]) -> bool {
         )
     };
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_guri_bar_scan_finds_expected_duration_before_up_gr_literal() {
+        let mut image = vec![0x90; 32];
+        let expected_offset = image.len() + 3;
+        image.extend_from_slice(&[
+            0x6A, 0xFE, 0x68, 0x88, 0x13, 0x00, 0x00, 0x68, 0x52, 0x09, 0x00, 0x00,
+        ]);
+        image.extend_from_slice(&[0x90; 64]);
+        image.extend_from_slice(&[
+            0x06, 0x00, 0x00, 0x00, b'u', b'p', b'_', b'g', b'r', b' ', 0x00, 0x00,
+        ]);
+
+        let scan = find_upgrade_guri_bar_duration_patch_offsets(&image, 1_000);
+
+        assert_eq!(scan.patch_offsets, vec![expected_offset]);
+        assert_eq!(scan.already_patched_count, 0);
+    }
+
+    #[test]
+    fn upgrade_guri_bar_scan_does_not_match_unrelated_duration_without_up_gr_literal() {
+        let image = [
+            0x6A, 0xFE, 0x68, 0x88, 0x13, 0x00, 0x00, 0x68, 0x52, 0x09, 0x00, 0x00,
+        ];
+
+        let scan = find_upgrade_guri_bar_duration_patch_offsets(&image, 1_000);
+
+        assert!(scan.patch_offsets.is_empty());
+        assert_eq!(scan.already_patched_count, 0);
+    }
 }

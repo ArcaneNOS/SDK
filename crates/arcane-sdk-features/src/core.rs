@@ -1,6 +1,6 @@
 use arcane_sdk_bindings::{
     LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
-    VerifiedClient,
+    UpgradeGuriBarTimingBindings, VerifiedClient,
 };
 use arcane_sdk_runtime::{
     DiscordFeatureConfig, GameContext, UiFeatureConfig,
@@ -18,6 +18,7 @@ const CHARACTER_REFRESH_KEY: &str = "character.refresh";
 const MAP_REFRESH_KEY: &str = "map.refresh";
 const LOGIN_LAYOUT_PATCH_KEY: &str = "ui.login_layout.patch";
 const STANDARD_INFO_PATCH_KEY: &str = "ui.standard_info.patch";
+const UPGRADE_GURI_BAR_TIMING_PATCH_KEY: &str = "ui.upgrade_guri_bar_timing.patch";
 const EMBEDDED_ROLE_COLOR_CONFIG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_role_color_config.bin"));
 const EMBEDDED_WING_CONFIG: &[u8] =
@@ -676,11 +677,18 @@ struct StandardInfoFeatureState {
     last_widget_address: Option<usize>,
 }
 
+#[derive(Default)]
+struct UpgradeGuriBarTimingFeatureState {
+    bindings: Option<UpgradeGuriBarTimingBindings>,
+    patch_applied: bool,
+}
+
 pub struct UiFeature {
     config: UiFeatureConfig,
     state: UiState,
     login_layout: LoginLayoutFeatureState,
     standard_info: StandardInfoFeatureState,
+    upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState,
 }
 
 impl UiFeature {
@@ -690,6 +698,7 @@ impl UiFeature {
             state: UiState::default(),
             login_layout: LoginLayoutFeatureState::default(),
             standard_info: StandardInfoFeatureState::default(),
+            upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState::default(),
         }
     }
 
@@ -769,6 +778,36 @@ impl UiFeature {
         }
         self.standard_info.last_widget_address = Some(result.widget_address);
     }
+
+    fn apply_upgrade_guri_bar_timing_patch(&mut self) {
+        if !self.config.upgrade_bar_timing_enabled || self.upgrade_guri_bar_timing.patch_applied {
+            return;
+        }
+
+        let Some(bindings) = &self.upgrade_guri_bar_timing.bindings else {
+            return;
+        };
+
+        let Some(result) = bindings.patch_upgrade_guri_bar_duration() else {
+            log::warn!("Upgrade guri bar timing patch target not found");
+            return;
+        };
+
+        if result.patched_count > 0 {
+            log::info!(
+                "Upgrade guri bar timing patched to {}ms at {} location(s)",
+                result.desired_ms,
+                result.patched_count
+            );
+        } else {
+            log::info!(
+                "Upgrade guri bar timing already patched to {}ms at {} location(s)",
+                result.desired_ms,
+                result.already_patched_count
+            );
+        }
+        self.upgrade_guri_bar_timing.patch_applied = true;
+    }
 }
 
 impl Feature for UiFeature {
@@ -798,6 +837,11 @@ impl Feature for UiFeature {
             self.standard_info.bindings = Some(bindings);
             ctx.schedule_in(STANDARD_INFO_PATCH_KEY, Duration::ZERO)?;
         }
+        if self.config.upgrade_bar_timing_enabled {
+            self.upgrade_guri_bar_timing.bindings =
+                Some(UpgradeGuriBarTimingBindings::new(ctx.client().clone()));
+            ctx.schedule_in(UPGRADE_GURI_BAR_TIMING_PATCH_KEY, Duration::ZERO)?;
+        }
         ctx.register_service(self.state.clone());
         Ok(())
     }
@@ -825,6 +869,15 @@ impl Feature for UiFeature {
         {
             self.apply_standard_info_patch();
         }
+        if self.config.upgrade_bar_timing_enabled
+            && matches!(
+                event,
+                SdkEvent::Lifecycle(LifecycleEvent::RuntimeStarted)
+                    | SdkEvent::Lifecycle(LifecycleEvent::RuntimeReady)
+            )
+        {
+            self.apply_upgrade_guri_bar_timing_patch();
+        }
         Ok(())
     }
 
@@ -838,6 +891,9 @@ impl Feature for UiFeature {
             self.apply_standard_info_patch();
             ctx.scheduler()
                 .schedule_in(work.clone(), standard_info_patch_interval())?;
+        }
+        if work.key == UPGRADE_GURI_BAR_TIMING_PATCH_KEY && self.config.upgrade_bar_timing_enabled {
+            self.apply_upgrade_guri_bar_timing_patch();
         }
         Ok(())
     }
