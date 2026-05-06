@@ -188,6 +188,8 @@ static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_return = 0;
 static uintptr_t g_standard_info_ctor_original = 0;
+static uintptr_t g_quickslot_mount_inventory_qset_return = 0;
+static uintptr_t g_quickslot_mount_inventory_reject_return = 0;
 static uintptr_t g_wing_pre_out_of_range = 0;
 static uintptr_t g_wing_pre_jump_table = 0;
 static uintptr_t g_wing_tail_success = 0;
@@ -686,6 +688,40 @@ __declspec(dllexport) int arcane_native_assign_ansi_string(
         mov eax, destination
         mov edx, delphi_text
         call call_addr
+    }
+
+    return 1;
+}
+
+__declspec(dllexport) int arcane_update_ftpt_gauge(
+    void* set_max_addr,
+    void* set_value_addr,
+    uintptr_t gauge,
+    int32_t current,
+    int32_t max)
+{
+    if (set_max_addr == NULL || set_value_addr == NULL || gauge == 0 || max <= 0)
+    {
+        return 0;
+    }
+
+    if (current < 0)
+    {
+        current = 0;
+    }
+    if (current > max)
+    {
+        current = max;
+    }
+
+    __asm
+    {
+        mov eax, gauge
+        mov edx, max
+        call set_max_addr
+        mov eax, gauge
+        mov edx, current
+        call set_value_addr
     }
 
     return 1;
@@ -4795,6 +4831,27 @@ __declspec(naked) void arcane_motion_dispatch_hook(void)
     }
 }
 
+__declspec(naked) void arcane_quickslot_mount_inventory_gate_hook(void)
+{
+    __asm
+    {
+        mov eax, dword ptr [ebp - 4]
+        mov ax, word ptr [eax + 0x0B6]
+        cmp ax, 0x9
+        je qset_path
+        mov edx, eax
+        dec edx
+        sub dx, 0x2
+        jnc reject_path
+
+    qset_path:
+        jmp dword ptr [g_quickslot_mount_inventory_qset_return]
+
+    reject_path:
+        jmp dword ptr [g_quickslot_mount_inventory_reject_return]
+    }
+}
+
 __declspec(naked) void arcane_standard_info_ctor_hook(void)
 {
     __asm
@@ -5155,6 +5212,48 @@ ArcaneJumpHookHandle* arcane_install_motion_skill_event_hook(void* target)
 
     g_motion_skill_event_jump_back = (uintptr_t)target + 9;
     return arcane_install_jump_hook(target, arcane_motion_skill_event_hook, 9);
+}
+
+ArcaneJumpHookHandle* arcane_install_quickslot_mount_inventory_gate_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 1) != 0x45 ||
+        *(uint8_t*)((uint32_t)target + 2) != 0xFC ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x66 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 5) != 0x80 ||
+        *(uint8_t*)((uint32_t)target + 6) != 0xB6 ||
+        *(uint8_t*)((uint32_t)target + 7) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 8) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 9) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 10) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 11) != 0xD0 ||
+        *(uint8_t*)((uint32_t)target + 12) != 0x4A ||
+        *(uint8_t*)((uint32_t)target + 13) != 0x66 ||
+        *(uint8_t*)((uint32_t)target + 14) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 15) != 0xEA ||
+        *(uint8_t*)((uint32_t)target + 16) != 0x02 ||
+        *(uint8_t*)((uint32_t)target + 17) != 0x73 ||
+        *(uint8_t*)((uint32_t)target + 18) != 0x25)
+    {
+        return NULL;
+    }
+
+    g_quickslot_mount_inventory_qset_return = (uintptr_t)target + 0x13;
+    g_quickslot_mount_inventory_reject_return = (uintptr_t)target + 0x38;
+
+    if (g_quickslot_mount_inventory_qset_return == 0 ||
+        g_quickslot_mount_inventory_reject_return == 0)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_quickslot_mount_inventory_gate_hook, 19);
 }
 
 ArcaneJumpHookHandle* arcane_install_emote_dispatch_hook(void* target)

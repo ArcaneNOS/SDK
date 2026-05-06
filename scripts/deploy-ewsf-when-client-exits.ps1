@@ -5,6 +5,8 @@ $source = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dl
 $fallbackSource = Join-Path $repoRoot 'dist\EWSF.EWS'
 $target = 'C:\Arcane\EWSF.EWS'
 $backup = 'C:\Arcane\EWSF.EWS.bak'
+$manifestSource = Join-Path $repoRoot 'manifests\client.toml'
+$manifestTarget = 'C:\Arcane\manifests\client.toml'
 $log = Join-Path $repoRoot 'deploy-ewsf.log'
 $minimumPayloadBytes = 1MB
 
@@ -46,3 +48,15 @@ if (Test-Path -LiteralPath $target) {
 $payload = Resolve-ValidPayload
 Copy-Item -LiteralPath $payload.FullName -Destination $target -Force
 Write-DeployLog "Deployed $($payload.FullName) ($($payload.Length) bytes) to C:\\Arcane\\EWSF.EWS."
+
+if (-not (Test-Path -LiteralPath $manifestSource)) {
+    throw "Client manifest is missing: $manifestSource"
+}
+
+$manifestDirectory = Split-Path -Parent $manifestTarget
+if (-not (Test-Path -LiteralPath $manifestDirectory)) {
+    New-Item -ItemType Directory -Path $manifestDirectory -Force | Out-Null
+}
+
+Copy-Item -LiteralPath $manifestSource -Destination $manifestTarget -Force
+Write-DeployLog "Deployed $manifestSource to $manifestTarget."

@@ -87,6 +87,11 @@
   "BattlePassRowRender": {
     "resolved_va": "0x005CEFA8"
   },
+  "QuickSlotMountInventoryDropGate": {
+    "ghidra_func": "FUN_00739e20",
+    "offset_in_func": 548,
+    "resolved_va": "0x0073A044"
+  },
   "RarityTextStyle": {
     "ghidra_func": "FUN_0073374c",
     "offset_in_func": 30,

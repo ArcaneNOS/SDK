@@ -19,9 +19,10 @@ pub use manifest::{
     SingletonEntry,
 };
 pub use ui::{
-    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, LoginLayoutBindings,
-    LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
-    UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings, WidgetBorder,
+    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, FtptGaugeBindings,
+    FtptGaugePatchResult, LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings,
+    StandardInfoPatchResult, UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings,
+    WidgetBorder,
 };
 
 #[cfg(windows)]

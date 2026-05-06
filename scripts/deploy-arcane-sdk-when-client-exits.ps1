@@ -10,6 +10,10 @@ $copies = @(
     @{
         Source = $resolvedSource
         Target = 'C:\Arcane\EWSF.EWS'
+    },
+    @{
+        Source = Join-Path $repoRoot 'manifests\client.toml'
+        Target = 'C:\Arcane\manifests\client.toml'
     }
 )
 
@@ -64,6 +68,10 @@ foreach ($item in $copies) {
         Assert-ValidPayload -Path $item.Source
     } else {
         Assert-ExistingFile -Path $item.Source
+    }
+    $targetDirectory = Split-Path -Parent $item.Target
+    if (-not (Test-Path -LiteralPath $targetDirectory)) {
+        New-Item -ItemType Directory -Path $targetDirectory -Force | Out-Null
     }
     Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force
     Write-DeployLog "Deployed $($item.Source) ($($sourceInfo.Length) bytes) -> $($item.Target)"

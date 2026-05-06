@@ -97,6 +97,84 @@ deref_depth = 0
 ghidra_func = "FUN_007782d4"
 offset_in_func = 16
 
+[symbols.FtptHolyStyleMaxSourcePatch]
+resolved_va = 0x006129CE
+deref_depth = 0
+ghidra_func = "FUN_006127fc"
+offset_in_func = 466
+
+[symbols.FtptType2MainMaxSourcePatch]
+resolved_va = 0x00612E6F
+deref_depth = 0
+ghidra_func = "FUN_006127fc"
+offset_in_func = 1651
+
+[symbols.FtptType2TextMaxLiteralPushPatch]
+resolved_va = 0x00612EB5
+deref_depth = 0
+ghidra_func = "FUN_006127fc"
+offset_in_func = 1721
+
+[symbols.FtptType2TextMaxLiteralConcatPatch]
+resolved_va = 0x00612F07
+deref_depth = 0
+ghidra_func = "FUN_006127fc"
+offset_in_func = 1803
+
+[symbols.FtptType2PushMaxArgPatch]
+resolved_va = 0x006E0F2B
+deref_depth = 0
+ghidra_func = "LAB_006e0e70"
+offset_in_func = 187
+
+[symbols.FtptWidgetRoot]
+resolved_va = 0x0078DB98
+deref_depth = 0
+ghidra_func = "FUN_006127fc"
+offset_in_func = 45
+
+[symbols.FtptVisibleWidgetRoot]
+resolved_va = 0x0078DA6C
+deref_depth = 0
+ghidra_func = "LAB_006e0d10"
+offset_in_func = 45
+
+[symbols.FtptGaugeSetMax]
+resolved_va = 0x004A7260
+deref_depth = 0
+ghidra_func = "FUN_004a7260"
+offset_in_func = 0
+
+[symbols.FtptGaugeSetValue]
+resolved_va = 0x004A7424
+deref_depth = 0
+ghidra_func = "FUN_004a7424"
+offset_in_func = 0
+
+[symbols.FtptVisibleC0MaxSourcePatch]
+resolved_va = 0x006E0D3F
+deref_depth = 0
+ghidra_func = "FUN_006e0cb0"
+offset_in_func = 143
+
+[symbols.FtptVisibleC0ValueSourcePatch]
+resolved_va = 0x006E0D5C
+deref_depth = 0
+ghidra_func = "FUN_006e0cb0"
+offset_in_func = 172
+
+[symbols.FtptVisibleB0MaxSourcePatch]
+resolved_va = 0x006E11A2
+deref_depth = 0
+ghidra_func = "FUN_006e1080"
+offset_in_func = 290
+
+[symbols.FtptVisibleB0ValueSourcePatch]
+resolved_va = 0x006E11BF
+deref_depth = 0
+ghidra_func = "FUN_006e1080"
+offset_in_func = 319
+
 [symbols.FpsSleepTimer]
 resolved_va = 0x004B5FBF
 deref_depth = 1
@@ -198,6 +276,12 @@ offset_in_func = 260
 [symbols.PlayerNameColorDrawSetup]
 resolved_va = 0x0057C9AC
 deref_depth = 0
+
+[symbols.QuickSlotMountInventoryDropGate]
+resolved_va = 0x0073A044
+deref_depth = 0
+ghidra_func = "FUN_00739e20"
+offset_in_func = 548
 
 [symbols.RarityResetTextStyle]
 resolved_va = 0x0073DA29

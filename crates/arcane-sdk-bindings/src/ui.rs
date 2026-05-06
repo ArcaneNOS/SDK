@@ -72,6 +72,126 @@ const SYMBOL_CHAR_INFO_RIGHT_PANEL_X: &[u8] = &[
     0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xEC, 0xF8, 0x93, 0xBF, 0x5E, 0x5D, 0x01, 0x2D,
     0xC3, 0xD5, 0xC4,
 ];
+const SYMBOL_FTPT_TYPE2_PUSH_MAX_ARG_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x56, 0x1C, 0x08, 0x3E, 0x8C, 0xC1, 0x81, 0xA4, 0x42, 0x40, 0x01, 0x3B,
+    0xE7, 0xCB, 0xFB, 0xAF, 0xB3, 0x41, 0x6B, 0x03,
+];
+const SYMBOL_FTPT_TYPE2_MAIN_MAX_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x56, 0x1C, 0x08, 0x3E, 0x8C, 0xDC, 0x95, 0xBE, 0x44, 0x40, 0x01, 0x3B,
+    0xF5, 0xD6, 0xE9, 0x8D, 0xB1, 0x50, 0x58, 0x0A, 0x3A, 0xC2, 0xEC,
+];
+const SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_PUSH_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x56, 0x1C, 0x08, 0x3E, 0x8C, 0xC5, 0x91, 0xAF, 0x5E, 0x40, 0x01, 0x3B,
+    0xEA, 0xD0, 0xE8, 0x9A, 0xA0, 0x54, 0x64, 0x3B, 0x3B, 0xD2, 0xEC, 0xB7, 0x9B, 0xA9, 0x53, 0x7B,
+];
+const SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_CONCAT_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x56, 0x1C, 0x08, 0x3E, 0x8C, 0xC5, 0x91, 0xAF, 0x5E, 0x40, 0x01, 0x3B,
+    0xEA, 0xD0, 0xE8, 0x9A, 0xA0, 0x54, 0x64, 0x28, 0x21, 0xCF, 0xE7, 0x86, 0x8E, 0x8D, 0x51, 0x67,
+    0x15, 0x21,
+];
+const SYMBOL_FTPT_HOLY_STYLE_MAX_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x4A, 0x0A, 0x14, 0x22, 0xED, 0xE5, 0x8D, 0xBB, 0x4F, 0x40, 0x01, 0x3B,
+    0xF5, 0xD6, 0xE9, 0x8D, 0xB1, 0x50, 0x58, 0x0A, 0x3A, 0xC2, 0xEC,
+];
+const SYMBOL_FTPT_VISIBLE_C0_MAX_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x54, 0x0C, 0x0B, 0x32, 0xDC, 0xFD, 0x91, 0x94, 0x1A, 0x40, 0x01, 0x3B,
+    0xF5, 0xD6, 0xE9, 0x8D, 0xB1, 0x50, 0x58, 0x0A, 0x3A, 0xC2, 0xEC,
+];
+const SYMBOL_FTPT_VISIBLE_C0_VALUE_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x54, 0x0C, 0x0B, 0x32, 0xDC, 0xFD, 0x91, 0x94, 0x1A, 0x5B, 0x01, 0x2F,
+    0xD3, 0xDC, 0xCF, 0x90, 0xA7, 0x47, 0x6B, 0x0E, 0x1E, 0xC0, 0xF0, 0x84, 0x92,
+];
+const SYMBOL_FTPT_VISIBLE_B0_MAX_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x54, 0x0C, 0x0B, 0x32, 0xDC, 0xFD, 0x91, 0x95, 0x1A, 0x40, 0x01, 0x3B,
+    0xF5, 0xD6, 0xE9, 0x8D, 0xB1, 0x50, 0x58, 0x0A, 0x3A, 0xC2, 0xEC,
+];
+const SYMBOL_FTPT_VISIBLE_B0_VALUE_SOURCE_PATCH: &[u8] = &[
+    0xD0, 0x9D, 0xBC, 0x5B, 0x54, 0x0C, 0x0B, 0x32, 0xDC, 0xFD, 0x91, 0x95, 0x1A, 0x5B, 0x01, 0x2F,
+    0xD3, 0xDC, 0xCF, 0x90, 0xA7, 0x47, 0x6B, 0x0E, 0x1E, 0xC0, 0xF0, 0x84, 0x92,
+];
+const FTPT_TYPE2_PUSH_ZERO_BYTES: [u8; 2] = [0x6A, 0x00];
+const FTPT_TYPE2_PUSH_MAX_ARG_BYTES: [u8; 2] = [0x57, 0x90];
+const FTPT_TYPE2_SCAN_PATCH_OFFSET: usize = 5;
+const FTPT_TYPE2_MAIN_MAX_SCAN_PATCH_OFFSET: usize = 0;
+const FTPT_TYPE2_TEXT_LITERAL_PATCH_LEN: usize = 5;
+const FTPT_TYPE2_TEXT_LITERAL_ADDRESS: u32 = 0x0061356C;
+const FTPT_TYPE2_TEXT_LITERAL_PUSH_OPCODE: u8 = 0x68;
+const FTPT_TYPE2_TEXT_LITERAL_MOV_EDX_OPCODE: u8 = 0xBA;
+const FTPT_TYPE2_TEXT_LITERAL_PUSH_SCAN_PATCH_OFFSET: usize = 13;
+const FTPT_TYPE2_TEXT_LITERAL_CONCAT_SCAN_PATCH_OFFSET: usize = 3;
+const FTPT_TYPE2_EXPECTED_WINDOW: [u8; 28] = [
+    0x83, 0xFB, 0x02, 0x75, 0x17, 0x6A, 0x00, 0xA1, 0x98, 0xDB, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0xCE,
+    0x33, 0xD2, 0xE8, 0xBF, 0x18, 0xF3, 0xFF, 0xE9, 0x04, 0x01, 0x00, 0x00,
+];
+const FTPT_TYPE2_DESIRED_WINDOW: [u8; 28] = [
+    0x83, 0xFB, 0x02, 0x75, 0x17, 0x57, 0x90, 0xA1, 0x98, 0xDB, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0xCE,
+    0x33, 0xD2, 0xE8, 0xBF, 0x18, 0xF3, 0xFF, 0xE9, 0x04, 0x01, 0x00, 0x00,
+];
+const FTPT_HOLY_STYLE_FIXED_MAX_BYTES: [u8; 5] = [0xBA, 0x64, 0x00, 0x00, 0x00];
+const FTPT_HOLY_STYLE_PACKET_MAX_BYTES: [u8; 5] = [0x8B, 0x55, 0x08, 0x90, 0x90];
+const FTPT_TYPE2_MAIN_MAX_EXPECTED_WINDOW: [u8; 29] = [
+    0xBA, 0x64, 0x00, 0x00, 0x00, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0xE1, 0x43, 0xE9, 0xFF,
+    0x8B, 0xD7, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x98, 0x45, 0xE9, 0xFF,
+];
+const FTPT_TYPE2_MAIN_MAX_DESIRED_WINDOW: [u8; 29] = [
+    0x8B, 0x55, 0x08, 0x90, 0x90, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0xE1, 0x43, 0xE9, 0xFF,
+    0x8B, 0xD7, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x98, 0x45, 0xE9, 0xFF,
+];
+const FTPT_TYPE2_TEXT_LITERAL_PUSH_EXPECTED_WINDOW: [u8; 23] = [
+    0x8D, 0x55, 0xC8, 0x8B, 0xC7, 0xE8, 0x9E, 0x95, 0xDF, 0xFF, 0xFF, 0x75, 0xC8, 0x68, 0x6C, 0x35,
+    0x61, 0x00, 0x68, 0x7C, 0x35, 0x61, 0x00,
+];
+const FTPT_TYPE2_TEXT_LITERAL_CONCAT_EXPECTED_WINDOW: [u8; 13] = [
+    0x8D, 0x45, 0xC4, 0xBA, 0x6C, 0x35, 0x61, 0x00, 0xE8, 0xDF, 0x25, 0xDF, 0xFF,
+];
+const FTPT_VISIBLE_FIXED_MAX_BYTES: [u8; 5] = [0xBA, 0x64, 0x00, 0x00, 0x00];
+const FTPT_VISIBLE_C0_PACKET_MAX_BYTES: [u8; 5] = [0x8B, 0xD6, 0x90, 0x90, 0x90];
+const FTPT_VISIBLE_B0_PACKET_MAX_BYTES: [u8; 5] = [0x8B, 0x55, 0xF8, 0x90, 0x90];
+const FTPT_VISIBLE_PERCENT_VALUE_BYTES: [u8; 2] = [0x8B, 0xD7];
+const FTPT_VISIBLE_C0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD3];
+const FTPT_VISIBLE_B0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD6];
+const FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET: usize = 0;
+const FTPT_VISIBLE_SCAN_PATCH_OFFSET: usize = 19;
+const FTPT_HOLY_STYLE_EXPECTED_WINDOW: [u8; 29] = [
+    0xBA, 0x64, 0x00, 0x00, 0x00, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x82, 0x48, 0xE9, 0xFF,
+    0x8B, 0xD7, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x39, 0x4A, 0xE9, 0xFF,
+];
+const FTPT_HOLY_STYLE_DESIRED_WINDOW: [u8; 29] = [
+    0x8B, 0x55, 0x08, 0x90, 0x90, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x82, 0x48, 0xE9, 0xFF,
+    0x8B, 0xD7, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x39, 0x4A, 0xE9, 0xFF,
+];
+const FTPT_VISIBLE_C0_MAX_EXPECTED_WINDOW: [u8; 29] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xC0,
+    0x00, 0x00, 0x00, 0xBA, 0x64, 0x00, 0x00, 0x00, 0xE8, 0x17, 0x65, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_C0_MAX_DESIRED_WINDOW: [u8; 29] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xC0,
+    0x00, 0x00, 0x00, 0x8B, 0xD6, 0x90, 0x90, 0x90, 0xE8, 0x17, 0x65, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_C0_VALUE_EXPECTED_WINDOW: [u8; 26] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xC0,
+    0x00, 0x00, 0x00, 0x8B, 0xD7, 0xE8, 0xC1, 0x66, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_C0_VALUE_DESIRED_WINDOW: [u8; 26] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xC0,
+    0x00, 0x00, 0x00, 0x8B, 0xD3, 0xE8, 0xC1, 0x66, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_B0_MAX_EXPECTED_WINDOW: [u8; 29] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xB0,
+    0x00, 0x00, 0x00, 0xBA, 0x64, 0x00, 0x00, 0x00, 0xE8, 0xB4, 0x60, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_B0_MAX_DESIRED_WINDOW: [u8; 29] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xB0,
+    0x00, 0x00, 0x00, 0x8B, 0x55, 0xF8, 0x90, 0x90, 0xE8, 0xB4, 0x60, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_B0_VALUE_EXPECTED_WINDOW: [u8; 26] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xB0,
+    0x00, 0x00, 0x00, 0x8B, 0xD7, 0xE8, 0x5E, 0x62, 0xDC, 0xFF,
+];
+const FTPT_VISIBLE_B0_VALUE_DESIRED_WINDOW: [u8; 26] = [
+    0xA1, 0x6C, 0xDA, 0x78, 0x00, 0x8B, 0x00, 0x8B, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x8B, 0x80, 0xB0,
+    0x00, 0x00, 0x00, 0x8B, 0xD6, 0xE8, 0x5E, 0x62, 0xDC, 0xFF,
+];
 const UPGRADE_GURI_BAR_EXPECTED_MS: u32 = 5_000;
 const UPGRADE_GURI_BAR_DESIRED_MS: u32 = 1_000;
 const UPGRADE_GURI_BAR_SCAN_BACK: usize = 0x600;
@@ -179,6 +299,37 @@ pub struct UpgradeGuriBarDurationPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
     pub desired_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FtptGaugePatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ExactBytePatch {
+    symbol: &'static [u8],
+    expected: &'static [u8],
+    desired: &'static [u8],
+    scan_expected_window: &'static [u8],
+    scan_desired_window: &'static [u8],
+    scan_patch_offset: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ImmediateAddressPatch {
+    symbol: &'static [u8],
+    opcode: u8,
+    expected_address: u32,
+    scan_expected_window: &'static [u8],
+    scan_patch_offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExactBytePatchState {
+    Patch,
+    AlreadyPatched,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -653,6 +804,191 @@ impl UpgradeGuriBarTimingBindings {
     }
 }
 
+#[derive(Clone)]
+pub struct FtptGaugeBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl FtptGaugeBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn patch_holy_style_dynamic_max(
+        &self,
+        type2_max_literal_address: usize,
+    ) -> Option<FtptGaugePatchResult> {
+        const PATCHES: [ExactBytePatch; 7] = [
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_TYPE2_PUSH_MAX_ARG_PATCH,
+                expected: &FTPT_TYPE2_PUSH_ZERO_BYTES,
+                desired: &FTPT_TYPE2_PUSH_MAX_ARG_BYTES,
+                scan_expected_window: &FTPT_TYPE2_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_TYPE2_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_TYPE2_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_TYPE2_MAIN_MAX_SOURCE_PATCH,
+                expected: &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+                desired: &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+                scan_expected_window: &FTPT_TYPE2_MAIN_MAX_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_TYPE2_MAIN_MAX_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_TYPE2_MAIN_MAX_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_HOLY_STYLE_MAX_SOURCE_PATCH,
+                expected: &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+                desired: &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+                scan_expected_window: &FTPT_HOLY_STYLE_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_HOLY_STYLE_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_VISIBLE_C0_MAX_SOURCE_PATCH,
+                expected: &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                desired: &FTPT_VISIBLE_C0_PACKET_MAX_BYTES,
+                scan_expected_window: &FTPT_VISIBLE_C0_MAX_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_VISIBLE_C0_MAX_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_VISIBLE_C0_VALUE_SOURCE_PATCH,
+                expected: &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                desired: &FTPT_VISIBLE_C0_PACKET_VALUE_BYTES,
+                scan_expected_window: &FTPT_VISIBLE_C0_VALUE_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_VISIBLE_C0_VALUE_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_VISIBLE_B0_MAX_SOURCE_PATCH,
+                expected: &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                desired: &FTPT_VISIBLE_B0_PACKET_MAX_BYTES,
+                scan_expected_window: &FTPT_VISIBLE_B0_MAX_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_VISIBLE_B0_MAX_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+            },
+            ExactBytePatch {
+                symbol: SYMBOL_FTPT_VISIBLE_B0_VALUE_SOURCE_PATCH,
+                expected: &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                desired: &FTPT_VISIBLE_B0_PACKET_VALUE_BYTES,
+                scan_expected_window: &FTPT_VISIBLE_B0_VALUE_EXPECTED_WINDOW,
+                scan_desired_window: &FTPT_VISIBLE_B0_VALUE_DESIRED_WINDOW,
+                scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+            },
+        ];
+        const ADDRESS_PATCHES: [ImmediateAddressPatch; 2] = [
+            ImmediateAddressPatch {
+                symbol: SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_PUSH_PATCH,
+                opcode: FTPT_TYPE2_TEXT_LITERAL_PUSH_OPCODE,
+                expected_address: FTPT_TYPE2_TEXT_LITERAL_ADDRESS,
+                scan_expected_window: &FTPT_TYPE2_TEXT_LITERAL_PUSH_EXPECTED_WINDOW,
+                scan_patch_offset: FTPT_TYPE2_TEXT_LITERAL_PUSH_SCAN_PATCH_OFFSET,
+            },
+            ImmediateAddressPatch {
+                symbol: SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_CONCAT_PATCH,
+                opcode: FTPT_TYPE2_TEXT_LITERAL_MOV_EDX_OPCODE,
+                expected_address: FTPT_TYPE2_TEXT_LITERAL_ADDRESS,
+                scan_expected_window: &FTPT_TYPE2_TEXT_LITERAL_CONCAT_EXPECTED_WINDOW,
+                scan_patch_offset: FTPT_TYPE2_TEXT_LITERAL_CONCAT_SCAN_PATCH_OFFSET,
+            },
+        ];
+        let type2_max_literal_address = u32::try_from(type2_max_literal_address).ok()?;
+
+        let mut pending = Vec::with_capacity(PATCHES.len());
+        let mut pending_address_patches = Vec::with_capacity(ADDRESS_PATCHES.len());
+        let mut already_patched_count = 0usize;
+        for patch in PATCHES {
+            let (address, state) = self.resolve_patch_address(patch)?;
+            match state {
+                ExactBytePatchState::Patch => pending.push((address, patch.desired)),
+                ExactBytePatchState::AlreadyPatched => already_patched_count += 1,
+            }
+        }
+        for patch in ADDRESS_PATCHES {
+            let (address, state) =
+                self.resolve_immediate_address_patch(patch, type2_max_literal_address)?;
+            match state {
+                ExactBytePatchState::Patch => pending_address_patches.push((
+                    address,
+                    build_immediate_address_patch_bytes(patch.opcode, type2_max_literal_address),
+                )),
+                ExactBytePatchState::AlreadyPatched => already_patched_count += 1,
+            }
+        }
+
+        let mut patched_count = 0usize;
+        for (address, desired) in pending {
+            if !unsafe { patch_memory(address, desired) } {
+                return None;
+            }
+            patched_count += 1;
+        }
+        for (address, desired) in pending_address_patches {
+            if !unsafe { patch_memory(address, &desired) } {
+                return None;
+            }
+            patched_count += 1;
+        }
+
+        Some(FtptGaugePatchResult {
+            patched_count,
+            already_patched_count,
+        })
+    }
+
+    fn resolve_patch_address(&self, patch: ExactBytePatch) -> Option<(usize, ExactBytePatchState)> {
+        if let Some(address) = self.client.resolve_symbol_location_encoded(patch.symbol) {
+            if let Some(current) = self.read_current_patch_bytes(address, patch.expected.len()) {
+                if let Some(state) =
+                    classify_exact_byte_patch(&current, patch.expected, patch.desired)
+                {
+                    return Some((address, state));
+                }
+            }
+        }
+
+        let base_address = self.client.executable.base_address;
+        let image = self
+            .client
+            .image_slice(base_address, self.client.executable.image_size as usize)?;
+        let (offset, state) = find_exact_byte_patch_window(image, patch)?;
+        Some((base_address + offset, state))
+    }
+
+    fn resolve_immediate_address_patch(
+        &self,
+        patch: ImmediateAddressPatch,
+        desired_address: u32,
+    ) -> Option<(usize, ExactBytePatchState)> {
+        if let Some(address) = self.client.resolve_symbol_location_encoded(patch.symbol) {
+            if let Some(current) =
+                self.read_current_patch_bytes(address, FTPT_TYPE2_TEXT_LITERAL_PATCH_LEN)
+            {
+                if let Some(state) =
+                    classify_immediate_address_patch(&current, patch, desired_address)
+                {
+                    return Some((address, state));
+                }
+            }
+        }
+
+        let base_address = self.client.executable.base_address;
+        let image = self
+            .client
+            .image_slice(base_address, self.client.executable.image_size as usize)?;
+        let (offset, state) = find_immediate_address_patch_window(image, patch, desired_address)?;
+        Some((base_address + offset, state))
+    }
+
+    fn read_current_patch_bytes(&self, address: usize, len: usize) -> Option<Vec<u8>> {
+        let mut current = Vec::with_capacity(len);
+        for index in 0..len {
+            current.push(self.client.try_read_value::<u8>(address + index)?);
+        }
+        Some(current)
+    }
+}
+
 fn find_upgrade_guri_bar_duration_patch_offsets(
     image: &[u8],
     desired_ms: u32,
@@ -705,6 +1041,118 @@ fn find_upgrade_guri_bar_duration_patch_offsets(
 
 fn is_upgrade_guri_bar_duration_tail(opcode: Option<u8>) -> bool {
     matches!(opcode, Some(0x50..=0x57 | 0x68 | 0x6A))
+}
+
+fn classify_exact_byte_patch(
+    current: &[u8],
+    expected: &[u8],
+    desired: &[u8],
+) -> Option<ExactBytePatchState> {
+    if current.len() != expected.len() || expected.len() != desired.len() {
+        return None;
+    }
+    if current == desired {
+        return Some(ExactBytePatchState::AlreadyPatched);
+    }
+    if current == expected {
+        return Some(ExactBytePatchState::Patch);
+    }
+    None
+}
+
+fn build_immediate_address_patch_bytes(
+    opcode: u8,
+    address: u32,
+) -> [u8; FTPT_TYPE2_TEXT_LITERAL_PATCH_LEN] {
+    let address = address.to_le_bytes();
+    [opcode, address[0], address[1], address[2], address[3]]
+}
+
+fn build_immediate_address_patch_window(
+    patch: ImmediateAddressPatch,
+    desired_address: u32,
+) -> Option<Vec<u8>> {
+    let patch_end = patch
+        .scan_patch_offset
+        .checked_add(FTPT_TYPE2_TEXT_LITERAL_PATCH_LEN)?;
+    if patch_end > patch.scan_expected_window.len() {
+        return None;
+    }
+
+    let mut window = patch.scan_expected_window.to_vec();
+    let desired = build_immediate_address_patch_bytes(patch.opcode, desired_address);
+    window[patch.scan_patch_offset..patch_end].copy_from_slice(&desired);
+    Some(window)
+}
+
+fn classify_immediate_address_patch(
+    current: &[u8],
+    patch: ImmediateAddressPatch,
+    desired_address: u32,
+) -> Option<ExactBytePatchState> {
+    if current.len() != FTPT_TYPE2_TEXT_LITERAL_PATCH_LEN
+        || current.first().copied()? != patch.opcode
+    {
+        return None;
+    }
+
+    let current_address = u32::from_le_bytes([current[1], current[2], current[3], current[4]]);
+    if current_address == desired_address {
+        return Some(ExactBytePatchState::AlreadyPatched);
+    }
+    if current_address == patch.expected_address {
+        return Some(ExactBytePatchState::Patch);
+    }
+    None
+}
+
+fn find_exact_byte_patch_window(
+    image: &[u8],
+    patch: ExactBytePatch,
+) -> Option<(usize, ExactBytePatchState)> {
+    let mut found = None;
+    for (window, state) in [
+        (patch.scan_expected_window, ExactBytePatchState::Patch),
+        (
+            patch.scan_desired_window,
+            ExactBytePatchState::AlreadyPatched,
+        ),
+    ] {
+        let mut cursor = 0usize;
+        while let Some(relative_offset) = find_next_subslice(&image[cursor..], window) {
+            let patch_offset = cursor + relative_offset + patch.scan_patch_offset;
+            if found.replace((patch_offset, state)).is_some() {
+                return None;
+            }
+            cursor += relative_offset + 1;
+        }
+    }
+
+    found
+}
+
+fn find_immediate_address_patch_window(
+    image: &[u8],
+    patch: ImmediateAddressPatch,
+    desired_address: u32,
+) -> Option<(usize, ExactBytePatchState)> {
+    let desired_window = build_immediate_address_patch_window(patch, desired_address)?;
+    let mut found = None;
+    for (window, state) in [
+        (patch.scan_expected_window, ExactBytePatchState::Patch),
+        (&desired_window[..], ExactBytePatchState::AlreadyPatched),
+    ] {
+        let mut cursor = 0usize;
+        while let Some(relative_offset) = find_next_subslice(&image[cursor..], window) {
+            let patch_offset = cursor + relative_offset + patch.scan_patch_offset;
+            if found.replace((patch_offset, state)).is_some() {
+                return None;
+            }
+            cursor += relative_offset + 1;
+        }
+    }
+
+    found
 }
 
 fn find_next_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -2713,5 +3161,279 @@ mod tests {
 
         assert!(scan.patch_offsets.is_empty());
         assert_eq!(scan.already_patched_count, 0);
+    }
+
+    #[test]
+    fn ftpt_type2_patch_replaces_ignored_max_arg_with_packet_max_arg() {
+        let state = classify_exact_byte_patch(
+            &FTPT_TYPE2_PUSH_ZERO_BYTES,
+            &FTPT_TYPE2_PUSH_ZERO_BYTES,
+            &FTPT_TYPE2_PUSH_MAX_ARG_BYTES,
+        );
+
+        assert_eq!(state, Some(ExactBytePatchState::Patch));
+        assert_eq!(FTPT_TYPE2_PUSH_MAX_ARG_BYTES, [0x57, 0x90]);
+    }
+
+    #[test]
+    fn ftpt_holy_style_patch_uses_stack_arg_without_changing_instruction_width() {
+        let state = classify_exact_byte_patch(
+            &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+            &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+            &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+        );
+
+        assert_eq!(state, Some(ExactBytePatchState::Patch));
+        assert_eq!(
+            FTPT_HOLY_STYLE_FIXED_MAX_BYTES.len(),
+            FTPT_HOLY_STYLE_PACKET_MAX_BYTES.len()
+        );
+        assert_eq!(
+            FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+            [0x8B, 0x55, 0x08, 0x90, 0x90]
+        );
+    }
+
+    #[test]
+    fn ftpt_type2_main_max_patch_uses_stack_arg_without_changing_instruction_width() {
+        let patch = ExactBytePatch {
+            symbol: SYMBOL_FTPT_TYPE2_MAIN_MAX_SOURCE_PATCH,
+            expected: &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+            desired: &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+            scan_expected_window: &FTPT_TYPE2_MAIN_MAX_EXPECTED_WINDOW,
+            scan_desired_window: &FTPT_TYPE2_MAIN_MAX_DESIRED_WINDOW,
+            scan_patch_offset: FTPT_TYPE2_MAIN_MAX_SCAN_PATCH_OFFSET,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len() + FTPT_TYPE2_MAIN_MAX_SCAN_PATCH_OFFSET;
+        image.extend_from_slice(&FTPT_TYPE2_MAIN_MAX_EXPECTED_WINDOW);
+
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::Patch))
+        );
+        assert_eq!(
+            FTPT_TYPE2_MAIN_MAX_EXPECTED_WINDOW.len(),
+            FTPT_TYPE2_MAIN_MAX_DESIRED_WINDOW.len()
+        );
+    }
+
+    #[test]
+    fn ftpt_type2_text_literal_patches_redirect_only_case2_literal_uses() {
+        let desired_address = 0x1234_5678;
+
+        for (patch, expected_opcode, patch_offset) in [
+            (
+                ImmediateAddressPatch {
+                    symbol: SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_PUSH_PATCH,
+                    opcode: FTPT_TYPE2_TEXT_LITERAL_PUSH_OPCODE,
+                    expected_address: FTPT_TYPE2_TEXT_LITERAL_ADDRESS,
+                    scan_expected_window: &FTPT_TYPE2_TEXT_LITERAL_PUSH_EXPECTED_WINDOW,
+                    scan_patch_offset: FTPT_TYPE2_TEXT_LITERAL_PUSH_SCAN_PATCH_OFFSET,
+                },
+                FTPT_TYPE2_TEXT_LITERAL_PUSH_OPCODE,
+                FTPT_TYPE2_TEXT_LITERAL_PUSH_SCAN_PATCH_OFFSET,
+            ),
+            (
+                ImmediateAddressPatch {
+                    symbol: SYMBOL_FTPT_TYPE2_TEXT_MAX_LITERAL_CONCAT_PATCH,
+                    opcode: FTPT_TYPE2_TEXT_LITERAL_MOV_EDX_OPCODE,
+                    expected_address: FTPT_TYPE2_TEXT_LITERAL_ADDRESS,
+                    scan_expected_window: &FTPT_TYPE2_TEXT_LITERAL_CONCAT_EXPECTED_WINDOW,
+                    scan_patch_offset: FTPT_TYPE2_TEXT_LITERAL_CONCAT_SCAN_PATCH_OFFSET,
+                },
+                FTPT_TYPE2_TEXT_LITERAL_MOV_EDX_OPCODE,
+                FTPT_TYPE2_TEXT_LITERAL_CONCAT_SCAN_PATCH_OFFSET,
+            ),
+        ] {
+            let expected = build_immediate_address_patch_bytes(
+                expected_opcode,
+                FTPT_TYPE2_TEXT_LITERAL_ADDRESS,
+            );
+            let desired = build_immediate_address_patch_bytes(expected_opcode, desired_address);
+            let mut image = vec![0x90; 16];
+            let expected_offset = image.len() + patch_offset;
+            image.extend_from_slice(patch.scan_expected_window);
+
+            assert_eq!(
+                classify_immediate_address_patch(&expected, patch, desired_address),
+                Some(ExactBytePatchState::Patch)
+            );
+            assert_eq!(
+                classify_immediate_address_patch(&desired, patch, desired_address),
+                Some(ExactBytePatchState::AlreadyPatched)
+            );
+            assert_eq!(
+                find_immediate_address_patch_window(&image, patch, desired_address),
+                Some((expected_offset, ExactBytePatchState::Patch))
+            );
+        }
+    }
+
+    #[test]
+    fn ftpt_visible_patches_use_packet_current_and_max_without_changing_instruction_width() {
+        assert_eq!(
+            classify_exact_byte_patch(
+                &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                &FTPT_VISIBLE_C0_PACKET_MAX_BYTES,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            classify_exact_byte_patch(
+                &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                &FTPT_VISIBLE_B0_PACKET_MAX_BYTES,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            FTPT_VISIBLE_FIXED_MAX_BYTES.len(),
+            FTPT_VISIBLE_C0_PACKET_MAX_BYTES.len()
+        );
+        assert_eq!(
+            FTPT_VISIBLE_FIXED_MAX_BYTES.len(),
+            FTPT_VISIBLE_B0_PACKET_MAX_BYTES.len()
+        );
+        assert_eq!(
+            classify_exact_byte_patch(
+                &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                &FTPT_VISIBLE_C0_PACKET_VALUE_BYTES,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            classify_exact_byte_patch(
+                &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                &FTPT_VISIBLE_B0_PACKET_VALUE_BYTES,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+    }
+
+    #[test]
+    fn ftpt_visible_patch_scan_uses_unique_handler_windows() {
+        for (patch, window, desired_window) in [
+            (
+                ExactBytePatch {
+                    symbol: SYMBOL_FTPT_VISIBLE_C0_MAX_SOURCE_PATCH,
+                    expected: &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                    desired: &FTPT_VISIBLE_C0_PACKET_MAX_BYTES,
+                    scan_expected_window: &FTPT_VISIBLE_C0_MAX_EXPECTED_WINDOW,
+                    scan_desired_window: &FTPT_VISIBLE_C0_MAX_DESIRED_WINDOW,
+                    scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+                },
+                &FTPT_VISIBLE_C0_MAX_EXPECTED_WINDOW[..],
+                &FTPT_VISIBLE_C0_MAX_DESIRED_WINDOW[..],
+            ),
+            (
+                ExactBytePatch {
+                    symbol: SYMBOL_FTPT_VISIBLE_C0_VALUE_SOURCE_PATCH,
+                    expected: &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                    desired: &FTPT_VISIBLE_C0_PACKET_VALUE_BYTES,
+                    scan_expected_window: &FTPT_VISIBLE_C0_VALUE_EXPECTED_WINDOW,
+                    scan_desired_window: &FTPT_VISIBLE_C0_VALUE_DESIRED_WINDOW,
+                    scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+                },
+                &FTPT_VISIBLE_C0_VALUE_EXPECTED_WINDOW[..],
+                &FTPT_VISIBLE_C0_VALUE_DESIRED_WINDOW[..],
+            ),
+            (
+                ExactBytePatch {
+                    symbol: SYMBOL_FTPT_VISIBLE_B0_MAX_SOURCE_PATCH,
+                    expected: &FTPT_VISIBLE_FIXED_MAX_BYTES,
+                    desired: &FTPT_VISIBLE_B0_PACKET_MAX_BYTES,
+                    scan_expected_window: &FTPT_VISIBLE_B0_MAX_EXPECTED_WINDOW,
+                    scan_desired_window: &FTPT_VISIBLE_B0_MAX_DESIRED_WINDOW,
+                    scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+                },
+                &FTPT_VISIBLE_B0_MAX_EXPECTED_WINDOW[..],
+                &FTPT_VISIBLE_B0_MAX_DESIRED_WINDOW[..],
+            ),
+            (
+                ExactBytePatch {
+                    symbol: SYMBOL_FTPT_VISIBLE_B0_VALUE_SOURCE_PATCH,
+                    expected: &FTPT_VISIBLE_PERCENT_VALUE_BYTES,
+                    desired: &FTPT_VISIBLE_B0_PACKET_VALUE_BYTES,
+                    scan_expected_window: &FTPT_VISIBLE_B0_VALUE_EXPECTED_WINDOW,
+                    scan_desired_window: &FTPT_VISIBLE_B0_VALUE_DESIRED_WINDOW,
+                    scan_patch_offset: FTPT_VISIBLE_SCAN_PATCH_OFFSET,
+                },
+                &FTPT_VISIBLE_B0_VALUE_EXPECTED_WINDOW[..],
+                &FTPT_VISIBLE_B0_VALUE_DESIRED_WINDOW[..],
+            ),
+        ] {
+            let mut image = vec![0x90; 16];
+            let expected_offset = image.len() + FTPT_VISIBLE_SCAN_PATCH_OFFSET;
+            image.extend_from_slice(window);
+
+            assert_eq!(
+                find_exact_byte_patch_window(&image, patch),
+                Some((expected_offset, ExactBytePatchState::Patch))
+            );
+
+            let mut image = vec![0x90; 16];
+            image.extend_from_slice(desired_window);
+
+            assert_eq!(
+                find_exact_byte_patch_window(&image, patch),
+                Some((expected_offset, ExactBytePatchState::AlreadyPatched))
+            );
+        }
+    }
+
+    #[test]
+    fn exact_byte_patch_accepts_already_patched_bytes() {
+        let state = classify_exact_byte_patch(
+            &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+            &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+            &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+        );
+
+        assert_eq!(state, Some(ExactBytePatchState::AlreadyPatched));
+    }
+
+    #[test]
+    fn ftpt_patch_scan_finds_expected_instruction_windows() {
+        let patch = ExactBytePatch {
+            symbol: SYMBOL_FTPT_TYPE2_PUSH_MAX_ARG_PATCH,
+            expected: &FTPT_TYPE2_PUSH_ZERO_BYTES,
+            desired: &FTPT_TYPE2_PUSH_MAX_ARG_BYTES,
+            scan_expected_window: &FTPT_TYPE2_EXPECTED_WINDOW,
+            scan_desired_window: &FTPT_TYPE2_DESIRED_WINDOW,
+            scan_patch_offset: FTPT_TYPE2_SCAN_PATCH_OFFSET,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len() + FTPT_TYPE2_SCAN_PATCH_OFFSET;
+        image.extend_from_slice(&FTPT_TYPE2_EXPECTED_WINDOW);
+
+        let found = find_exact_byte_patch_window(&image, patch);
+
+        assert_eq!(found, Some((expected_offset, ExactBytePatchState::Patch)));
+    }
+
+    #[test]
+    fn ftpt_patch_scan_accepts_already_patched_instruction_windows() {
+        let patch = ExactBytePatch {
+            symbol: SYMBOL_FTPT_HOLY_STYLE_MAX_SOURCE_PATCH,
+            expected: &FTPT_HOLY_STYLE_FIXED_MAX_BYTES,
+            desired: &FTPT_HOLY_STYLE_PACKET_MAX_BYTES,
+            scan_expected_window: &FTPT_HOLY_STYLE_EXPECTED_WINDOW,
+            scan_desired_window: &FTPT_HOLY_STYLE_DESIRED_WINDOW,
+            scan_patch_offset: FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len() + FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET;
+        image.extend_from_slice(&FTPT_HOLY_STYLE_DESIRED_WINDOW);
+
+        let found = find_exact_byte_patch_window(&image, patch);
+
+        assert_eq!(
+            found,
+            Some((expected_offset, ExactBytePatchState::AlreadyPatched))
+        );
     }
 }

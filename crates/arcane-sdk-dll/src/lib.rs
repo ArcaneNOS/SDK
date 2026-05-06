@@ -5,8 +5,8 @@ use arcane_sdk_addons_example::{
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow, CharacterCreationBindings, ClientBindings, ClientManifest,
-    ClientPacketGateway, InstalledTrampoline, LayoutValidator, LoginLayoutBindings,
-    StandardInfoBindings,
+    ClientPacketGateway, FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
+    LoginLayoutBindings, StandardInfoBindings,
 };
 use arcane_sdk_features::{
     BattlePassTemplateCatalog, CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState,
@@ -46,6 +46,7 @@ use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN,
@@ -68,6 +69,13 @@ const BATTLE_PASS_ROW_RENDER_HOOK_LEN: u32 = 7;
 const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
+const FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET: usize = 8;
+const FTPT_TYPE2_MAX_LITERAL_STORAGE_LEN: usize = FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + 16;
+const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES: [usize; 3] =
+    [0x0061356C, 0x00613DD4, 0x00613594];
+const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY: usize = 8;
+const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
+    FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY;
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
 const ROLE_NO_IMAGE_OVERRIDE: u16 = 0xFFFF;
@@ -179,6 +187,9 @@ static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
+static FTPT_GAUGE_TEXT_RUNTIME: Lazy<FtptGaugeTextNativeRuntimeState> =
+    Lazy::new(FtptGaugeTextNativeRuntimeState::default);
+static FTPT_TYPE2_MAX_LITERAL: FtptType2MaxLiteral = FtptType2MaxLiteral::new();
 static WING_DISPLAY_RUNTIME: Lazy<WingDisplayRuntimeState> =
     Lazy::new(WingDisplayRuntimeState::default);
 static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::default);
@@ -999,6 +1010,168 @@ impl GoldEaterNativeRuntimeState {
     }
 }
 
+#[derive(Default)]
+struct FtptGaugeTextNativeRuntimeState {
+    client: RuntimeSnapshotCell<Arc<VerifiedClient>>,
+}
+
+struct FtptType2MaxLiteral {
+    storage: UnsafeCell<[u8; FTPT_TYPE2_MAX_LITERAL_STORAGE_LEN]>,
+}
+
+unsafe impl Sync for FtptType2MaxLiteral {}
+
+impl FtptType2MaxLiteral {
+    const fn new() -> Self {
+        Self {
+            storage: UnsafeCell::new([
+                0xFF, 0xFF, 0xFF, 0xFF, 4, 0, 0, 0, b'/', b'1', b'0', b'0', 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0,
+            ]),
+        }
+    }
+
+    fn address(&self) -> usize {
+        unsafe {
+            (*self.storage.get())
+                .as_ptr()
+                .add(FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET) as usize
+        }
+    }
+
+    fn set_max(&self, max: i32) {
+        let text = format!("/{}", max.max(1));
+        let bytes = text.as_bytes();
+        if bytes.len() >= FTPT_TYPE2_MAX_LITERAL_STORAGE_LEN - FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET {
+            return;
+        }
+
+        unsafe {
+            let storage = &mut *self.storage.get();
+            storage[..4].copy_from_slice(&(-1i32).to_le_bytes());
+            storage[4..8].copy_from_slice(&(bytes.len() as i32).to_le_bytes());
+            storage[FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET..].fill(0);
+            storage[FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET
+                ..FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + bytes.len()]
+                .copy_from_slice(bytes);
+        }
+    }
+}
+
+impl FtptGaugeTextNativeRuntimeState {
+    fn replace(&self, client: Arc<VerifiedClient>) {
+        self.client.replace(client);
+    }
+
+    fn clear(&self) {
+        self.client.clear();
+    }
+
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some((_current, max)) = decode_holy_style_ftpt_packet(packet) else {
+            return;
+        };
+
+        FTPT_TYPE2_MAX_LITERAL.set_max(max);
+        self.patch_client_static_max_suffixes(max);
+    }
+
+    fn patch_client_static_max_suffixes(&self, max: i32) {
+        let Some(client) = self.client.get() else {
+            return;
+        };
+        let Some(patch) = build_ftpt_static_max_suffix_patch(max) else {
+            return;
+        };
+
+        for preferred_data_address in FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES {
+            let Some(data_address) =
+                resolve_client_preferred_va(client.as_ref(), preferred_data_address)
+            else {
+                continue;
+            };
+
+            let _ = unsafe { write_ftpt_static_max_suffix_literal(data_address, &patch) };
+        }
+    }
+}
+
+fn resolve_client_preferred_va(client: &VerifiedClient, preferred_address: usize) -> Option<usize> {
+    let preferred_base = client.manifest.fingerprint.preferred_base_address as usize;
+    let rva = preferred_address.checked_sub(preferred_base)?;
+    client.executable.base_address.checked_add(rva)
+}
+
+fn build_ftpt_static_max_suffix_patch(
+    max: i32,
+) -> Option<[u8; FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN]> {
+    let text = format!("/{}", max.max(1));
+    let bytes = text.as_bytes();
+    if bytes.len() >= FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY {
+        return None;
+    }
+
+    let mut patch = [0; FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN];
+    patch[..4].copy_from_slice(&(-1i32).to_le_bytes());
+    patch[4..8].copy_from_slice(&(bytes.len() as i32).to_le_bytes());
+    patch[FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET..FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + bytes.len()]
+        .copy_from_slice(bytes);
+    Some(patch)
+}
+
+unsafe fn write_ftpt_static_max_suffix_literal(
+    data_address: usize,
+    patch: &[u8; FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN],
+) -> bool {
+    let Some(patch_address) = data_address.checked_sub(FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET) else {
+        return false;
+    };
+
+    let mut old_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            patch_address as *const _,
+            patch.len(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old_protect,
+        )
+    } == 0
+    {
+        return false;
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(patch.as_ptr(), patch_address as *mut u8, patch.len());
+    }
+
+    let mut restore_protect = 0;
+    let _ = unsafe {
+        VirtualProtect(
+            patch_address as *const _,
+            patch.len(),
+            old_protect,
+            &mut restore_protect,
+        )
+    };
+    true
+}
+
+fn decode_holy_style_ftpt_packet(packet: &str) -> Option<(i32, i32)> {
+    let mut parts = packet.split_whitespace();
+    if parts.next()? != "ftpt" {
+        return None;
+    }
+    if parts.next()?.parse::<i32>().ok()? != 2 {
+        return None;
+    }
+    let current = parts.next()?.parse::<i32>().ok()?;
+    let max = parts
+        .next()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(100);
+    Some((current, max))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MapBossWidgetPacket {
     Show { text: String },
@@ -1284,6 +1457,9 @@ unsafe extern "C" {
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_quickslot_mount_inventory_gate_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_emote_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_wing_pre_resolve_hook(
         target: *mut c_void,
@@ -1358,6 +1534,14 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_quickslot_mount_inventory_gate(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_quickslot_mount_inventory_gate_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing quickslot mount-inventory gate hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_emote_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_emote_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -1409,6 +1593,7 @@ struct NativeHooks {
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
+    _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
     _wing_pre_resolve: Option<InstalledJumpHook>,
     _wing_display: Option<InstalledJumpHook>,
@@ -1959,6 +2144,27 @@ impl ArcaneHost {
                     );
                 }
             }
+
+            let ftpt_gauge = FtptGaugeBindings::new(verified_client.clone());
+            FTPT_GAUGE_TEXT_RUNTIME.replace(verified_client.clone());
+            FTPT_TYPE2_MAX_LITERAL.set_max(100);
+            FTPT_GAUGE_TEXT_RUNTIME.patch_client_static_max_suffixes(100);
+            if let Some(result) =
+                ftpt_gauge.patch_holy_style_dynamic_max(FTPT_TYPE2_MAX_LITERAL.address())
+            {
+                let message = format!(
+                    "show phase ftpt Holy-style gauge dynamic max patch patched={} already_patched={}",
+                    result.patched_count, result.already_patched_count
+                );
+                bootstrap_log!(&bootstrap_log_path, &message);
+                log::info!("{message}");
+            } else {
+                let message = "show phase ftpt Holy-style gauge dynamic max patch failed: missing symbols, signature mismatch, or code already differs";
+                bootstrap_log!(&bootstrap_log_path, message,);
+                log::warn!("{message}");
+            }
+        } else {
+            FTPT_GAUGE_TEXT_RUNTIME.clear();
         }
 
         if config.features.ui.enabled && config.features.ui.login_layout_enabled {
@@ -2171,6 +2377,7 @@ impl ArcaneHost {
                 && bootstrap.config.features.ui.standard_info_resize_enabled,
             motion_client.is_some(),
             motion_client.is_some(),
+            bootstrap.config.features.ui.enabled,
             false,
             wing_display_catalog.is_some()
                 && bootstrap.config.features.character.wing_override_enabled,
@@ -2668,6 +2875,7 @@ fn install_native_hooks(
     install_standard_info_ctor: bool,
     install_motion_dispatch: bool,
     install_motion_skill_event: bool,
+    install_quickslot_mount_inventory_gate: bool,
     install_custom_emote_dispatch: bool,
     install_wing_display: bool,
     install_community_quest_button: bool,
@@ -2854,6 +3062,20 @@ fn install_native_hooks(
         None
     };
 
+    let quickslot_mount_inventory_gate = if install_quickslot_mount_inventory_gate {
+        let target = client
+            .resolve_symbol("QuickSlotMountInventoryDropGate")
+            .context("manifest is missing QuickSlotMountInventoryDropGate")?;
+        Some(
+            unsafe {
+                InstalledJumpHook::install_quickslot_mount_inventory_gate(target as *mut c_void)
+            }
+            .context("failed installing quickslot mount-inventory gate hook")?,
+        )
+    } else {
+        None
+    };
+
     let custom_emote_dispatch = if install_custom_emote_dispatch {
         let emote_dispatch_switch = decode_runtime_symbol_name(SYMBOL_EMOTE_DISPATCH_SWITCH);
         let target = client
@@ -2929,6 +3151,7 @@ fn install_native_hooks(
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _motion_skill_event: motion_skill_event,
+        _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
         _custom_emote_dispatch: custom_emote_dispatch,
         _wing_pre_resolve: wing_pre_resolve,
         _wing_display: wing_display,
@@ -3628,6 +3851,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let is_map_boss_widget_state =
         received_header.is_some_and(|header| header == b"ark_boss" || header == b"mapout");
+    let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = c_string(packet) {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
@@ -3635,6 +3859,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_community_quest_state
             && !is_gold_eater_state
             && !is_map_boss_widget_state
+            && !is_ftpt_state
         {
             return;
         }
@@ -3649,6 +3874,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_map_boss_widget_state {
             MAP_BOSS_WIDGET_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_ftpt_state {
+            FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());
         }
     }
 }
@@ -3804,6 +4032,70 @@ preferred_base_address = 0x00400000
             );
         }
     }
+
+    #[test]
+    fn quickslot_mount_inventory_drop_intercept_preserves_stock_items_and_adds_mount_inventory() {
+        for allowed_inventory_type in [1, 2, 9] {
+            assert!(
+                quickslot_inventory_type_uses_qset_path(allowed_inventory_type),
+                "inventory type {allowed_inventory_type} should use the qset path"
+            );
+        }
+
+        for blocked_inventory_type in [0, 3, 4, 5, 6, 7, 8, 10] {
+            assert!(
+                !quickslot_inventory_type_uses_qset_path(blocked_inventory_type),
+                "inventory type {blocked_inventory_type} should keep the stock drop path"
+            );
+        }
+    }
+
+    #[test]
+    fn quickslot_mount_inventory_bridge_hook_reads_inline_drag_payload() {
+        let bridge = include_str!("../native/bridge.c");
+        assert!(
+            bridge.contains("word ptr [eax + 0x0B6]"),
+            "the drag payload inventory type lives inline at source + 0xB6; it must not be read through source + 0xB0 as a pointer"
+        );
+        assert!(
+            bridge.contains("cmp ax, 0x9"),
+            "the stock inventory qset gate must explicitly allow mount inventory type 9"
+        );
+    }
+
+    #[test]
+    fn holy_style_ftpt_packet_decodes_current_and_dynamic_max() {
+        assert_eq!(
+            decode_holy_style_ftpt_packet("ftpt 2 150 3000"),
+            Some((150, 3000))
+        );
+    }
+
+    #[test]
+    fn holy_style_ftpt_packet_defaults_missing_max_to_stock_100() {
+        assert_eq!(decode_holy_style_ftpt_packet("ftpt 2 45"), Some((45, 100)));
+    }
+
+    #[test]
+    fn holy_style_ftpt_packet_ignores_other_packets() {
+        assert_eq!(decode_holy_style_ftpt_packet("ftpt 3 150 3000"), None);
+        assert_eq!(decode_holy_style_ftpt_packet("c_map 1 2 3"), None);
+    }
+
+    #[test]
+    fn holy_style_ftpt_static_suffix_patch_uses_packet_max() {
+        let patch = build_ftpt_static_max_suffix_patch(3000).expect("3000 fits static suffix slot");
+
+        assert_eq!(&patch[..4], &(-1i32).to_le_bytes());
+        assert_eq!(&patch[4..8], &(5i32).to_le_bytes());
+        assert_eq!(&patch[8..14], b"/3000\0");
+        assert!(patch[14..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn holy_style_ftpt_static_suffix_patch_rejects_values_without_nul_space() {
+        assert!(build_ftpt_static_max_suffix_patch(10_000_000).is_none());
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -3820,8 +4112,16 @@ pub extern "C" fn arcane_handle_key_bind(key_code: u16, modifier: u8) -> i32 {
     }
 }
 
+#[cfg(test)]
+fn quickslot_inventory_type_uses_qset_path(inventory_type: u16) -> bool {
+    matches!(inventory_type, 1 | 2 | 9)
+}
+
 fn store_delphi_ansi_text(storage: &mut Vec<u8>, text: &str) -> *const c_char {
-    let bytes = text.as_bytes();
+    store_delphi_string_bytes(storage, text.as_bytes())
+}
+
+fn store_delphi_string_bytes(storage: &mut Vec<u8>, bytes: &[u8]) -> *const c_char {
     let byte_length = bytes.len() as u32;
     storage.clear();
     storage.reserve(size_of::<u32>() + bytes.len() + 1);

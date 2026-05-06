@@ -55,6 +55,8 @@ $output | Select-Object -Last 15
 $backendDll = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll'
 $distDir = Join-Path $repoRoot 'dist'
 $ewsf = Join-Path $distDir 'EWSF.EWS'
+$manifestSource = Join-Path $repoRoot 'manifests\client.toml'
+$distManifest = Join-Path $distDir 'manifests\client.toml'
 $minimumPayloadBytes = 1MB
 
 if (Test-Path $backendDll) {
@@ -73,6 +75,14 @@ if (Test-Path $backendDll) {
 
         Write-Host "Built single-module DLL $backendDll ($($backendInfo.Length) bytes)"
         Write-Host "Copied single-module payload to $ewsf"
+
+        if (-not (Test-Path -LiteralPath $manifestSource)) {
+            throw "Client manifest is missing: $manifestSource"
+        }
+
+        New-Item -ItemType Directory -Path (Split-Path -Parent $distManifest) -Force | Out-Null
+        Copy-Item -LiteralPath $manifestSource -Destination $distManifest -Force
+        Write-Host "Copied client manifest to $distManifest"
     }
 }
 
