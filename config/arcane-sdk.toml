@@ -1,4 +1,5 @@
 [client]
+manifest_path = "manifests/client.toml"
 expected_executable_name = "localhost.exe"
 
 [logging]

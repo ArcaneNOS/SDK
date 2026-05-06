@@ -1,13 +1,13 @@
 [metadata]
 sdk_name = "Arcane SDK"
 generator = "scripts/generate_client_manifest.py"
-generated_at_utc = "2026-04-23T19:30:06.365695+00:00"
+generated_at_utc = "2026-05-06T01:39:01.113827+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
 executable_name = "localhost.exe"
 file_version = "0.9.3.3250"
-sha256 = "2BFE0CCAD876840C479EBDC33DFC863341743CDB9B52B82D8AD3CA83EA684A6F"
+sha256 = "B48EC5AD26B5CA2C5278EA49D4B2B5B53CA8C2C515BCE1741E3CA4E64FE6BC1E"
 disk_size = 4067840
 preferred_base_address = 0x00400000
 
@@ -45,12 +45,6 @@ offset_in_func = 0
 resolved_va = 0x005CEFA8
 deref_depth = 0
 
-[symbols.CommunityQuestButtonCreateHook]
-resolved_va = 0x005DBF55
-deref_depth = 0
-ghidra_func = "FUN_005dbab4"
-offset_in_func = 1185
-
 [symbols.CharCreateCtorLevel80Literal]
 resolved_va = 0x00769A4C
 deref_depth = 0
@@ -66,12 +60,6 @@ deref_depth = 0
 [symbols.CharCreateRefreshLevel81Literal]
 resolved_va = 0x0076A0A8
 deref_depth = 0
-
-[symbols.MartialArtistDeleteWarningBranch]
-resolved_va = 0x0076C3DD
-deref_depth = 0
-ghidra_func = "FUN_0076c234"
-offset_in_func = 425
 
 [symbols.CharInfoBaseOffset]
 resolved_va = 0x0063FAD8

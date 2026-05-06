@@ -74,12 +74,11 @@ const SYMBOL_CHAR_INFO_RIGHT_PANEL_X: &[u8] = &[
 ];
 const UPGRADE_GURI_BAR_EXPECTED_MS: u32 = 5_000;
 const UPGRADE_GURI_BAR_DESIRED_MS: u32 = 1_000;
-const UPGRADE_GURI_BAR_SCAN_BACK: usize = 0x200;
+const UPGRADE_GURI_BAR_SCAN_BACK: usize = 0x600;
 const UPGRADE_GURI_PACKET_LITERAL: &[u8] = &[
     0x06, 0x00, 0x00, 0x00, b'u', b'p', b'_', b'g', b'r', b' ', 0x00, 0x00,
 ];
 const UPGRADE_GURI_DURATION_PREFIX: &[u8] = &[0x6A, 0xFE, 0x68];
-const UPGRADE_GURI_DURATION_SUFFIX: &[u8] = &[0x68, 0x52, 0x09, 0x00, 0x00];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
@@ -660,8 +659,7 @@ fn find_upgrade_guri_bar_duration_patch_offsets(
 ) -> UpgradeGuriBarDurationPatchOffsets {
     let mut result = UpgradeGuriBarDurationPatchOffsets::default();
     let mut cursor = 0usize;
-    let pattern_len =
-        UPGRADE_GURI_DURATION_PREFIX.len() + size_of::<u32>() + UPGRADE_GURI_DURATION_SUFFIX.len();
+    let pattern_len = UPGRADE_GURI_DURATION_PREFIX.len() + size_of::<u32>() + 1;
 
     while let Some(relative_literal_offset) =
         find_next_subslice(&image[cursor..], UPGRADE_GURI_PACKET_LITERAL)
@@ -678,10 +676,8 @@ fn find_upgrade_guri_bar_duration_patch_offsets(
                 }
 
                 let immediate_offset = candidate + UPGRADE_GURI_DURATION_PREFIX.len();
-                let suffix_offset = immediate_offset + size_of::<u32>();
-                if image.get(suffix_offset..suffix_offset + UPGRADE_GURI_DURATION_SUFFIX.len())
-                    != Some(UPGRADE_GURI_DURATION_SUFFIX)
-                {
+                let tail_offset = immediate_offset + size_of::<u32>();
+                if !is_upgrade_guri_bar_duration_tail(image.get(tail_offset).copied()) {
                     continue;
                 }
 
@@ -705,6 +701,10 @@ fn find_upgrade_guri_bar_duration_patch_offsets(
     result.patch_offsets.sort_unstable();
     result.patch_offsets.dedup();
     result
+}
+
+fn is_upgrade_guri_bar_duration_tail(opcode: Option<u8>) -> bool {
+    matches!(opcode, Some(0x50..=0x57 | 0x68 | 0x6A))
 }
 
 fn find_next_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -2663,6 +2663,43 @@ mod tests {
         let scan = find_upgrade_guri_bar_duration_patch_offsets(&image, 1_000);
 
         assert_eq!(scan.patch_offsets, vec![expected_offset]);
+        assert_eq!(scan.already_patched_count, 0);
+    }
+
+    #[test]
+    fn upgrade_guri_bar_scan_finds_all_duration_branches_before_up_gr_literal() {
+        let mut image = vec![0x90; 32];
+
+        image.extend_from_slice(&[
+            0x6A, 0xFD, 0x68, 0x88, 0x13, 0x00, 0x00, 0x68, 0xDC, 0x0A, 0x00, 0x00,
+        ]);
+        let first_expected_offset = image.len() + 3;
+        image.extend_from_slice(&[0x6A, 0xFE, 0x68, 0x88, 0x13, 0x00, 0x00, 0x56]);
+        image.extend_from_slice(&[0x90; 24]);
+        let second_expected_offset = image.len() + 3;
+        image.extend_from_slice(&[
+            0x6A, 0xFE, 0x68, 0x88, 0x13, 0x00, 0x00, 0x68, 0x4F, 0x09, 0x00, 0x00,
+        ]);
+        image.extend_from_slice(&[0x90; 24]);
+        let third_expected_offset = image.len() + 3;
+        image.extend_from_slice(&[
+            0x6A, 0xFE, 0x68, 0x88, 0x13, 0x00, 0x00, 0x68, 0x52, 0x09, 0x00, 0x00,
+        ]);
+        image.extend_from_slice(&[0x90; 64]);
+        image.extend_from_slice(&[
+            0x06, 0x00, 0x00, 0x00, b'u', b'p', b'_', b'g', b'r', b' ', 0x00, 0x00,
+        ]);
+
+        let scan = find_upgrade_guri_bar_duration_patch_offsets(&image, 1_000);
+
+        assert_eq!(
+            scan.patch_offsets,
+            vec![
+                first_expected_offset,
+                second_expected_offset,
+                third_expected_offset
+            ]
+        );
         assert_eq!(scan.already_patched_count, 0);
     }
 

@@ -11,7 +11,7 @@ use arcane_sdk_bindings::{
 use arcane_sdk_features::{
     BattlePassTemplateCatalog, CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState,
     CommunityQuestType, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
-    ServChanState, install_core_features,
+    install_core_features,
 };
 use arcane_sdk_runtime::packet::{PacketDecoder, PacketEnvelope};
 use arcane_sdk_runtime::{
@@ -175,8 +175,6 @@ static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
 static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
     Lazy::new(CommunityQuestNativeRuntimeState::default);
-static CHANNEL_NATIVE_RUNTIME: Lazy<ChannelNativeRuntimeState> =
-    Lazy::new(ChannelNativeRuntimeState::default);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
@@ -606,141 +604,6 @@ impl CommunityQuestNativeRuntimeState {
                     } else {
                         row.reward_buff_card_id.max(0) as u32
                     },
-                    1,
-                );
-            }
-        }
-    }
-}
-
-const ARCANE_CHANNEL_SELECTOR_COUNT: u32 = 7;
-
-#[derive(Default)]
-struct ChannelNativeRuntimeState {
-    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
-    serv_chan: RuntimeSnapshotCell<ServChanState>,
-    active: AtomicBool,
-}
-
-impl ChannelNativeRuntimeState {
-    fn replace(&self, gateway: ClientPacketGateway, serv_chan: Option<ServChanState>) {
-        self.gateway.replace(gateway);
-        if let Some(serv_chan) = serv_chan {
-            self.serv_chan.replace(serv_chan);
-        } else {
-            self.serv_chan.clear();
-        }
-        self.active.store(false, Ordering::Release);
-    }
-
-    fn clear(&self) {
-        self.gateway.clear();
-        self.serv_chan.clear();
-        self.active.store(false, Ordering::Release);
-        unsafe {
-            let _ = arcane_hide_existing_channel_window();
-            let _ = arcane_set_channel_button_visible(0);
-        }
-    }
-
-    fn close_for_screen_exit(&self) {
-        let was_active = self.active.swap(false, Ordering::AcqRel);
-        unsafe {
-            if was_active {
-                let _ = arcane_hide_existing_channel_window();
-            }
-            let _ = arcane_set_channel_button_visible(0);
-        }
-    }
-
-    fn clear_active(&self) {
-        if self.active.swap(false, Ordering::AcqRel) {
-            unsafe {
-                let _ = arcane_hide_existing_channel_window();
-            }
-        }
-    }
-
-    fn sync_button_visibility(&self) {
-        if self.gateway.get().is_none() {
-            unsafe {
-                let _ = arcane_set_channel_button_visible(0);
-            }
-            return;
-        }
-
-        unsafe {
-            let _ = arcane_try_create_channel_button_from_live_ui();
-            let _ = arcane_try_sync_channel_button_bounds();
-        }
-    }
-
-    fn open_from_native_button(&self) {
-        if self.gateway.get().is_none() {
-            unsafe {
-                let _ = arcane_set_channel_button_visible(0);
-            }
-            return;
-        }
-
-        unsafe {
-            let _ = arcane_try_create_channel_button_from_live_ui();
-            if arcane_try_sync_channel_button_bounds() == 0 {
-                let _ = arcane_set_channel_button_visible(0);
-                return;
-            }
-        }
-
-        if self.active.swap(true, Ordering::AcqRel) {
-            self.clear_active();
-            return;
-        }
-
-        self.render_window();
-    }
-
-    fn select_channel(&self, channel_id: u32) {
-        if channel_id == 0 || channel_id > ARCANE_CHANNEL_SELECTOR_COUNT {
-            return;
-        }
-
-        let current_channel = self.current_channel().map(u32::from);
-        self.clear_active();
-        if current_channel == Some(channel_id) {
-            return;
-        }
-
-        let Some(gateway) = self.gateway.get() else {
-            return;
-        };
-        let packet = format!("arc_ch {channel_id}");
-        if let Err(error) = gateway.send(&packet) {
-            log::warn!("Channel selector failed sending {packet}: {error:#}");
-        }
-    }
-
-    fn current_channel(&self) -> Option<u8> {
-        let state = self.serv_chan.get()?;
-        state.refresh();
-        state.snapshot().channel
-    }
-
-    fn render_window(&self) {
-        let current_channel = self.current_channel().map(u32::from);
-        unsafe {
-            let _ = arcane_set_channel_window_visible(1);
-        }
-
-        for channel_id in 1..=ARCANE_CHANNEL_SELECTOR_COUNT {
-            let text = channel_row_text(channel_id, current_channel);
-            let Ok(text) = CString::new(text.replace('\0', " ")) else {
-                continue;
-            };
-            unsafe {
-                let _ = arcane_update_channel_window_row(
-                    channel_id - 1,
-                    text.as_ptr(),
-                    i32::from(current_channel == Some(channel_id)),
                     1,
                 );
             }
@@ -1376,17 +1239,6 @@ unsafe extern "C" {
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
     fn arcane_try_sync_community_quest_button_bounds() -> i32;
     fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
-    fn arcane_try_create_channel_button_from_live_ui() -> i32;
-    fn arcane_try_sync_channel_button_bounds() -> i32;
-    fn arcane_set_channel_button_visible(visible: i32) -> i32;
-    fn arcane_hide_existing_channel_window() -> i32;
-    fn arcane_set_channel_window_visible(visible: i32) -> i32;
-    fn arcane_update_channel_window_row(
-        row_index: u32,
-        text: *const c_char,
-        active: i32,
-        visible: i32,
-    ) -> i32;
     fn arcane_hide_existing_community_quest_window() -> i32;
     fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
     fn arcane_set_community_quest_window_tab(tab_index: u32) -> i32;
@@ -1421,12 +1273,6 @@ unsafe extern "C" {
         mouse_y: i32,
     ) -> i32;
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
-    fn arcane_handle_channel_window_mouse_message(
-        message: u32,
-        mouse_x: i32,
-        mouse_y: i32,
-    ) -> i32;
-    fn arcane_handle_channel_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_mouse_message(
         message: u32,
         mouse_x: i32,
@@ -1744,18 +1590,10 @@ unsafe extern "system" fn arcane_thread_message_filter(
                     if handled != 0 {
                         handled
                     } else {
-                        let handled = arcane_handle_channel_window_key_message(
+                        arcane_handle_gold_eater_window_key_message(
                             message.message,
                             message.wParam as u32,
-                        );
-                        if handled != 0 {
-                            handled
-                        } else {
-                            arcane_handle_gold_eater_window_key_message(
-                                message.message,
-                                message.wParam as u32,
-                            )
-                        }
+                        )
                     }
                 };
                 if handled != 0 {
@@ -1777,20 +1615,11 @@ unsafe extern "system" fn arcane_thread_message_filter(
                     if handled != 0 {
                         handled
                     } else {
-                        let handled = arcane_handle_channel_window_mouse_message(
+                        arcane_handle_gold_eater_window_mouse_message(
                             message.message,
                             mouse_x,
                             mouse_y,
-                        );
-                        if handled != 0 {
-                            handled
-                        } else {
-                            arcane_handle_gold_eater_window_mouse_message(
-                                message.message,
-                                mouse_x,
-                                mouse_y,
-                            )
-                        }
+                        )
                     }
                 };
                 if handled != 0 {
@@ -2199,7 +2028,6 @@ impl ArcaneHost {
             battle_pass_templates,
             community_quest_state,
             player_character_state,
-            serv_chan_state,
             role_display_catalog,
             wing_display_catalog,
         ) = {
@@ -2274,9 +2102,6 @@ impl ArcaneHost {
             let player_character_state = services
                 .get::<PlayerCharacterState>()
                 .map(|service| service.as_ref().clone());
-            let serv_chan_state = services
-                .get::<ServChanState>()
-                .map(|service| service.as_ref().clone());
             let role_display_catalog = services
                 .get::<RoleDisplayCatalog>()
                 .map(|service| service.as_ref().clone());
@@ -2294,7 +2119,6 @@ impl ArcaneHost {
                 battle_pass_templates,
                 community_quest_state,
                 player_character_state,
-                serv_chan_state,
                 role_display_catalog,
                 wing_display_catalog,
             )
@@ -2323,10 +2147,8 @@ impl ArcaneHost {
         }
 
         if let Some(gateway) = packet_gateway.clone() {
-            CHANNEL_NATIVE_RUNTIME.replace(gateway.clone(), serv_chan_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway, player_character_state.clone());
         } else {
-            CHANNEL_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
         }
 
@@ -2755,17 +2577,33 @@ struct LoadedManifest {
 }
 
 fn load_manifest(
-    _module_dir: &Path,
-    _configured_path: Option<PathBuf>,
+    module_dir: &Path,
+    configured_path: Option<PathBuf>,
 ) -> anyhow::Result<LoadedManifest> {
+    if let Some(configured_path) = configured_path {
+        let manifest_path = resolve_module_relative_path(module_dir, &configured_path);
+        let manifest = ClientManifest::load(&manifest_path).with_context(|| {
+            format!(
+                "failed loading configured client manifest {}",
+                manifest_path.display()
+            )
+        })?;
+        return Ok(LoadedManifest {
+            manifest,
+            path: Some(manifest_path.clone()),
+            #[cfg(debug_assertions)]
+            source: manifest_path.display().to_string(),
+        });
+    }
+
     let mut embedded_manifest = decode_embedded_utf8_blob(EMBEDDED_MANIFEST)?;
     let manifest = ClientManifest::from_toml_str(&embedded_manifest)?;
     embedded_manifest.zeroize();
     Ok(LoadedManifest {
         manifest,
+        path: None,
         #[cfg(debug_assertions)]
         source: "<embedded>".to_owned(),
-        path: None,
     })
 }
 
@@ -3555,14 +3393,6 @@ fn community_quest_remaining_text(remaining_minutes: i32) -> String {
     }
 }
 
-fn channel_row_text(channel_id: u32, current_channel: Option<u32>) -> String {
-    if current_channel == Some(channel_id) {
-        format!("Channel {channel_id}  - current")
-    } else {
-        format!("Channel {channel_id}")
-    }
-}
-
 fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
     let Some(vtable) = client.resolve_class_vtable_encoded(CLASS_TNT_CONST_STRING_LIST) else {
         return;
@@ -3826,6 +3656,49 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn minimal_manifest(sha256: &str) -> String {
+        format!(
+            r#"[metadata]
+sdk_name = "Arcane SDK"
+generator = "test"
+generated_at_utc = "2026-05-06T00:00:00Z"
+target_triple = "i686-pc-windows-msvc"
+
+[fingerprint]
+executable_name = "localhost.exe"
+file_version = "0.9.3.3250"
+sha256 = "{sha256}"
+disk_size = 4067840
+preferred_base_address = 0x00400000
+"#
+        )
+    }
+
+    #[test]
+    fn load_manifest_prefers_configured_module_relative_path() {
+        let mut module_dir = std::env::temp_dir();
+        module_dir.push(format!("arcane-sdk-manifest-test-{}", std::process::id()));
+        let manifest_dir = module_dir.join("manifests");
+        std::fs::create_dir_all(&manifest_dir).expect("test manifest dir");
+        let manifest_path = manifest_dir.join("client.toml");
+        std::fs::write(&manifest_path, minimal_manifest("EXTERNAL")).expect("test manifest write");
+
+        let loaded = load_manifest(&module_dir, Some(PathBuf::from("manifests/client.toml")))
+            .expect("configured manifest should load");
+        let loaded_path = loaded
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::canonicalize(path).ok());
+        let manifest_path = std::fs::canonicalize(&manifest_path).expect("canonical manifest path");
+
+        assert_eq!(loaded.manifest.fingerprint.sha256, "EXTERNAL");
+        assert_eq!(loaded_path.as_ref(), Some(&manifest_path));
+        #[cfg(debug_assertions)]
+        assert!(loaded.source.ends_with("manifests/client.toml"));
+
+        std::fs::remove_dir_all(&module_dir).ok();
+    }
 
     #[test]
     fn nos0577_attestation_proof_matches_server_format() {
