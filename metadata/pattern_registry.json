@@ -91,6 +91,16 @@
       "deref_depth": 0
     },
     {
+      "address_id": "Hook_GoldEaterNpcInteractionGate",
+      "name": "GoldEaterNpcInteractionGate",
+      "required": false,
+      "bytes": "\\x53\\x56\\x57\\x55\\x8B\\xF2\\x8B\\xE8\\x33\\xDB\\xA1\\x24\\xC2\\x78\\x00\\x80\\x38\\x00\\x0F\\x85\\x9E\\x00\\x00\\x00\\x8B\\xC5",
+      "mask": "xxxxxxxxxxx????xxxxx????xx",
+      "offset": 0,
+      "start_after": "_COUNT",
+      "deref_depth": 0
+    },
+    {
       "address_id": "Hook_WeaponUpgradeRarityDisplay",
       "name": "WeaponUpgradeRarityDisplay",
       "required": true,
@@ -134,7 +144,7 @@
       "address_id": "Hook_WingPreResolve",
       "name": "WingPreResolve",
       "required": true,
-      "bytes": "\\x8B\\xD0\\x83\\xFA\\x2F\\x0F\\x87\\x00\\x00\\x00\\x00\\xFF\\x24\\x95\\x00\\x00\\x00\\x00",
+      "bytes": "\\x8B\\xD0\\x83\\xFA\\x37\\x0F\\x87\\x00\\x00\\x00\\x00\\xFF\\x24\\x95\\x00\\x00\\x00\\x00",
       "mask": "xxxxxxx????xxx????",
       "offset": 0,
       "start_after": "_COUNT",

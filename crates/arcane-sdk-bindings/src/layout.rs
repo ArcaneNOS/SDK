@@ -189,11 +189,14 @@ pub struct BattlePassMissionRow {
     pub row_state: i16,
     pub current_value: i32,
     pub target_value: i32,
-    pub param_value: i32,
+    pub parameter_value: i32,
     pub aux_icon_value: i32,
     pub aux_icon_variant: i32,
+    pub aux_item_vnum: i32,
+    pub aux_item_count: i32,
+    pub aux_item_extra: i32,
     pub raw_status_value: i32,
-    pub param_text: *mut i8,
+    pub parameter_text: u32,
 }
 
 impl ClientLayout for BattlePassMissionRow {
@@ -201,6 +204,25 @@ impl ClientLayout for BattlePassMissionRow {
 
     fn expected_size() -> usize {
         size_of::<Self>()
+    }
+
+    fn expected_offsets() -> &'static [(&'static str, usize)] {
+        &[
+            ("missionSelectId", 0x00),
+            ("missionType", 0x02),
+            ("missionGroup", 0x04),
+            ("rowState", 0x0A),
+            ("currentValue", 0x0C),
+            ("targetValue", 0x10),
+            ("parameterValue", 0x14),
+            ("auxIconValue", 0x18),
+            ("auxIconVariant", 0x1C),
+            ("auxItemVnum", 0x20),
+            ("auxItemCount", 0x24),
+            ("auxItemExtra", 0x28),
+            ("rawStatusValue", 0x2C),
+            ("parameterText", 0x30),
+        ]
     }
 }
 
@@ -269,15 +291,21 @@ mod tests {
 
     #[test]
     fn battle_pass_layout_matches_expected_offsets() {
-        assert_eq!(size_of::<BattlePassMissionRow>(), 0x28);
+        assert_eq!(size_of::<BattlePassMissionRow>(), 0x34);
         assert_eq!(offset_of!(BattlePassMissionRow, mission_select_id), 0x00);
         assert_eq!(offset_of!(BattlePassMissionRow, mission_type), 0x02);
         assert_eq!(offset_of!(BattlePassMissionRow, mission_group), 0x04);
+        assert_eq!(offset_of!(BattlePassMissionRow, row_state), 0x0A);
         assert_eq!(offset_of!(BattlePassMissionRow, current_value), 0x0C);
         assert_eq!(offset_of!(BattlePassMissionRow, target_value), 0x10);
-        assert_eq!(offset_of!(BattlePassMissionRow, param_value), 0x14);
-        assert_eq!(offset_of!(BattlePassMissionRow, raw_status_value), 0x20);
-        assert_eq!(offset_of!(BattlePassMissionRow, param_text), 0x24);
+        assert_eq!(offset_of!(BattlePassMissionRow, parameter_value), 0x14);
+        assert_eq!(offset_of!(BattlePassMissionRow, aux_icon_value), 0x18);
+        assert_eq!(offset_of!(BattlePassMissionRow, aux_icon_variant), 0x1C);
+        assert_eq!(offset_of!(BattlePassMissionRow, aux_item_vnum), 0x20);
+        assert_eq!(offset_of!(BattlePassMissionRow, aux_item_count), 0x24);
+        assert_eq!(offset_of!(BattlePassMissionRow, aux_item_extra), 0x28);
+        assert_eq!(offset_of!(BattlePassMissionRow, raw_status_value), 0x2C);
+        assert_eq!(offset_of!(BattlePassMissionRow, parameter_text), 0x30);
     }
 
     #[test]

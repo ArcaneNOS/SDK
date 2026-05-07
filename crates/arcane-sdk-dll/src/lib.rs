@@ -4,13 +4,16 @@ use arcane_sdk_addons_example::{
 };
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
-    BattlePassMissionRow, CharacterCreationBindings, ClientBindings, ClientManifest,
-    ClientPacketGateway, FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
+    BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
+    ClientManifest, ClientPacketGateway, FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
     LoginLayoutBindings, StandardInfoBindings,
 };
+#[cfg(test)]
+use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
 use arcane_sdk_features::{
-    BattlePassTemplateCatalog, CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState,
-    CommunityQuestType, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
+    BattlePassMissionRow as BattlePassStateMissionRow, BattlePassState, BattlePassTemplateCatalog,
+    CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState, CommunityQuestType,
+    NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
     install_core_features,
 };
 use arcane_sdk_runtime::packet::{PacketDecoder, PacketEnvelope};
@@ -25,6 +28,7 @@ use sha2::{Digest, Sha256};
 use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::fmt::Write as _;
 #[cfg(debug_assertions)]
 use std::fs::OpenOptions;
 #[cfg(debug_assertions)]
@@ -64,15 +68,17 @@ const EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embed
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const GOLD_EATER_REWARD_COUNT: usize = 10;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
+const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
-const BATTLE_PASS_ROW_RENDER_HOOK_LEN: u32 = 7;
 const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
+const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
+    ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
 const FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET: usize = 8;
 const FTPT_TYPE2_MAX_LITERAL_STORAGE_LEN: usize = FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + 16;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES: [usize; 3] =
-    [0x0061356C, 0x00613DD4, 0x00613594];
+    [0x00624D14, 0x0062557C, 0x00624D3C];
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY: usize = 8;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
     FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY;
@@ -100,6 +106,7 @@ const SYMBOL_PACKET_RECV: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2A, 0x
 const NOS0577_ATTESTATION_SCHEME: &str = "arcane-nos0577-v1";
 const NOS0577_PROOF_HEX_LEN: usize = 32;
 const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
+const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
     0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
@@ -183,6 +190,8 @@ static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
     Lazy::new(BattlePassRuntimeState::default);
 static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
     Lazy::new(CommunityQuestNativeRuntimeState::default);
+static COMMUNITY_QUEST_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
+static COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
@@ -196,6 +205,7 @@ static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::
 static EVENT_RUNTIME: Lazy<EventRuntimeState> = Lazy::new(EventRuntimeState::default);
 static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
     Lazy::new(PacketCaptureRuntimeState::default);
+static PENDING_STANDARD_INFO_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
 #[cfg(debug_assertions)]
@@ -337,31 +347,57 @@ struct BattlePassRowKey {
     param_text: String,
 }
 
+struct BattlePassRenderFields<'a> {
+    mission_select_id: i16,
+    mission_type: i16,
+    mission_group: i16,
+    current_value: i32,
+    target_value: i32,
+    param_value: i32,
+    raw_status_value: i32,
+    param_text: &'a str,
+}
+
+impl<'a> BattlePassRenderFields<'a> {
+    fn from_state_mission(mission: &'a BattlePassStateMissionRow) -> Self {
+        Self {
+            mission_select_id: mission.mission_select_id,
+            mission_type: mission.mission_type,
+            mission_group: mission.mission_group,
+            current_value: battle_pass_display_current_value(mission),
+            target_value: mission.target_value,
+            param_value: mission.parameter.numeric_value().unwrap_or_default(),
+            raw_status_value: mission.raw_status_value,
+            param_text: mission.parameter.text_value().unwrap_or_default(),
+        }
+    }
+}
+
 impl BattlePassRowKey {
-    fn matches(&self, row: &BattlePassMissionRow, param_text: &str, community_mode: bool) -> bool {
+    fn matches(&self, fields: &BattlePassRenderFields<'_>, community_mode: bool) -> bool {
         self.community_mode == community_mode
-            && self.mission_select_id == row.mission_select_id
-            && self.mission_type == row.mission_type
-            && self.mission_group == row.mission_group
-            && self.current_value == row.current_value
-            && self.target_value == row.target_value
-            && self.param_value == row.param_value
-            && self.raw_status_value == row.raw_status_value
-            && self.param_text == param_text
+            && self.mission_select_id == fields.mission_select_id
+            && self.mission_type == fields.mission_type
+            && self.mission_group == fields.mission_group
+            && self.current_value == fields.current_value
+            && self.target_value == fields.target_value
+            && self.param_value == fields.param_value
+            && self.raw_status_value == fields.raw_status_value
+            && self.param_text == fields.param_text
     }
 
-    fn update(&mut self, row: &BattlePassMissionRow, param_text: &str, community_mode: bool) {
+    fn update(&mut self, fields: &BattlePassRenderFields<'_>, community_mode: bool) {
         self.community_mode = community_mode;
-        self.mission_select_id = row.mission_select_id;
-        self.mission_type = row.mission_type;
-        self.mission_group = row.mission_group;
-        self.current_value = row.current_value;
-        self.target_value = row.target_value;
-        self.param_value = row.param_value;
-        self.raw_status_value = row.raw_status_value;
-        if self.param_text != param_text {
+        self.mission_select_id = fields.mission_select_id;
+        self.mission_type = fields.mission_type;
+        self.mission_group = fields.mission_group;
+        self.current_value = fields.current_value;
+        self.target_value = fields.target_value;
+        self.param_value = fields.param_value;
+        self.raw_status_value = fields.raw_status_value;
+        if self.param_text != fields.param_text {
             self.param_text.clear();
-            self.param_text.push_str(param_text);
+            self.param_text.push_str(fields.param_text);
         }
     }
 }
@@ -370,7 +406,9 @@ impl BattlePassRowKey {
 struct BattlePassRowCache {
     key: BattlePassRowKey,
     description: String,
+    progress: String,
     delphi_text: Vec<u8>,
+    progress_delphi_text: Vec<u8>,
     valid: bool,
 }
 
@@ -378,12 +416,21 @@ impl BattlePassRowCache {
     fn prepare(&mut self) {
         self.valid = false;
         self.description.clear();
+        self.progress.clear();
         self.delphi_text.clear();
+        self.progress_delphi_text.clear();
         if self.description.capacity() < 256 {
             self.description.reserve(256 - self.description.capacity());
         }
+        if self.progress.capacity() < 80 {
+            self.progress.reserve(80 - self.progress.capacity());
+        }
         if self.delphi_text.capacity() < 272 {
             self.delphi_text.reserve(272 - self.delphi_text.capacity());
+        }
+        if self.progress_delphi_text.capacity() < 96 {
+            self.progress_delphi_text
+                .reserve(96 - self.progress_delphi_text.capacity());
         }
     }
 }
@@ -417,31 +464,52 @@ impl BattlePassRowCaches {
 #[derive(Default)]
 struct BattlePassRuntimeState {
     catalog: RuntimeSnapshotCell<BattlePassTemplateCatalog>,
+    state: RuntimeSnapshotCell<BattlePassState>,
     assign_addr: AtomicUsize,
     row_caches: BattlePassRowCaches,
 }
 
 impl BattlePassRuntimeState {
-    fn replace_from_catalog(&self, assign_addr: usize, catalog: &BattlePassTemplateCatalog) {
+    fn replace_from_catalog(
+        &self,
+        assign_addr: usize,
+        catalog: &BattlePassTemplateCatalog,
+        state: Option<&BattlePassState>,
+    ) {
         self.catalog.replace(catalog.clone());
+        if let Some(state) = state {
+            self.state.replace(state.clone());
+        } else {
+            self.state.clear();
+        }
         self.assign_addr.store(assign_addr, Ordering::Relaxed);
         self.row_caches.reset();
     }
 
-    fn replace_assign_only(&self, assign_addr: usize) {
+    fn replace_assign_only(&self, assign_addr: usize, state: Option<&BattlePassState>) {
         self.catalog.clear();
+        if let Some(state) = state {
+            self.state.replace(state.clone());
+        } else {
+            self.state.clear();
+        }
         self.assign_addr.store(assign_addr, Ordering::Relaxed);
         self.row_caches.reset();
     }
 
     fn clear(&self) {
         self.catalog.clear();
+        self.state.clear();
         self.assign_addr.store(0, Ordering::Relaxed);
         self.row_caches.reset();
     }
 
     fn catalog(&self) -> Option<&BattlePassTemplateCatalog> {
         self.catalog.get()
+    }
+
+    fn state(&self) -> Option<&BattlePassState> {
+        self.state.get()
     }
 }
 
@@ -452,6 +520,7 @@ struct CommunityQuestNativeRuntimeState {
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     active: AtomicBool,
     active_tab: AtomicU32,
+    last_native_button_click_ms: AtomicU64,
 }
 
 impl CommunityQuestNativeRuntimeState {
@@ -470,6 +539,11 @@ impl CommunityQuestNativeRuntimeState {
         }
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+        COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
+        unsafe {
+            let _ = arcane_set_community_quest_button_creation_enabled(0);
+        }
     }
 
     fn clear(&self) {
@@ -478,7 +552,10 @@ impl CommunityQuestNativeRuntimeState {
         self.player_state.clear();
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+        COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
         unsafe {
+            let _ = arcane_set_community_quest_button_creation_enabled(0);
             let _ = arcane_hide_existing_community_quest_window();
             let _ = arcane_set_community_quest_button_visible(0);
         }
@@ -491,6 +568,7 @@ impl CommunityQuestNativeRuntimeState {
     fn close_for_screen_exit(&self) {
         let was_active = self.active.swap(false, Ordering::AcqRel);
         unsafe {
+            let _ = arcane_set_community_quest_button_creation_enabled(0);
             if was_active {
                 let _ = arcane_hide_existing_community_quest_window();
             }
@@ -498,18 +576,59 @@ impl CommunityQuestNativeRuntimeState {
         }
     }
 
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
     fn sync_button_visibility(&self) {
-        if self.gateway.get().is_none() {
+        let has_state = self.state.get().is_some();
+        let has_gateway = self.gateway.get().is_some();
+        let player_in_world = self.player_is_in_world();
+        unsafe {
+            let _ = arcane_set_community_quest_button_creation_enabled(player_in_world as i32);
+        }
+        if !has_state || !has_gateway || !player_in_world {
             unsafe {
                 let _ = arcane_set_community_quest_button_visible(0);
             }
+            let flags = ((has_state as u32) << 0)
+                | ((has_gateway as u32) << 1)
+                | ((player_in_world as u32) << 4);
+            self.publish_button_sync_flags(flags);
             return;
         }
 
-        unsafe {
-            let _ = arcane_try_create_community_quest_button_from_live_ui();
-            let _ = arcane_try_sync_community_quest_button_bounds();
+        let (create_result, sync_result) = unsafe {
+            (
+                arcane_try_create_community_quest_button_from_live_ui(),
+                arcane_try_sync_community_quest_button_bounds(),
+            )
+        };
+        let flags = 1
+            | ((has_gateway as u32) << 1)
+            | (((create_result != 0) as u32) << 2)
+            | (((sync_result != 0) as u32) << 3)
+            | ((player_in_world as u32) << 4);
+        self.publish_button_sync_flags(flags);
+    }
+
+    fn publish_button_sync_flags(&self, flags: u32) {
+        if COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.swap(flags, Ordering::AcqRel) == flags {
+            return;
         }
+
+        log::warn!(
+            "Community quest button sync state={} gateway={} create={} bounds={}",
+            (flags & 1) != 0,
+            (flags & 2) != 0,
+            (flags & 4) != 0,
+            (flags & 8) != 0,
+        );
     }
 
     fn clear_active(&self) {
@@ -530,13 +649,20 @@ impl CommunityQuestNativeRuntimeState {
         }
         if let Some(state) = self.state.get() {
             let snapshot = state.snapshot();
-            self.render_snapshot(&snapshot);
+            let _ = self.render_snapshot(&snapshot);
         }
     }
 
     fn open_from_native_button(&self) {
-        if self.gateway.get().is_none() {
+        if !self.accept_native_button_click() {
+            log::warn!("Community quest native button duplicate click ignored");
+            return;
+        }
+
+        if self.gateway.get().is_none() || !self.player_is_in_world() {
+            log::warn!("Community quest native button ignored: unavailable outside active world");
             unsafe {
+                let _ = arcane_set_community_quest_button_creation_enabled(0);
                 let _ = arcane_set_community_quest_button_visible(0);
             }
             return;
@@ -545,24 +671,56 @@ impl CommunityQuestNativeRuntimeState {
         unsafe {
             let _ = arcane_try_create_community_quest_button_from_live_ui();
             if arcane_try_sync_community_quest_button_bounds() == 0 {
+                log::warn!("Community quest native button ignored: button bounds sync failed");
                 let _ = arcane_set_community_quest_button_visible(0);
                 return;
             }
         }
 
         if self.active.swap(true, Ordering::AcqRel) {
+            log::warn!("Community quest native button toggled closed");
             self.clear_active();
             return;
         }
 
         if let (Some(state), Some(gateway)) = (self.state.get(), self.gateway.get()) {
+            log::warn!("Community quest native button opening window from cached state");
             let snapshot = state.snapshot();
-            self.render_snapshot(&snapshot);
-            let _ = gateway.send("cqopen");
+            if self.render_snapshot(&snapshot) {
+                let _ = gateway.send("cqopen");
+            } else {
+                self.active.store(false, Ordering::Release);
+            }
         } else if let Some(gateway) = self.gateway.get() {
-            self.show_loading_window();
-            let _ = gateway.send("cqopen");
+            log::warn!("Community quest native button opening loading window");
+            if self.show_loading_window() {
+                let _ = gateway.send("cqopen");
+            } else {
+                self.active.store(false, Ordering::Release);
+            }
         }
+    }
+
+    fn accept_native_button_click(&self) -> bool {
+        let elapsed_ms = COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_EPOCH
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        self.accept_native_button_click_at(elapsed_ms)
+    }
+
+    fn accept_native_button_click_at(&self, now_ms: u64) -> bool {
+        let now_ms = now_ms.max(1);
+        let last_ms = self.last_native_button_click_ms.load(Ordering::Acquire);
+        if last_ms != 0
+            && now_ms.saturating_sub(last_ms) < COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS
+        {
+            return false;
+        }
+
+        self.last_native_button_click_ms
+            .store(now_ms, Ordering::Release);
+        true
     }
 
     fn handle_recv_packet(&self, packet: &str) {
@@ -575,22 +733,29 @@ impl CommunityQuestNativeRuntimeState {
             return;
         };
         if self.active() {
-            self.render_snapshot(&snapshot);
+            let _ = self.render_snapshot(&snapshot);
         }
     }
 
-    fn show_loading_window(&self) {
+    fn show_loading_window(&self) -> bool {
         unsafe {
-            let _ = arcane_set_community_quest_window_visible(1);
+            if arcane_set_community_quest_window_visible(1) == 0 {
+                log::warn!("Community quest native window create/show failed");
+                return false;
+            }
             let _ = arcane_clear_community_quest_window_rows();
         }
+        true
     }
 
-    fn render_snapshot(&self, snapshot: &CommunityQuestSnapshot) {
+    fn render_snapshot(&self, snapshot: &CommunityQuestSnapshot) -> bool {
         let remaining = community_quest_remaining_text(snapshot.remaining_minutes);
         let active_tab = self.active_tab.load(Ordering::Acquire).min(1);
         unsafe {
-            let _ = arcane_set_community_quest_window_visible(1);
+            if arcane_set_community_quest_window_visible(1) == 0 {
+                log::warn!("Community quest native window create/show failed");
+                return false;
+            }
             let _ = arcane_set_community_quest_window_tab(active_tab);
             let _ = arcane_clear_community_quest_window_rows();
         }
@@ -619,6 +784,7 @@ impl CommunityQuestNativeRuntimeState {
                 );
             }
         }
+        true
     }
 }
 
@@ -1407,10 +1573,9 @@ impl PacketCaptureRuntimeState {
 unsafe extern "C" {
     fn arcane_packet_send_hook();
     fn arcane_packet_recv_hook();
-    fn arcane_battle_pass_row_render_hook();
-    fn arcane_community_quest_button_create_hook();
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
     fn arcane_try_sync_community_quest_button_bounds() -> i32;
+    fn arcane_set_community_quest_button_creation_enabled(enabled: i32) -> i32;
     fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
     fn arcane_hide_existing_community_quest_window() -> i32;
     fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
@@ -1446,13 +1611,20 @@ unsafe extern "C" {
         mouse_y: i32,
     ) -> i32;
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
-    fn arcane_handle_gold_eater_window_mouse_message(
-        message: u32,
-        mouse_x: i32,
-        mouse_y: i32,
-    ) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
+    fn arcane_install_nos0577_packet_send_call_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_community_quest_button_create_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_gold_eater_npc_interaction_gate_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_battle_pass_row_render_tail_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_nscli_capture_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -1506,6 +1678,38 @@ struct InstalledJumpHook {
 }
 
 impl InstalledJumpHook {
+    unsafe fn install_nos0577_packet_send_callsite(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_nos0577_packet_send_call_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing NoS0577 packet-send callsite hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_community_quest_button_create(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_community_quest_button_create_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing community quest button create hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_gold_eater_npc_interaction_gate(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_gold_eater_npc_interaction_gate_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing Fortuna NPC interaction gate at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_battle_pass_row_render_tail(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_battle_pass_row_render_tail_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing battle-pass row render tail hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_nscli(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_nscli_capture_hook(target) };
         let handle = NonNull::new(handle)
@@ -1584,7 +1788,7 @@ unsafe impl Sync for InstalledJumpHook {}
 struct NativeHooks {
     _packet_send: Option<InstalledTrampoline>,
     _packet_recv: Option<InstalledTrampoline>,
-    _battle_pass_render: Option<InstalledTrampoline>,
+    _battle_pass_render: Option<InstalledJumpHook>,
     _role_name_draw: Option<InstalledTrampoline>,
     _role_reputation_icon_draw: Option<InstalledTrampoline>,
     _nscli_capture: Option<InstalledJumpHook>,
@@ -1598,7 +1802,8 @@ struct NativeHooks {
     _wing_pre_resolve: Option<InstalledJumpHook>,
     _wing_display: Option<InstalledJumpHook>,
     _window_message_filter: Option<WindowMessageFilter>,
-    _community_quest_button: Option<InstalledTrampoline>,
+    _community_quest_button: Option<InstalledJumpHook>,
+    _gold_eater_npc_interaction_gate: Option<InstalledJumpHook>,
 }
 
 unsafe impl Send for NativeHooks {}
@@ -1650,7 +1855,8 @@ struct HostState {
     bootstrap: Option<BootstrapState>,
     nscli_catalog: Option<NscliCatalog>,
     transport_hooks: Option<InstalledTransportHooks>,
-    community_quest_button_hook: Option<InstalledTrampoline>,
+    nos0577_send_hooks: Vec<InstalledJumpHook>,
+    community_quest_button_hook: Option<InstalledJumpHook>,
     native_hooks: Option<NativeHooks>,
     motion_client: Option<MotionEmoteClient>,
     motion_dispatcher: Option<MotionEmoteDispatcher>,
@@ -1741,6 +1947,8 @@ unsafe extern "system" fn arcane_thread_message_filter(
     l_param: isize,
 ) -> isize {
     if code >= 0 && l_param != 0 {
+        HOST.apply_deferred_standard_info_patch();
+        COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -1767,20 +1975,20 @@ unsafe extern "system" fn arcane_thread_message_filter(
                 }
             }
             WM_KEYDOWN => {
-                let handled = unsafe {
-                    let handled = arcane_handle_community_quest_window_key_message(
+                let mut handled = unsafe {
+                    arcane_handle_community_quest_window_key_message(
                         message.message,
                         message.wParam as u32,
-                    );
-                    if handled != 0 {
-                        handled
-                    } else {
+                    )
+                };
+                if handled == 0 {
+                    handled = unsafe {
                         arcane_handle_gold_eater_window_key_message(
                             message.message,
                             message.wParam as u32,
                         )
-                    }
-                };
+                    };
+                }
                 if handled != 0 {
                     message.message = WM_NULL;
                     message.wParam = 0;
@@ -1792,20 +2000,11 @@ unsafe extern "system" fn arcane_thread_message_filter(
                 let mouse_x = (packed as u16 as i16) as i32;
                 let mouse_y = ((packed >> 16) as u16 as i16) as i32;
                 let handled = unsafe {
-                    let handled = arcane_handle_community_quest_window_mouse_message(
+                    arcane_handle_community_quest_window_mouse_message(
                         message.message,
                         mouse_x,
                         mouse_y,
-                    );
-                    if handled != 0 {
-                        handled
-                    } else {
-                        arcane_handle_gold_eater_window_mouse_message(
-                            message.message,
-                            mouse_x,
-                            mouse_y,
-                        )
-                    }
+                    )
                 };
                 if handled != 0 {
                     message.message = WM_NULL;
@@ -1902,6 +2101,11 @@ impl ArcaneHost {
             return;
         }
         self.enqueue_or_buffer(QueuedEvent::Lifecycle(LifecycleEvent::ShowNostaleSplash));
+        if let Err(error) = self.complete_free_phase() {
+            self.log_phase_error("show phase custom hook completion failed", &error);
+            return;
+        }
+        self.enqueue_runtime_ready_if_possible();
     }
 
     fn on_free_nostale_splash(&self) {
@@ -1926,7 +2130,25 @@ impl ArcaneHost {
     }
 
     fn rewrite_nos0577_attestation(&self, raw: &str) -> Option<String> {
-        rewrite_nos0577_raw_packet(raw, "high-level")
+        let client_hash = self.nos0577_client_hash()?;
+        rewrite_nos0577_raw_packet(raw, "high-level", &client_hash)
+    }
+
+    fn nos0577_client_hash(&self) -> Option<String> {
+        let state = self.state.lock().expect("host mutex poisoned");
+        let hash = state
+            .bootstrap
+            .as_ref()?
+            .verified_client
+            .manifest()
+            .fingerprint
+            .sha256
+            .trim();
+        if hash.is_empty() {
+            return None;
+        }
+
+        Some(hash.to_ascii_lowercase())
     }
 
     fn forward_hook(&self, name: String) {
@@ -2085,6 +2307,15 @@ impl ArcaneHost {
             .validate_ported_core_layouts()
             .context("ported layout validation failed")?;
 
+        let nos0577_send_hooks = install_nos0577_send_callsite_hooks(verified_client.as_ref())?;
+        bootstrap_log!(
+            &bootstrap_log_path,
+            &format!(
+                "show phase NoS0577 packet-send callsite hooks installed={}",
+                nos0577_send_hooks.len()
+            ),
+        );
+
         let transport_hooks = install_transport_hooks(verified_client.as_ref())?;
         let community_quest_button_hook = if config.features.community_quests.enabled {
             match install_community_quest_button_hook(verified_client.as_ref()) {
@@ -2211,6 +2442,7 @@ impl ArcaneHost {
         let mut state = self.state.lock().expect("host mutex poisoned");
         if state.bootstrap.is_none() {
             state.transport_hooks = transport_hooks;
+            state.nos0577_send_hooks = nos0577_send_hooks;
             state.community_quest_button_hook = community_quest_button_hook;
             state.bootstrap = Some(bootstrap);
             state.runtime_handle = Some(handle);
@@ -2232,6 +2464,7 @@ impl ArcaneHost {
             motion_dispatcher,
             packet_gateway,
             battle_pass_templates,
+            battle_pass_state,
             community_quest_state,
             player_character_state,
             role_display_catalog,
@@ -2302,6 +2535,9 @@ impl ArcaneHost {
             let battle_pass_templates = services
                 .get::<BattlePassTemplateCatalog>()
                 .map(|service| service.as_ref().clone());
+            let battle_pass_state = services
+                .get::<BattlePassState>()
+                .map(|service| service.as_ref().clone());
             let community_quest_state = services
                 .get::<CommunityQuestState>()
                 .map(|service| service.as_ref().clone());
@@ -2323,6 +2559,7 @@ impl ArcaneHost {
                 motion_dispatcher,
                 packet_gateway,
                 battle_pass_templates,
+                battle_pass_state,
                 community_quest_state,
                 player_character_state,
                 role_display_catalog,
@@ -2373,8 +2610,10 @@ impl ArcaneHost {
                     .features
                     .character
                     .role_name_override_enabled,
-            bootstrap.config.features.ui.enabled
-                && bootstrap.config.features.ui.standard_info_resize_enabled,
+            // The 0.9.3.3252 Character Info tree is not safe to mutate through the
+            // deferred runtime hook. Constructor/immediate patches keep the resize
+            // feature active without touching live child pointers while opening.
+            false,
             motion_client.is_some(),
             motion_client.is_some(),
             bootstrap.config.features.ui.enabled,
@@ -2382,10 +2621,14 @@ impl ArcaneHost {
             wing_display_catalog.is_some()
                 && bootstrap.config.features.character.wing_override_enabled,
             false,
+            packet_gateway.is_some(),
         )?;
         native_hooks._window_message_filter = match install_window_message_filter(
             motion_dispatcher.as_ref(),
-            bootstrap.config.features.community_quests.enabled || packet_gateway.is_some(),
+            bootstrap.config.features.community_quests.enabled
+                || packet_gateway.is_some()
+                || (bootstrap.config.features.ui.enabled
+                    && bootstrap.config.features.ui.standard_info_resize_enabled),
         ) {
             Ok(filter) => filter,
             Err(error) => {
@@ -2445,9 +2688,13 @@ impl ArcaneHost {
                     .filter(|catalog| !catalog.templates.is_empty()),
                 assign_addr != 0,
             ) {
-                BATTLE_PASS_RUNTIME.replace_from_catalog(assign_addr, catalog);
+                BATTLE_PASS_RUNTIME.replace_from_catalog(
+                    assign_addr,
+                    catalog,
+                    battle_pass_state.as_ref(),
+                );
             } else if assign_addr != 0 {
-                BATTLE_PASS_RUNTIME.replace_assign_only(assign_addr);
+                BATTLE_PASS_RUNTIME.replace_assign_only(assign_addr, battle_pass_state.as_ref());
             } else {
                 BATTLE_PASS_RUNTIME.clear();
             }
@@ -2533,6 +2780,45 @@ impl ArcaneHost {
             bootstrap_log!(
                 bootstrap_log_path,
                 &format!("{phase} login layout patch pending live widget tree"),
+            );
+        }
+    }
+
+    fn apply_deferred_standard_info_patch(&self) {
+        let widget = PENDING_STANDARD_INFO_WIDGET.swap(0, Ordering::AcqRel);
+        if widget == 0 {
+            return;
+        }
+
+        let verified_client = {
+            let state = self.state.lock().expect("host mutex poisoned");
+            state
+                .bootstrap
+                .as_ref()
+                .map(|bootstrap| bootstrap.verified_client.clone())
+        };
+        let Some(verified_client) = verified_client else {
+            PENDING_STANDARD_INFO_WIDGET.store(widget, Ordering::Release);
+            return;
+        };
+
+        let bindings = StandardInfoBindings::new(verified_client);
+        let result = bindings
+            .patch_character_standard_info_widget(widget)
+            .or_else(|| {
+                bindings
+                    .find_widget()
+                    .and_then(|fallback| bindings.patch_character_standard_info_widget(fallback))
+            });
+
+        if let Some(result) = result {
+            log::info!(
+                "Standard info widget deferred patch widget=0x{:X} width={}=>{} shifted={} grown={}",
+                result.widget_address,
+                result.width_before,
+                result.width_after,
+                result.shifted_widget_count,
+                result.grown_widget_count,
             );
         }
     }
@@ -2822,6 +3108,44 @@ fn dispatch_event(handle: &SdkRuntimeHandle, event: QueuedEvent) -> bool {
     }
 }
 
+fn nos0577_send_callsite_symbols() -> &'static [&'static str] {
+    &NOS0577_PACKET_SEND_CALLSITE_SYMBOLS
+}
+
+fn install_nos0577_send_callsite_hooks(
+    client: &VerifiedClient,
+) -> anyhow::Result<Vec<InstalledJumpHook>> {
+    let mut hooks = Vec::new();
+    let mut found_symbols = 0;
+
+    for symbol in nos0577_send_callsite_symbols() {
+        let Some(target) = client.resolve_symbol(symbol) else {
+            continue;
+        };
+
+        found_symbols += 1;
+        let hook = unsafe {
+            InstalledJumpHook::install_nos0577_packet_send_callsite(target as *mut c_void)
+        }
+        .with_context(|| {
+            format!("failed installing NoS0577 send callsite hook {symbol} at 0x{target:08X}")
+        })?;
+        log::warn!("NoS0577 send callsite hook installed symbol={symbol} at 0x{target:08X}");
+        hooks.push(hook);
+    }
+
+    if found_symbols > 0 {
+        anyhow::ensure!(
+            hooks.len() == nos0577_send_callsite_symbols().len(),
+            "manifest has incomplete NoS0577 send callsite hooks"
+        );
+    } else {
+        log::info!("NoS0577 send callsite hooks unavailable in manifest");
+    }
+
+    Ok(hooks)
+}
+
 fn install_transport_hooks(
     client: &VerifiedClient,
 ) -> anyhow::Result<Option<InstalledTransportHooks>> {
@@ -2850,19 +3174,16 @@ fn install_transport_hooks(
 
 fn install_community_quest_button_hook(
     client: &VerifiedClient,
-) -> anyhow::Result<InstalledTrampoline> {
+) -> anyhow::Result<InstalledJumpHook> {
     let target = client
         .resolve_symbol("CommunityQuestButtonCreateHook")
         .context("manifest is missing CommunityQuestButtonCreateHook")?;
-    unsafe {
-        InstalledTrampoline::install(
-            target as *mut c_void,
-            arcane_community_quest_button_create_hook as *const c_void,
-            COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN,
-            true,
-        )
-    }
-    .context("failed installing community quest button hook")
+    anyhow::ensure!(
+        COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN == 9,
+        "community quest button hook length must cover the stock visible call"
+    );
+    unsafe { InstalledJumpHook::install_community_quest_button_create(target as *mut c_void) }
+        .context("failed installing community quest button hook")
 }
 
 fn install_native_hooks(
@@ -2879,6 +3200,7 @@ fn install_native_hooks(
     install_custom_emote_dispatch: bool,
     install_wing_display: bool,
     install_community_quest_button: bool,
+    install_gold_eater_npc_interaction_gate: bool,
 ) -> anyhow::Result<NativeHooks> {
     let (packet_send, packet_recv) = if install_packet_hooks {
         let packet_send_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_SEND);
@@ -2950,17 +3272,15 @@ fn install_native_hooks(
         let target = client
             .resolve_symbol(&battle_pass_row_render)
             .context("manifest is missing BattlePassRowRender")?;
-        Some(
-            unsafe {
-                InstalledTrampoline::install(
-                    target as *mut c_void,
-                    arcane_battle_pass_row_render_hook as *const c_void,
-                    BATTLE_PASS_ROW_RENDER_HOOK_LEN,
-                    true,
-                )
+        match unsafe {
+            InstalledJumpHook::install_battle_pass_row_render_tail(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!("Battle-pass row render hook unavailable at 0x{target:08X}: {error:#}");
+                None
             }
-            .context("failed installing battle-pass row render hook")?,
-        )
+        }
     } else {
         None
     };
@@ -2968,20 +3288,28 @@ fn install_native_hooks(
     let (role_name_draw, role_reputation_icon_draw) = if install_role_name_draw {
         let player_name_color_draw_setup =
             decode_runtime_symbol_name(SYMBOL_PLAYER_NAME_COLOR_DRAW_SETUP);
-        let target = client
-            .resolve_symbol(&player_name_color_draw_setup)
-            .context("manifest is missing PlayerNameColorDrawSetup")?;
-        let role_name_draw = Some(
-            unsafe {
+        let role_name_draw = match client.resolve_symbol(&player_name_color_draw_setup) {
+            Some(target) => match unsafe {
                 InstalledTrampoline::install(
                     target as *mut c_void,
                     arcane_player_name_draw_hook as *const c_void,
                     PLAYER_NAME_DRAW_HOOK_LEN,
                     true,
                 )
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!("Role-name draw hook unavailable at 0x{target:08X}: {error:#}");
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Role-name draw hook unavailable: manifest is missing PlayerNameColorDrawSetup"
+                );
+                None
             }
-            .context("failed installing role name draw hook")?,
-        );
+        };
         let role_reputation_icon_draw = None;
         log::warn!(
             "Extra reputation icon hook disabled pending live-client revalidation of the renderer/object chain"
@@ -3016,21 +3344,23 @@ fn install_native_hooks(
                 continue;
             }
 
-            hooks.push(
-                unsafe { InstalledJumpHook::install_motion_dispatch(target as *mut c_void) }
-                    .with_context(|| {
-                        format!(
-                            "failed installing motion dispatch hook for {symbol} at 0x{target:08X}"
-                        )
-                    })?,
-            );
+            match unsafe { InstalledJumpHook::install_motion_dispatch(target as *mut c_void) } {
+                Ok(hook) => hooks.push(hook),
+                Err(error) => {
+                    log::warn!(
+                        "Motion dispatch hook unavailable for {symbol} at 0x{target:08X}: {error:#}"
+                    );
+                }
+            }
         }
 
-        anyhow::ensure!(
-            !hooks.is_empty(),
-            "manifest is missing MotionDispatchCallsite"
-        );
-        log::info!("Installed {} motion dispatch hook callsite(s)", hooks.len());
+        if hooks.is_empty() {
+            log::warn!(
+                "Motion dispatch hooks unavailable: manifest is missing MotionDispatchCallsite or all callsites failed"
+            );
+        } else {
+            log::info!("Installed {} motion dispatch hook callsite(s)", hooks.len());
+        }
         hooks
     } else {
         Vec::new()
@@ -3063,15 +3393,25 @@ fn install_native_hooks(
     };
 
     let quickslot_mount_inventory_gate = if install_quickslot_mount_inventory_gate {
-        let target = client
-            .resolve_symbol("QuickSlotMountInventoryDropGate")
-            .context("manifest is missing QuickSlotMountInventoryDropGate")?;
-        Some(
-            unsafe {
+        match client.resolve_symbol("QuickSlotMountInventoryDropGate") {
+            Some(target) => match unsafe {
                 InstalledJumpHook::install_quickslot_mount_inventory_gate(target as *mut c_void)
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!(
+                        "Quickslot mount-inventory gate hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Quickslot mount-inventory gate hook unavailable: manifest is missing QuickSlotMountInventoryDropGate"
+                );
+                None
             }
-            .context("failed installing quickslot mount-inventory gate hook")?,
-        )
+        }
     } else {
         None
     };
@@ -3091,31 +3431,47 @@ fn install_native_hooks(
 
     let (wing_pre_resolve, wing_display) = if install_wing_display {
         let wing_display_symbol = decode_runtime_symbol_name(SYMBOL_WING_DISPLAY);
-        let wing_display_target = client
-            .resolve_symbol(&wing_display_symbol)
-            .context("manifest is missing WingDisplay")?;
-        let wing_display = Some(
-            unsafe { InstalledJumpHook::install_wing_display(wing_display_target as *mut c_void) }
-                .context("failed installing wing display hook")?,
-        );
-        let wing_pre_resolve_symbol = decode_runtime_symbol_name(SYMBOL_WING_PRE_RESOLVE);
-        let wing_pre_resolve = if let Some(wing_pre_resolve_target) =
-            client.resolve_symbol(&wing_pre_resolve_symbol)
-        {
-            Some(
-                unsafe {
-                    InstalledJumpHook::install_wing_pre_resolve(
-                        wing_pre_resolve_target as *mut c_void,
-                        wing_display_target as *mut c_void,
-                    )
-                }
-                .context("failed installing wing pre-resolve hook")?,
-            )
-        } else {
-            None
-        };
+        if let Some(wing_display_target) = client.resolve_symbol(&wing_display_symbol) {
+            match unsafe {
+                InstalledJumpHook::install_wing_display(wing_display_target as *mut c_void)
+            } {
+                Ok(wing_display) => {
+                    let wing_pre_resolve_symbol =
+                        decode_runtime_symbol_name(SYMBOL_WING_PRE_RESOLVE);
+                    let wing_pre_resolve = if let Some(wing_pre_resolve_target) =
+                        client.resolve_symbol(&wing_pre_resolve_symbol)
+                    {
+                        match unsafe {
+                            InstalledJumpHook::install_wing_pre_resolve(
+                                wing_pre_resolve_target as *mut c_void,
+                                wing_display_target as *mut c_void,
+                            )
+                        } {
+                            Ok(hook) => Some(hook),
+                            Err(error) => {
+                                log::warn!(
+                                    "Wing pre-resolve hook unavailable at 0x{wing_pre_resolve_target:08X}: {error:#}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
 
-        (wing_pre_resolve, wing_display)
+                    (wing_pre_resolve, Some(wing_display))
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Wing display hook unavailable at 0x{wing_display_target:08X}: {error:#}"
+                    );
+                    (None, None)
+                }
+            }
+        } else {
+            log::warn!("Wing display hook unavailable: manifest is missing WingDisplay");
+            (None, None)
+        }
     } else {
         (None, None)
     };
@@ -3126,15 +3482,34 @@ fn install_native_hooks(
             .context("manifest is missing CommunityQuestButtonCreateHook")?;
         Some(
             unsafe {
-                InstalledTrampoline::install(
-                    target as *mut c_void,
-                    arcane_community_quest_button_create_hook as *const c_void,
-                    COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN,
-                    true,
-                )
+                InstalledJumpHook::install_community_quest_button_create(target as *mut c_void)
             }
             .context("failed installing community quest button hook")?,
         )
+    } else {
+        None
+    };
+
+    let gold_eater_npc_interaction_gate = if install_gold_eater_npc_interaction_gate {
+        match client.resolve_symbol("GoldEaterNpcInteractionGate") {
+            Some(target) => match unsafe {
+                InstalledJumpHook::install_gold_eater_npc_interaction_gate(target as *mut c_void)
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!(
+                        "Fortuna NPC interaction gate unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Fortuna NPC interaction gate unavailable: manifest is missing GoldEaterNpcInteractionGate"
+                );
+                None
+            }
+        }
     } else {
         None
     };
@@ -3157,6 +3532,7 @@ fn install_native_hooks(
         _wing_display: wing_display,
         _window_message_filter: None,
         _community_quest_button: community_quest_button,
+        _gold_eater_npc_interaction_gate: gold_eater_npc_interaction_gate,
     })
 }
 
@@ -3219,7 +3595,7 @@ fn nos0577_attestation_proof(
     message.push(0x1F);
     message.extend_from_slice(machine_tag.as_bytes());
 
-    for span in token_spans.iter().take(7) {
+    for span in token_spans.iter().take(8) {
         message.push(0x1F);
         message.extend_from_slice(packet[span.clone()].as_bytes());
     }
@@ -3232,32 +3608,27 @@ fn nos0577_attestation_proof(
     Some(hex::encode(&mac[..8]))
 }
 
-fn rewrite_nos0577_attestation_packet(
-    raw: &str,
-    token_spans: Vec<Range<usize>>,
-    md5_span: Range<usize>,
-) -> Option<String> {
-    let packed_attestation = packed_nos0577_attestation(raw, &token_spans)?;
-    let mut rewritten = raw.to_owned();
-    rewritten.replace_range(md5_span, &packed_attestation);
-    Some(rewritten)
-}
-
 fn packed_nos0577_attestation(raw: &str, token_spans: &[Range<usize>]) -> Option<String> {
     let machine_tag = client_machine_tag()?;
     let proof = nos0577_attestation_proof(raw, token_spans, &machine_tag)?;
     Some(machine_tag + &proof)
 }
 
-fn rewrite_nos0577_raw_packet(raw: &str, context: &str) -> Option<String> {
+fn rewrite_nos0577_raw_packet(raw: &str, context: &str, client_hash: &str) -> Option<String> {
     let token_spans = packet_token_spans(raw);
     if token_spans.len() < 7 || &raw[token_spans[0].clone()] != "NoS0577" {
         return None;
     }
 
     if token_spans.len() == 7 {
-        let packed_attestation = packed_nos0577_attestation(raw, &token_spans)?;
-        let mut rewritten = raw.to_owned();
+        log::warn!("NoS0577 {context} attestation rewrite skipped: missing client hash token");
+        return None;
+    }
+
+    if token_spans.len() == 8 {
+        let mut rewritten = rewrite_nos0577_client_hash(raw, &token_spans, client_hash)?;
+        let rewritten_spans = packet_token_spans(&rewritten);
+        let packed_attestation = packed_nos0577_attestation(&rewritten, &rewritten_spans)?;
         if !rewritten
             .as_bytes()
             .last()
@@ -3270,24 +3641,65 @@ fn rewrite_nos0577_raw_packet(raw: &str, context: &str) -> Option<String> {
         return Some(rewritten);
     }
 
-    let md5_span = token_spans[7].clone();
-    if md5_span.len() != NOS0577_PROOF_HEX_LEN {
+    if token_spans.len() != 9 {
         log::warn!(
-            "NoS0577 {context} attestation rewrite skipped tokens={} md5_len={}",
-            token_spans.len(),
-            md5_span.len()
+            "NoS0577 {context} attestation rewrite skipped tokens={}",
+            token_spans.len()
         );
         return None;
     }
 
-    let rewritten = rewrite_nos0577_attestation_packet(raw, token_spans, md5_span)?;
+    let mut rewritten = rewrite_nos0577_client_hash(raw, &token_spans, client_hash)?;
+    let rewritten_spans = packet_token_spans(&rewritten);
+    if rewritten_spans.len() != 9 {
+        log::warn!(
+            "NoS0577 {context} attestation rewrite skipped after client hash replacement tokens={}",
+            rewritten_spans.len()
+        );
+        return None;
+    }
+
+    let attestation_span = rewritten_spans[8].clone();
+    if attestation_span.len() != NOS0577_PROOF_HEX_LEN {
+        log::warn!(
+            "NoS0577 {context} attestation rewrite skipped tokens={} attestation_len={}",
+            rewritten_spans.len(),
+            attestation_span.len()
+        );
+        return None;
+    }
+
+    let packed_attestation = packed_nos0577_attestation(&rewritten, &rewritten_spans)?;
+    rewritten.replace_range(attestation_span, &packed_attestation);
     log::warn!("NoS0577 {context} attestation rewrite applied");
     Some(rewritten)
 }
 
+fn rewrite_nos0577_client_hash(
+    raw: &str,
+    token_spans: &[Range<usize>],
+    client_hash: &str,
+) -> Option<String> {
+    let normalized_hash = normalize_nos0577_client_hash(client_hash)?;
+    let client_hash_span = token_spans.get(7)?.clone();
+    let mut rewritten = raw.to_owned();
+    rewritten.replace_range(client_hash_span, &normalized_hash);
+    Some(rewritten)
+}
+
+fn normalize_nos0577_client_hash(client_hash: &str) -> Option<String> {
+    let normalized = client_hash.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    Some(normalized)
+}
+
 fn rewrite_nos0577_transport_plaintext(plaintext: &[u8]) -> Option<Vec<u8>> {
     let raw = std::str::from_utf8(plaintext).ok()?;
-    rewrite_nos0577_raw_packet(raw, "transport").map(String::into_bytes)
+    let client_hash = HOST.nos0577_client_hash()?;
+    rewrite_nos0577_raw_packet(raw, "transport", &client_hash).map(String::into_bytes)
 }
 
 fn client_machine_tag() -> Option<String> {
@@ -3603,6 +4015,10 @@ fn community_quest_row_progress(
 }
 
 fn community_quest_remaining_text(remaining_minutes: i32) -> String {
+    format_remaining_minutes(remaining_minutes)
+}
+
+fn format_remaining_minutes(remaining_minutes: i32) -> String {
     let remaining_minutes = remaining_minutes.max(0);
     let days = remaining_minutes / 1440;
     let hours = (remaining_minutes % 1440) / 60;
@@ -3614,6 +4030,22 @@ fn community_quest_remaining_text(remaining_minutes: i32) -> String {
     } else {
         format!("{minutes}m")
     }
+}
+
+fn battle_pass_progress_text(
+    current_value: i32,
+    target_value: i32,
+    remaining_minutes: Option<i32>,
+) -> String {
+    let mut progress = format!("({current_value}/{target_value})");
+    if let Some(remaining_minutes) = remaining_minutes {
+        let _ = write!(
+            progress,
+            "    Time remaining: {}",
+            format_remaining_minutes(remaining_minutes)
+        );
+    }
+    progress
 }
 
 fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
@@ -3727,6 +4159,7 @@ pub extern "C" fn arcane_forward_hook_event(name: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_community_quest_native_button_clicked() {
+    log::warn!("Community quest native button clicked");
     COMMUNITY_QUEST_NATIVE_RUNTIME.open_from_native_button();
 }
 
@@ -3903,6 +4336,47 @@ preferred_base_address = 0x00400000
         )
     }
 
+    fn battle_pass_test_mission(
+        mission_select_id: i16,
+        current_value: i32,
+        target_value: i32,
+    ) -> BattlePassStateMissionRow {
+        BattlePassStateMissionRow {
+            mission_select_id,
+            mission_type: 37,
+            mission_group: 1,
+            row_state: BattlePassMissionRowState::InProgress,
+            current_value,
+            target_value,
+            parameter: BattlePassMissionParameter::Number(30),
+            aux_icon_value: 10,
+            aux_icon_variant: 0,
+            raw_status_value: 60,
+        }
+    }
+
+    #[test]
+    fn battle_pass_rows_match_native_select_id() {
+        let missions = [
+            battle_pass_test_mission(4, 5, 5),
+            battle_pass_test_mission(5, 0, 3),
+        ];
+
+        let resolved = find_battle_pass_state_mission(&missions, 4, 5)
+            .expect("row should bind by native mission select id");
+
+        assert_eq!(resolved.mission_select_id, 4);
+    }
+
+    #[test]
+    fn battle_pass_progress_text_includes_remaining_minutes() {
+        assert_eq!(
+            battle_pass_progress_text(0, 10, Some(986)),
+            "(0/10)    Time remaining: 16h, 26m"
+        );
+        assert_eq!(battle_pass_progress_text(0, 10, None), "(0/10)");
+    }
+
     #[test]
     fn load_manifest_prefers_configured_module_relative_path() {
         let mut module_dir = std::env::temp_dir();
@@ -3930,27 +4404,28 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn nos0577_attestation_proof_matches_server_format() {
-        let packet =
-            "NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0 0123456789abcdef0123456789abcdef";
+        let client_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let packet = format!(
+            "NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0 {client_hash} 0123456789abcdef0123456789abcdef"
+        );
+        let packet = packet.as_str();
         let spans = packet_token_spans(packet);
 
-        assert_eq!(spans.len(), 8);
+        assert_eq!(spans.len(), 9);
         assert_eq!(
             nos0577_attestation_proof(packet, &spans, "0011223344556677").as_deref(),
-            Some("f5473ce8758b41fa")
+            Some("118592bdf40876d8")
         );
     }
 
     #[test]
     fn nos0577_attestation_treats_vertical_tab_like_server_space() {
-        let packet =
-            "NoS0577 61757468 install-1 nonce-1 0\x0B1.2.3.4 0 0123456789abcdef0123456789abcdef";
-        let normalized =
-            "NoS0577 61757468 install-1 nonce-1 0 1.2.3.4 0 0123456789abcdef0123456789abcdef";
+        let packet = "NoS0577 61757468 install-1 nonce-1 0\x0B1.2.3.4 0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0123456789abcdef0123456789abcdef";
+        let normalized = "NoS0577 61757468 install-1 nonce-1 0 1.2.3.4 0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0123456789abcdef0123456789abcdef";
         let spans = packet_token_spans(packet);
         let normalized_spans = packet_token_spans(normalized);
 
-        assert_eq!(spans.len(), 8);
+        assert_eq!(spans.len(), 9);
         assert_eq!(
             nos0577_attestation_proof(packet, &spans, "0011223344556677"),
             nos0577_attestation_proof(normalized, &normalized_spans, "0011223344556677")
@@ -3958,15 +4433,293 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn nos0577_transport_rewrite_appends_missing_attestation_token() {
+    fn nos0577_transport_rewrite_requires_client_hash_token() {
         let packet = b"NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0";
-        let rewritten = rewrite_nos0577_transport_plaintext(packet).expect("rewrite");
-        let rewritten = std::str::from_utf8(&rewritten).expect("utf8");
-        let spans = packet_token_spans(rewritten);
+        let localhost_hash = "a013f47a0fc77cb422ec1448304e19b643309db89d5cf9acb35484b622d56a9f";
 
-        assert_eq!(spans.len(), 8);
+        assert!(
+            rewrite_nos0577_raw_packet(
+                std::str::from_utf8(packet).unwrap(),
+                "test",
+                localhost_hash
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn nos0577_transport_rewrite_replaces_stock_hash_with_verified_localhost_fingerprint() {
+        let stock_hash = "eba29b09e6bace18ed8927170f1fcd7b";
+        let localhost_hash = "a013f47a0fc77cb422ec1448304e19b643309db89d5cf9acb35484b622d56a9f";
+        let packet = format!("NoS0577 61757468 EU install-1 nonce-1 1.2.3.4 0 {stock_hash}");
+        let rewritten =
+            rewrite_nos0577_raw_packet(&packet, "test", localhost_hash).expect("rewrite");
+        let spans = packet_token_spans(&rewritten);
+
+        assert_eq!(spans.len(), 9);
         assert_eq!(&rewritten[spans[0].clone()], "NoS0577");
-        assert_eq!(spans[7].len(), NOS0577_PROOF_HEX_LEN);
+        assert_eq!(&rewritten[spans[7].clone()], localhost_hash);
+        assert_eq!(spans[8].len(), NOS0577_PROOF_HEX_LEN);
+    }
+
+    #[test]
+    fn nos0577_send_callsite_symbols_cover_extra_and_base_paths() {
+        assert_eq!(
+            nos0577_send_callsite_symbols(),
+            ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"]
+        );
+    }
+
+    #[test]
+    fn community_quest_button_uses_battle_pass_anchor_rect() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            !bridge_source
+                .contains("arcane_community_quest_pack_shortcut_custom_button_rect(rect);"),
+            "community quest button placement must keep the BP-relative rect instead of replacing it with fixed shortcut-bar coordinates",
+        );
+    }
+
+    #[test]
+    fn community_quest_button_keeps_hook_provided_battle_pass_layer() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            !bridge_source
+                .contains("parent_widget = arcane_community_quest_live_shortcut_widget(exe_base);"),
+            "community quest button creation must not force the hidden shortcut strip when the stock BP button was passed by the hook",
+        );
+    }
+
+    #[test]
+    fn community_quest_button_anchors_to_stock_bottom_button_owner() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_BOTTOM_BUTTON_OWNER_GLOBAL_RVA"),
+            "community quest button must anchor to the same owner as BP/shop/settings",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET"),
+            "community quest button must use the stock bottom-owner BP field as the anchor",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_BOTTOM_ICON_BUTTON_CLASS_RVA")
+                && bridge_source.contains("ARCANE_COMMUNITY_QUEST_BOTTOM_ICON_BUTTON_CTOR_RVA"),
+            "community quest button must be constructed as the same root-layer icon button class as BP/shop/settings",
+        );
+        assert!(
+            bridge_source.contains("using_bottom_button_layer"),
+            "community quest button creation must keep separate stock bottom-layer handling",
+        );
+    }
+
+    #[test]
+    fn community_quest_native_button_creation_is_disabled_until_runtime_allows_it() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("static uint8_t g_community_quest_button_creation_enabled = 0;"),
+            "native BP hook must not create the custom button during login before Rust marks the player as in-world",
+        );
+        assert!(
+            bridge_source.contains("arcane_set_community_quest_button_creation_enabled"),
+            "Rust runtime needs a native gate to enable/disable button creation",
+        );
+        assert!(
+            bridge_source.contains("if (g_community_quest_button_creation_enabled == 0)"),
+            "native creation path must bail while login/character-select UI is active",
+        );
+    }
+
+    #[test]
+    fn community_quest_button_sync_requires_in_world_player_state() {
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("fn player_is_in_world(&self) -> bool"),
+            "community quest sync must use the native player-character state as the lifecycle gate",
+        );
+        assert!(
+            production_source.contains("let player_in_world = self.player_is_in_world();"),
+            "button sync must evaluate whether the player is actually in world",
+        );
+        assert!(
+            production_source.contains(
+                "arcane_set_community_quest_button_creation_enabled(player_in_world as i32)"
+            ),
+            "native creation must only be enabled after the runtime sees an in-world character",
+        );
+    }
+
+    #[test]
+    fn community_quest_native_button_debounces_duplicate_callbacks() {
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS"),
+            "native root-layer button callbacks can arrive twice per physical click and must be debounced",
+        );
+        assert!(
+            production_source.contains("Community quest native button duplicate click ignored"),
+            "duplicate native button callbacks must be ignored instead of toggling the just-opened window closed",
+        );
+    }
+
+    #[test]
+    fn community_quest_native_button_accepts_later_click_after_debounce_window() {
+        let runtime = CommunityQuestNativeRuntimeState::default();
+
+        assert!(runtime.accept_native_button_click_at(1_000));
+        assert!(!runtime.accept_native_button_click_at(
+            1_000 + COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS - 1
+        ));
+        assert!(runtime.accept_native_button_click_at(
+            1_000 + COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS
+        ));
+    }
+
+    #[test]
+    fn community_quest_window_uses_real_screen_root_not_icon_parent_sentinel() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_ROOT_WIDGET_OFFSET"),
+            "community quest window creation must resolve the real screen root from the bottom shortcut object instead of using root-layer icon parent sentinel 1",
+        );
+        assert!(
+            bridge_source.contains("arcane_community_quest_root_widget_looks_valid"),
+            "community quest window creation must validate real screen roots separately from bottom icon parents",
+        );
+    }
+
+    #[test]
+    fn community_quest_window_uses_stock_panel_descriptor_slots() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_FRAME_SHEET 0x5F000041u"),
+            "community quest window panels must use the same sheet id as the stock TEW constructor that owns these descriptor slots",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_FRAME_DESC_PTR_RVA 0x0038E4E0u"),
+            "community quest window frame image must use the stock panel descriptor slot",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_FRAME_STRETCH_PTR_RVA 0x0038F9ECu"),
+            "community quest window frame stretch must not use DAT_0078BBC4, which is an indexed integer table in the live client",
+        );
+        assert!(
+            bridge_source.contains("descriptor = *(uintptr_t*)(exe_base + descriptor_ptr_rva);")
+                && bridge_source
+                    .contains("stretch_descriptor = *(uintptr_t*)(exe_base + stretch_ptr_rva);"),
+            "panel skin descriptors must dereference the stock descriptor slots before calling TEW image/stretch setters",
+        );
+        assert!(
+            !bridge_source.contains("ARCANE_COMMUNITY_QUEST_FRAME_STRETCH_PTR_RVA 0x0038BBC4u"),
+            "the old frame stretch slot dereferenced to 0x2 in live memory and must not be used",
+        );
+    }
+
+    #[test]
+    fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA 0x00334CE8u"),
+            "reward slots must use the live TNTIconWidget class metadata slot",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA 0x0033ED34u"),
+            "reward slots must use the TNTIconWidget constructor, not nearby icon helper code",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA 0x0033EE58u"),
+            "reward hover handling must dispatch through the TNTIconWidget mouse entrypoint",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RELEASE_RVA 0x0033EF5Cu"),
+            "right-click reward info must dispatch the matching TNTIconWidget mouse-up entrypoint",
+        );
+        assert!(
+            bridge_source.contains("g_community_quest_pressed_reward_row")
+                && bridge_source.contains("arcane_community_quest_release_reward_buff_mouse"),
+            "right-click reward info must release the pressed reward slot on WM_RBUTTONUP",
+        );
+        assert!(
+            !bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA 0x0032DB8Cu")
+                && !bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA 0x00337BD8u")
+                && !bridge_source.contains("ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA 0x00337CFCu"),
+            "old reward-slot RVAs point at code bytes/helper code in the live client and break window creation",
+        );
+    }
+
+    #[test]
+    fn community_quest_reward_slots_use_stock_icon_data_initializer() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_DATA_LIST_RVA 0x0038D198u"),
+            "reward buff cards must be resolved from the stock card data list global used by the native community mission renderer",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_LOOKUP_RVA 0x000D3B88u"),
+            "reward buff cards must use the stock card lookup entrypoint",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA 0x000CEA00u"),
+            "reward slot data must be populated through the stock TNTIconWidget data initializer",
+        );
+        assert!(
+            bridge_source.contains("mov edx, slot")
+                && bridge_source.contains("mov ecx, card_data")
+                && bridge_source.contains("call init_slot_fn"),
+            "reward slot initialization must pass widget+0xB0 and the resolved card data to the native initializer",
+        );
+        assert!(
+            !bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_DATA_LIST_RVA 0x0038C188u")
+                && !bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_LOOKUP_RVA 0x000D3ACCu")
+                && !bridge_source.contains("ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA 0x000CE944u"),
+            "old reward card constants point at the wrong data global or inside native functions",
+        );
+    }
+
+    #[test]
+    fn community_quest_window_uses_stock_close_button_descriptor_states() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CLOSE_NORMAL_DESC_PTR_RVA 0x0038D6ECu"),
+            "close button normal state must use the stock descriptor slot from the native constructor",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CLOSE_HOVER_DESC_PTR_RVA 0x0038D948u"),
+            "close button hover state must use the stock descriptor slot from the native constructor",
+        );
+        assert!(
+            bridge_source.contains("ARCANE_COMMUNITY_QUEST_CLOSE_DOWN_DESC_PTR_RVA 0x0038C408u"),
+            "close button down state must use the stock descriptor slot from the native constructor",
+        );
+        assert!(
+            bridge_source.contains("close_descriptor_rvas")
+                && bridge_source.contains(
+                    "descriptor = *(uintptr_t*)(exe_base + close_descriptor_rvas[state_index]);"
+                ),
+            "close button state images must dereference each stock descriptor slot individually",
+        );
+        assert!(
+            !bridge_source.contains("ARCANE_COMMUNITY_QUEST_CLOSE_DESC_PTR_RVA 0x0038E92Cu"),
+            "the old close descriptor base points at unrelated data and must not drive close button states",
+        );
     }
 
     #[test]
@@ -4016,21 +4769,132 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn gold_eater_bridge_owns_modal_filter_centering_and_background_blocking() {
+    fn gold_eater_bridge_uses_native_form_button_modal_input_and_draggable_game_header() {
         let bridge = include_str!("../native/bridge.c");
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
 
         for expected in [
-            "g_gold_eater_modal_filter_panel",
-            "ARCANE_GOLD_EATER_MODAL_FILTER_TINT",
-            "arcane_gold_eater_center_window",
-            "arcane_gold_eater_set_modal_filter_visible",
-            "arcane_gold_eater_point_in_rect(mouse_x, mouse_y, left, top, right, bottom)",
+            "ARCANE_TEW_CUSTOM_FORM_CLASS_RVA 0x0009EAA4u",
+            "ARCANE_TEW_CUSTOM_FORM_CTOR_RVA 0x000A657Cu",
+            "ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA 0x0009E614u",
+            "ARCANE_TEW_CUSTOM_BUTTON_CTOR_RVA 0x000A5380u",
+            "ARCANE_TEW_FORM_ENABLE_MOVE_RVA 0x000A65F4u",
+            "ARCANE_TEW_FORM_SHOW_MODAL_COVER_RVA 0x000A6D1Cu",
+            "ARCANE_TEW_FORM_SET_VISIBLE_RVA 0x000A6DE8u",
+            "ARCANE_GOLD_EATER_CAPTION_ACTIVE_COLOR 0xFF181818u",
+            "ARCANE_GOLD_EATER_CAPTION_TEXT_COLOR 0xFFFFFFFFu",
+            "arcane_native_set_widget_interactive",
+            "arcane_gold_eater_style_native_caption_bar",
+            "arcane_gold_eater_configure_native_form_header",
+            "arcane_native_set_widget_interactive(g_gold_eater_window_title, 0);",
+            "arcane_gold_eater_show_native_modal_cover",
+            "arcane_gold_eater_configure_spin_button",
+            "gold_eater_window_was_visible",
+            "if (!gold_eater_window_was_visible)",
         ] {
             assert!(
                 bridge.contains(expected),
-                "Fortuna wheel bridge is missing expected modal behavior marker: {expected}"
+                "Fortuna wheel bridge is missing expected native UI marker: {expected}"
             );
         }
+
+        assert!(
+            !production_source.contains("arcane_handle_gold_eater_window_mouse_message"),
+            "Fortuna wheel mouse input must be handled by native widgets instead of the Rust thread message filter",
+        );
+        assert!(
+            !bridge.contains("arcane_handle_gold_eater_window_mouse_message")
+                && !bridge.contains("arcane_gold_eater_point_in_rect")
+                && !bridge.contains("arcane_gold_eater_circle_contains_point")
+                && !bridge.contains("g_gold_eater_window_dragging"),
+            "Fortuna wheel must not own hardcoded mouse hit testing or drag state",
+        );
+    }
+
+    #[test]
+    fn gold_eater_window_blocks_native_npc_interaction_without_key_filtering() {
+        let bridge = include_str!("../native/bridge.c");
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.GoldEaterNpcInteractionGate]"),
+            "manifest must expose the native NPC interaction dispatcher used by Space/NPC requests",
+        );
+        assert!(
+            production_source.contains("arcane_install_gold_eater_npc_interaction_gate_hook")
+                && production_source.contains("install_gold_eater_npc_interaction_gate")
+                && production_source.contains("resolve_symbol(\"GoldEaterNpcInteractionGate\")"),
+            "Fortuna wheel must install a manifest-backed native NPC interaction gate",
+        );
+        assert!(
+            bridge.contains("arcane_gold_eater_npc_interaction_gate_hook")
+                && bridge.contains("g_gold_eater_npc_interaction_continue")
+                && bridge.contains("arcane_gold_eater_native_window_is_visible"),
+            "native bridge must return early from the client NPC interaction path while Fortuna is visible",
+        );
+        assert!(
+            !production_source.contains("virtual_key == 0x20u")
+                && !bridge.contains("virtual_key == 0x20u"),
+            "Fortuna wheel must not hardcode Space filtering in the Rust message loop or native bridge",
+        );
+    }
+
+    #[test]
+    fn gold_eater_escape_uses_native_close_callback_without_space_filtering() {
+        let bridge = include_str!("../native/bridge.c");
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("arcane_handle_gold_eater_window_key_message"),
+            "Fortuna needs a close-only key handler so Escape closes the native form",
+        );
+        assert!(
+            bridge.contains("arcane_handle_gold_eater_window_key_message")
+                && bridge.contains("virtual_key != 0x1Bu")
+                && bridge.contains("arcane_set_gold_eater_window_visible(0)")
+                && bridge.contains("arcane_dispatch_gold_eater_window_closed()"),
+            "Escape must hide the native Fortuna form through the same close callback as the X button",
+        );
+        assert!(
+            !bridge.contains("virtual_key == 0x20u") && !bridge.contains("virtual_key != 0x20u"),
+            "Fortuna key handling must not consume Space; NPC blocking belongs to the native NPC gate",
+        );
+    }
+
+    #[test]
+    fn gold_eater_reward_slots_use_stock_item_lookup_and_icon_initializer() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains("ARCANE_GOLD_EATER_ITEM_DATA_LIST_RVA 0x0038CA64u"),
+            "Fortuna rewards must resolve item data from the stock item data list global",
+        );
+        assert!(
+            bridge.contains("ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D2838u"),
+            "Fortuna rewards must use the stock item lookup entrypoint",
+        );
+        assert!(
+            bridge.contains("ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA 0x000CEA00u"),
+            "Fortuna rewards must populate TNTIconWidget slot data with the stock icon-data initializer",
+        );
+        assert!(
+            !bridge.contains("ARCANE_GOLD_EATER_ITEM_DATA_LIST_RVA 0x0038BA54u")
+                && !bridge.contains("ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D277Cu"),
+            "old Fortuna item lookup constants point at an unreferenced global or inside the item loader",
+        );
     }
 
     #[test]
@@ -4129,14 +4993,6 @@ fn store_delphi_string_bytes(storage: &mut Vec<u8>, bytes: &[u8]) -> *const c_ch
     storage.extend_from_slice(bytes);
     storage.push(0);
     unsafe { storage.as_ptr().add(size_of::<u32>()) as *const c_char }
-}
-
-fn native_ansi_text(pointer: *mut i8) -> &'static str {
-    if pointer.is_null() {
-        return "";
-    }
-
-    unsafe { CStr::from_ptr(pointer) }.to_str().unwrap_or("")
 }
 
 fn role_lookup_candidates(raw_role: u16) -> [u16; 4] {
@@ -4371,6 +5227,32 @@ fn read_motion_skill_event_entry_id(skill_struct: *mut c_void) -> Option<i32> {
     Some(unsafe { std::ptr::read_unaligned(skill_struct as *const i32) })
 }
 
+fn native_battle_pass_mission_select_id(row: &NativeBattlePassMissionRow) -> i16 {
+    unsafe { std::ptr::addr_of!(row.mission_select_id).read_unaligned() }
+}
+
+fn native_battle_pass_current_value(row: &NativeBattlePassMissionRow) -> i32 {
+    unsafe { std::ptr::addr_of!(row.current_value).read_unaligned() }
+}
+
+fn battle_pass_display_current_value(mission: &BattlePassStateMissionRow) -> i32 {
+    if mission.current_value < 0 {
+        mission.target_value.max(0)
+    } else {
+        mission.current_value
+    }
+}
+
+fn find_battle_pass_state_mission<'a>(
+    missions: &'a [BattlePassStateMissionRow],
+    native_mission_select_id: i16,
+    _native_current_value: i32,
+) -> Option<&'a BattlePassStateMissionRow> {
+    missions
+        .iter()
+        .find(|mission| mission.mission_select_id == native_mission_select_id)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_apply_battle_pass_row(
     widget_address: usize,
@@ -4387,8 +5269,9 @@ pub extern "C" fn arcane_apply_battle_pass_row(
         return;
     }
 
-    let row = unsafe { &*(row as *const BattlePassMissionRow) };
-    let param_text = native_ansi_text(row.param_text);
+    let native_row = unsafe { &*(row as *const NativeBattlePassMissionRow) };
+    let mission_select_id = native_battle_pass_mission_select_id(native_row);
+    let current_value = native_battle_pass_current_value(native_row);
 
     let description_widget_slot =
         widget_address + BATTLE_PASS_DESCRIPTION_LABEL_OFFSET + row_index * size_of::<usize>();
@@ -4397,22 +5280,44 @@ pub extern "C" fn arcane_apply_battle_pass_row(
     if description_widget == 0 {
         return;
     }
+    let progress_widget_slot =
+        widget_address + BATTLE_PASS_PROGRESS_LABEL_OFFSET + row_index * size_of::<usize>();
+    let progress_widget = unsafe { std::ptr::read_unaligned(progress_widget_slot as *const usize) };
+
+    let Some(catalog) = BATTLE_PASS_RUNTIME.catalog() else {
+        return;
+    };
+    let Some(state) = BATTLE_PASS_RUNTIME.state() else {
+        return;
+    };
+    let snapshot = state.snapshot();
+    let Some(mission) =
+        find_battle_pass_state_mission(&snapshot.missions, mission_select_id, current_value)
+    else {
+        return;
+    };
+    let fields = BattlePassRenderFields::from_state_mission(mission);
+    let remaining_minutes = if fields.raw_status_value > 0 {
+        Some(fields.raw_status_value)
+    } else {
+        snapshot
+            .mission_panel
+            .header_u0_minutes
+            .filter(|minutes| *minutes > 0)
+    };
 
     let cache = BATTLE_PASS_RUNTIME.row_caches.row_mut(row_index);
-    if !cache.valid || !cache.key.matches(row, param_text, community_mode) {
-        cache.key.update(row, param_text, community_mode);
-        let Some(catalog) = BATTLE_PASS_RUNTIME.catalog() else {
-            return;
-        };
+    if !cache.valid || !cache.key.matches(&fields, community_mode) {
+        cache.key.update(&fields, community_mode);
         if !catalog.render_description_fields_with_select_into(
-            row.mission_select_id,
-            row.mission_type,
-            row.mission_group,
-            row.current_value,
-            row.target_value,
-            row.param_value,
-            row.raw_status_value,
-            param_text,
+            fields.mission_select_id,
+            fields.mission_type,
+            fields.mission_group,
+            fields.current_value,
+            fields.target_value,
+            fields.param_value,
+            fields.raw_status_value,
+            fields.param_text,
             &mut cache.description,
         ) {
             cache.valid = false;
@@ -4423,7 +5328,10 @@ pub extern "C" fn arcane_apply_battle_pass_row(
             cache.valid = false;
             return;
         }
+        cache.progress =
+            battle_pass_progress_text(fields.current_value, fields.target_value, remaining_minutes);
         let _ = store_delphi_ansi_text(&mut cache.delphi_text, &cache.description);
+        let _ = store_delphi_ansi_text(&mut cache.progress_delphi_text, &cache.progress);
         cache.valid = true;
     }
 
@@ -4432,6 +5340,18 @@ pub extern "C" fn arcane_apply_battle_pass_row(
     unsafe {
         let _ =
             arcane_native_assign_ansi_string(assign_addr as *mut c_void, destination, delphi_text);
+    }
+    if progress_widget != 0 && !cache.progress_delphi_text.is_empty() {
+        let progress_delphi_text =
+            unsafe { cache.progress_delphi_text.as_ptr().add(size_of::<u32>()) as *const c_char };
+        let progress_destination = progress_widget + BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET;
+        unsafe {
+            let _ = arcane_native_assign_ansi_string(
+                assign_addr as *mut c_void,
+                progress_destination,
+                progress_delphi_text,
+            );
+        }
     }
 }
 
@@ -4603,44 +5523,9 @@ pub extern "C" fn arcane_handle_motion_skill_event_from_ptr(skill_struct: *mut c
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_post_create_standard_info_widget(widget: *mut c_void) {
-    let verified_client = {
-        let state = HOST.state.lock().expect("host mutex poisoned");
-        state
-            .bootstrap
-            .as_ref()
-            .map(|bootstrap| bootstrap.verified_client.clone())
-    };
-    let Some(verified_client) = verified_client else {
-        return;
-    };
-
-    let bindings = StandardInfoBindings::new(verified_client);
     let widget = widget as usize;
     if widget != 0 {
-        if let Some(result) = bindings.patch_character_standard_info_widget(widget) {
-            log::info!(
-                "Standard info widget ctor patched widget=0x{:X} width={}=>{} shifted={} grown={}",
-                result.widget_address,
-                result.width_before,
-                result.width_after,
-                result.shifted_widget_count,
-                result.grown_widget_count,
-            );
-            return;
-        }
-    }
-
-    if let Some(fallback_widget) = bindings.find_widget() {
-        if let Some(result) = bindings.patch_character_standard_info_widget(fallback_widget) {
-            log::info!(
-                "Standard info widget ctor patched via fallback widget=0x{:X} width={}=>{} shifted={} grown={}",
-                result.widget_address,
-                result.width_before,
-                result.width_after,
-                result.shifted_widget_count,
-                result.grown_widget_count,
-            );
-        }
+        PENDING_STANDARD_INFO_WIDGET.store(widget, Ordering::Release);
     }
 }
 

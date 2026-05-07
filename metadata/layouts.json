@@ -1,8 +1,23 @@
 {
   "layouts": {
     "BattlePassMissionRow": {
-      "size": 40,
-      "offsets": {},
+      "size": 52,
+      "offsets": {
+        "missionSelectId": 0,
+        "missionType": 2,
+        "missionGroup": 4,
+        "rowState": 10,
+        "currentValue": 12,
+        "targetValue": 16,
+        "parameterValue": 20,
+        "auxIconValue": 24,
+        "auxIconVariant": 28,
+        "auxItemVnum": 32,
+        "auxItemCount": 36,
+        "auxItemExtra": 40,
+        "rawStatusValue": 44,
+        "parameterText": 48
+      },
       "source_file": "metadata/layouts.json"
     },
     "IconProperties": {

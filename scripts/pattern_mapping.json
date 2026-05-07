@@ -85,7 +85,19 @@
     "resolved_va": "0x00405AF4"
   },
   "BattlePassRowRender": {
-    "resolved_va": "0x005CEFA8"
+    "ghidra_func": "FUN_005dfa14",
+    "offset_in_func": 4332,
+    "resolved_va": "0x005E0B00"
+  },
+  "CommunityQuestButtonCreateHook": {
+    "ghidra_func": "FUN_005dbf54",
+    "offset_in_func": 17,
+    "resolved_va": "0x005DBF65"
+  },
+  "GoldEaterNpcInteractionGate": {
+    "ghidra_func": "FUN_00565e58",
+    "offset_in_func": 0,
+    "resolved_va": "0x00565E58"
   },
   "QuickSlotMountInventoryDropGate": {
     "ghidra_func": "FUN_00739e20",
@@ -132,6 +144,26 @@
     "offset_in_func": 15,
     "resolved_va": "0x004B76F3"
   },
+  "NoS0577BuildHook": {
+    "ghidra_func": "FUN_004eb990",
+    "offset_in_func": 1017,
+    "resolved_va": "0x004EBD89"
+  },
+  "NoS0577PacketSendExtra": {
+    "ghidra_func": "FUN_004eb990",
+    "offset_in_func": 1239,
+    "resolved_va": "0x004EBE67"
+  },
+  "NoS0577PacketSendBase": {
+    "ghidra_func": "FUN_004eb990",
+    "offset_in_func": 1255,
+    "resolved_va": "0x004EBE77"
+  },
+  "PacketCoreSend": {
+    "ghidra_func": "FUN_004eae68",
+    "offset_in_func": 0,
+    "resolved_va": "0x004EAE68"
+  },
   "CtrlZ": {
     "ghidra_func": "FUN_007782d4",
     "offset_in_func": 16,
@@ -158,34 +190,34 @@
     "resolved_va": "0x0077BE34"
   },
   "MotionDispatchCallsite": {
-    "resolved_va": "0x005D1246"
+    "resolved_va": "0x005E28AA"
   },
   "MotionDispatchCallsite2": {
-    "resolved_va": "0x00615844"
+    "resolved_va": "0x005E3538"
   },
   "MotionDispatchCallsite3": {
-    "resolved_va": "0x0065B2B4"
+    "resolved_va": "0x005E60BC"
   },
   "MotionDispatchCallsite4": {
-    "resolved_va": "0x00614EB1"
+    "resolved_va": "0x005E7048"
   },
   "MotionDispatchCallsite5": {
-    "resolved_va": "0x005D1EC0"
+    "resolved_va": "0x005E923B"
   },
   "MotionDispatchCallsite6": {
-    "resolved_va": "0x005D49D4"
+    "resolved_va": "0x00626659"
   },
   "MotionDispatchCallsite7": {
-    "resolved_va": "0x005D595C"
+    "resolved_va": "0x00627A5B"
   },
   "MotionDispatchCallsite8": {
-    "resolved_va": "0x005D7B23"
+    "resolved_va": "0x006295FF"
   },
   "MotionDispatchCallsite9": {
-    "resolved_va": "0x006459C5"
+    "resolved_va": "0x00657191"
   },
   "MotionDispatchCallsite10": {
-    "resolved_va": "0x005D9389"
+    "resolved_va": "0x0066CA80"
   },
   "ColorFog": {
     "ghidra_func": "FUN_0054468c",
@@ -238,30 +270,30 @@
     "resolved_va": "0x00606D03"
   },
   "CharInfoBaseOffset": {
-    "resolved_va": "0x0063FAD8"
+    "resolved_va": "0x006512A1"
   },
   "CharInfoCenterWidth": {
-    "resolved_va": "0x0063FD4D"
+    "resolved_va": "0x0065150C"
   },
   "CharInfoRightPanelX": {
-    "resolved_va": "0x0063FDDE"
+    "resolved_va": "0x00651593"
   },
   "CharInfoCreateCallsite": {
     "ghidra_func": "FUN_00775b3c",
-    "offset_in_func": 232,
-    "resolved_va": "0x00776424"
+    "offset_in_func": 2286,
+    "resolved_va": "0x0077642A"
   },
   "CharCreateCtorLevel80Literal": {
-    "resolved_va": "0x00769A4C"
+    "resolved_va": "0x00770E24"
   },
   "CharCreateCtorLevel81Literal": {
-    "resolved_va": "0x00769A5C"
+    "resolved_va": "0x00770E34"
   },
   "CharCreateRefreshLevel80Literal": {
-    "resolved_va": "0x0076A098"
+    "resolved_va": "0x00771470"
   },
   "CharCreateRefreshLevel81Literal": {
-    "resolved_va": "0x0076A0A8"
+    "resolved_va": "0x00771480"
   },
   "_struct_offsets": {
     "NewCharacterStandardInfoWidget": {

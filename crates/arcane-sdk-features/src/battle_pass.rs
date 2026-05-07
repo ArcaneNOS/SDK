@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use zeroize::Zeroize;
 
-const TYPE_44_STRING_PARAMETER: i16 = 44;
+const TEXT_PARAMETER_PREFIX: &str = "txt_";
+const BATTLE_PASS_MISSION_ROW_TOKEN_COUNT: usize = 12;
+const BATTLE_PASS_REWARD_ROW_TOKEN_COUNT: usize = 8;
 const EMBEDDED_BATTLE_PASS_CONFIG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_battle_pass_config.bin"));
 
@@ -203,38 +205,18 @@ impl BattlePassTemplateCatalog {
 
     pub fn render_native_description(
         &self,
-        row: &arcane_sdk_bindings::BattlePassMissionRow,
+        _row: &arcane_sdk_bindings::BattlePassMissionRow,
     ) -> Option<String> {
-        let param_text = read_native_ansi_text(row.param_text);
-        self.render_description_fields_with_select(
-            row.mission_select_id,
-            row.mission_type,
-            row.mission_group,
-            row.current_value,
-            row.target_value,
-            row.param_value,
-            row.raw_status_value,
-            param_text.as_str(),
-        )
+        None
     }
 
     pub fn render_native_description_into(
         &self,
-        row: &arcane_sdk_bindings::BattlePassMissionRow,
+        _row: &arcane_sdk_bindings::BattlePassMissionRow,
         output: &mut String,
     ) -> bool {
-        let param_text = read_native_ansi_text(row.param_text);
-        self.render_description_fields_with_select_into(
-            row.mission_select_id,
-            row.mission_type,
-            row.mission_group,
-            row.current_value,
-            row.target_value,
-            row.param_value,
-            row.raw_status_value,
-            param_text.as_str(),
-            output,
-        )
+        output.clear();
+        false
     }
 }
 
@@ -685,7 +667,7 @@ impl PacketDecoder for BattlePassMissionAppendUpdate {
     fn decode(packet: &PacketEnvelope) -> anyhow::Result<Self> {
         anyhow::ensure!(packet.header == "bpm2", "expected bpm2 packet");
         let tokens: Vec<_> = packet.raw.split_whitespace().collect();
-        let row_count = tokens.len().saturating_sub(1) / 9;
+        let row_count = tokens.len().saturating_sub(1) / BATTLE_PASS_MISSION_ROW_TOKEN_COUNT;
         Ok(Self {
             missions: parse_mission_rows(&tokens[1..], row_count)?,
         })
@@ -719,12 +701,15 @@ impl PacketDecoder for BattlePassRewardTrackUpdate {
         let row_count = usize::try_from(row_count_or_sentinel.max(0))?;
         let row_tokens = &tokens[4..];
         anyhow::ensure!(
-            row_tokens.len() >= row_count * 8,
+            row_tokens.len() >= row_count * BATTLE_PASS_REWARD_ROW_TOKEN_COUNT,
             "bpp packet does not contain {row_count} reward rows"
         );
 
         let mut rows = Vec::with_capacity(row_count);
-        for chunk in row_tokens.chunks(8).take(row_count) {
+        for chunk in row_tokens
+            .chunks(BATTLE_PASS_REWARD_ROW_TOKEN_COUNT)
+            .take(row_count)
+        {
             let free_item_signed = parse_i16(chunk[1])?;
             let premium_item_signed = parse_i16(chunk[3])?;
             rows.push(BattlePassRewardRow {
@@ -775,22 +760,20 @@ fn parse_mission_rows(
     row_count: usize,
 ) -> anyhow::Result<Vec<BattlePassMissionRow>> {
     anyhow::ensure!(
-        tokens.len() >= row_count * 9,
+        tokens.len() >= row_count * BATTLE_PASS_MISSION_ROW_TOKEN_COUNT,
         "mission packet does not contain {row_count} complete rows"
     );
 
     let mut missions = Vec::with_capacity(row_count);
-    for chunk in tokens.chunks(9).take(row_count) {
-        let mission_type = parse_i16(chunk[1])?;
-        let parameter = if mission_type == TYPE_44_STRING_PARAMETER {
-            BattlePassMissionParameter::Text(chunk[5].to_owned())
-        } else {
-            BattlePassMissionParameter::Number(parse_i32(chunk[5])?)
-        };
+    for chunk in tokens
+        .chunks(BATTLE_PASS_MISSION_ROW_TOKEN_COUNT)
+        .take(row_count)
+    {
+        let parameter = parse_mission_parameter(chunk[5]);
 
         missions.push(BattlePassMissionRow::new(
             parse_i16(chunk[0])?,
-            mission_type,
+            parse_i16(chunk[1])?,
             parse_i16(chunk[2])?,
             parse_i32(chunk[3])?,
             parse_i32(chunk[4])?,
@@ -803,14 +786,48 @@ fn parse_mission_rows(
     Ok(missions)
 }
 
-fn read_native_ansi_text(pointer: *mut i8) -> String {
-    if pointer.is_null() {
-        return String::new();
+fn parse_mission_parameter(token: &str) -> BattlePassMissionParameter {
+    if let Some(text) = decode_text_parameter(token) {
+        return BattlePassMissionParameter::Text(text);
     }
 
-    unsafe { std::ffi::CStr::from_ptr(pointer) }
-        .to_string_lossy()
-        .into_owned()
+    match parse_i32(token) {
+        Ok(value) => BattlePassMissionParameter::Number(value),
+        Err(_) => BattlePassMissionParameter::Text(token.to_owned()),
+    }
+}
+
+fn decode_text_parameter(token: &str) -> Option<String> {
+    let encoded = token.strip_prefix(TEXT_PARAMETER_PREFIX)?;
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+            {
+                decoded.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+
+    Some(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn hex_nibble(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn mission_group_name(value: i16) -> &'static str {
@@ -843,7 +860,11 @@ mod tests {
     fn bpm_packet_replaces_rows_and_templates_render() {
         let packet = PacketEnvelope::from_raw(
             PacketDirection::Received,
-            "bpm 2 1 450 7 9 100 44 2 3 10 SecretLab 20 -998 1 101 30 0 -1 50 12 5 -999 0",
+            concat!(
+                "bpm 2 1 450 7 9 ",
+                "100 44 2 3 10 SecretLab 20 -998 1 0 0 0 ",
+                "101 30 0 -1 50 12 5 -999 0 0 0 0"
+            ),
         );
         let catalog = BattlePassTemplateCatalog {
             source: None,
@@ -929,6 +950,32 @@ mod tests {
     }
 
     #[test]
+    fn bpm_packet_decodes_encoded_yaml_display_text() {
+        let packet = PacketEnvelope::from_raw(
+            PacketDirection::Received,
+            "bpm 1 1 450 7 9 306 47 1 0 1 txt_Angels%20vs.%20Demons%2027 30 60 0 0 0 0",
+        );
+        let catalog = BattlePassTemplateCatalog {
+            source: None,
+            templates: BTreeMap::from([(
+                47,
+                MissionTextOverride {
+                    description_template: "Complete Quest {param_text}.".to_owned(),
+                },
+            )]),
+        };
+        let state = BattlePassState::default();
+
+        assert!(apply_battle_pass_packet(&state, &catalog, &packet).expect("packet should apply"));
+
+        let snapshot = state.snapshot();
+        assert_eq!(
+            catalog.render_description(&snapshot.missions[0]).as_deref(),
+            Some("Complete Quest Angels vs. Demons 27.")
+        );
+    }
+
+    #[test]
     fn bpp_progress_only_update_keeps_existing_rows() {
         let full_packet = PacketEnvelope::from_raw(
             PacketDirection::Received,
@@ -947,7 +994,15 @@ mod tests {
         assert_eq!(snapshot.rewards.bp_points, 180);
         assert!(!snapshot.rewards.premium_track_access);
         assert_eq!(snapshot.rewards.rows.len(), 1);
-        assert!(snapshot.rewards.rows[0].free_style_flag);
+        let row = &snapshot.rewards.rows[0];
+        assert_eq!(row.free_item_vnum, 200);
+        assert_eq!(row.free_item_count, 2);
+        assert_eq!(row.free_state, BattlePassRewardState::Claimable);
+        assert!(row.free_style_flag);
+        assert_eq!(row.premium_item_vnum, 300);
+        assert_eq!(row.premium_item_count, 4);
+        assert_eq!(row.premium_state, BattlePassRewardState::Claimed);
+        assert!(!row.premium_style_flag);
     }
 
     #[test]

@@ -1,36 +1,36 @@
 [metadata]
 sdk_name = "Arcane SDK"
 generator = "scripts/generate_client_manifest.py"
-generated_at_utc = "2026-05-06T01:39:01.113827+00:00"
+generated_at_utc = "2026-05-06T16:43:01.115947+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
 executable_name = "localhost.exe"
-file_version = "0.9.3.3250"
-sha256 = "B48EC5AD26B5CA2C5278EA49D4B2B5B53CA8C2C515BCE1741E3CA4E64FE6BC1E"
-disk_size = 4067840
+file_version = "0.9.3.3252"
+sha256 = "A013F47A0FC77CB422EC1448304E19B643309DB89D5CF9ACB35484B622D56A9F"
+disk_size = 4084080
 preferred_base_address = 0x00400000
 
 [symbols.ArmorNopEnd]
-resolved_va = 0x005841F1
+resolved_va = 0x005A3205
 deref_depth = 0
 ghidra_func = "FUN_0053cb20"
 offset_in_func = 136
 
 [symbols.ArmorNopStart]
-resolved_va = 0x00584195
+resolved_va = 0x005A31A9
 deref_depth = 0
 ghidra_func = "FUN_0053cb20"
 offset_in_func = 44
 
 [symbols.AuraDisplay]
-resolved_va = 0x00588A84
+resolved_va = 0x005A7D2C
 deref_depth = 0
 ghidra_func = "FUN_00541384"
 offset_in_func = 28
 
 [symbols.AuraJmpback]
-resolved_va = 0x00588B07
+resolved_va = 0x005A7DAF
 deref_depth = 0
 ghidra_func = "FUN_00541384"
 offset_in_func = 117
@@ -42,51 +42,59 @@ ghidra_func = "FUN_00405af4"
 offset_in_func = 0
 
 [symbols.BattlePassRowRender]
-resolved_va = 0x005CEFA8
+resolved_va = 0x005E0B00
 deref_depth = 0
+ghidra_func = "FUN_005dfa14"
+offset_in_func = 4332
+
+[symbols.CommunityQuestButtonCreateHook]
+resolved_va = 0x005DBF65
+deref_depth = 0
+ghidra_func = "FUN_005dbf54"
+offset_in_func = 17
 
 [symbols.CharCreateCtorLevel80Literal]
-resolved_va = 0x00769A4C
+resolved_va = 0x00770E24
 deref_depth = 0
 
 [symbols.CharCreateCtorLevel81Literal]
-resolved_va = 0x00769A5C
+resolved_va = 0x00770E34
 deref_depth = 0
 
 [symbols.CharCreateRefreshLevel80Literal]
-resolved_va = 0x0076A098
+resolved_va = 0x00771470
 deref_depth = 0
 
 [symbols.CharCreateRefreshLevel81Literal]
-resolved_va = 0x0076A0A8
+resolved_va = 0x00771480
 deref_depth = 0
 
 [symbols.CharInfoBaseOffset]
-resolved_va = 0x0063FAD8
+resolved_va = 0x006512A1
 deref_depth = 0
 
 [symbols.CharInfoCenterWidth]
-resolved_va = 0x0063FD4D
+resolved_va = 0x0065150C
 deref_depth = 0
 
 [symbols.CharInfoCreateCallsite]
-resolved_va = 0x00776424
+resolved_va = 0x0077642A
 deref_depth = 0
 ghidra_func = "FUN_00775b3c"
-offset_in_func = 232
+offset_in_func = 2286
 
 [symbols.CharInfoRightPanelX]
-resolved_va = 0x0063FDDE
+resolved_va = 0x00651593
 deref_depth = 0
 
 [symbols.ColorFog]
-resolved_va = 0x0058BE58
+resolved_va = 0x0059D1AC
 deref_depth = 2
 ghidra_func = "FUN_0054468c"
 offset_in_func = 148
 
 [symbols.ColorObject]
-resolved_va = 0x0058ABFD
+resolved_va = 0x0059BF51
 deref_depth = 2
 ghidra_func = "FUN_00543330"
 offset_in_func = 429
@@ -97,47 +105,17 @@ deref_depth = 0
 ghidra_func = "FUN_007782d4"
 offset_in_func = 16
 
-[symbols.FtptHolyStyleMaxSourcePatch]
-resolved_va = 0x006129CE
-deref_depth = 0
-ghidra_func = "FUN_006127fc"
-offset_in_func = 466
+[symbols.FpsSleepTimer]
+resolved_va = 0x004B5FAB
+deref_depth = 1
+ghidra_func = "FUN_004b4d90"
+offset_in_func = 4643
 
-[symbols.FtptType2MainMaxSourcePatch]
-resolved_va = 0x00612E6F
+[symbols.GoldEaterNpcInteractionGate]
+resolved_va = 0x00565E58
 deref_depth = 0
-ghidra_func = "FUN_006127fc"
-offset_in_func = 1651
-
-[symbols.FtptType2TextMaxLiteralPushPatch]
-resolved_va = 0x00612EB5
-deref_depth = 0
-ghidra_func = "FUN_006127fc"
-offset_in_func = 1721
-
-[symbols.FtptType2TextMaxLiteralConcatPatch]
-resolved_va = 0x00612F07
-deref_depth = 0
-ghidra_func = "FUN_006127fc"
-offset_in_func = 1803
-
-[symbols.FtptType2PushMaxArgPatch]
-resolved_va = 0x006E0F2B
-deref_depth = 0
-ghidra_func = "LAB_006e0e70"
-offset_in_func = 187
-
-[symbols.FtptWidgetRoot]
-resolved_va = 0x0078DB98
-deref_depth = 0
-ghidra_func = "FUN_006127fc"
-offset_in_func = 45
-
-[symbols.FtptVisibleWidgetRoot]
-resolved_va = 0x0078DA6C
-deref_depth = 0
-ghidra_func = "LAB_006e0d10"
-offset_in_func = 45
+ghidra_func = "FUN_00565e58"
+offset_in_func = 0
 
 [symbols.FtptGaugeSetMax]
 resolved_va = 0x004A7260
@@ -151,38 +129,74 @@ deref_depth = 0
 ghidra_func = "FUN_004a7424"
 offset_in_func = 0
 
-[symbols.FtptVisibleC0MaxSourcePatch]
-resolved_va = 0x006E0D3F
+[symbols.FtptHolyStyleMaxSourcePatch]
+resolved_va = 0x00624176
 deref_depth = 0
-ghidra_func = "FUN_006e0cb0"
-offset_in_func = 143
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 466
 
-[symbols.FtptVisibleC0ValueSourcePatch]
-resolved_va = 0x006E0D5C
+[symbols.FtptType2MainMaxSourcePatch]
+resolved_va = 0x00624617
 deref_depth = 0
-ghidra_func = "FUN_006e0cb0"
-offset_in_func = 172
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1651
+
+[symbols.FtptType2PushMaxArgPatch]
+resolved_va = 0x006F28BF
+deref_depth = 0
+ghidra_func = "LAB_006f2804"
+offset_in_func = 187
+
+[symbols.FtptType2TextMaxLiteralConcatPatch]
+resolved_va = 0x006246AF
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1803
+
+[symbols.FtptType2TextMaxLiteralPushPatch]
+resolved_va = 0x0062465D
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1721
 
 [symbols.FtptVisibleB0MaxSourcePatch]
-resolved_va = 0x006E11A2
+resolved_va = 0x006F2B36
 deref_depth = 0
-ghidra_func = "FUN_006e1080"
+ghidra_func = "FUN_006f2a14"
 offset_in_func = 290
 
 [symbols.FtptVisibleB0ValueSourcePatch]
-resolved_va = 0x006E11BF
+resolved_va = 0x006F2B53
 deref_depth = 0
-ghidra_func = "FUN_006e1080"
+ghidra_func = "FUN_006f2a14"
 offset_in_func = 319
 
-[symbols.FpsSleepTimer]
-resolved_va = 0x004B5FBF
-deref_depth = 1
-ghidra_func = "FUN_004b4d90"
-offset_in_func = 4643
+[symbols.FtptVisibleC0MaxSourcePatch]
+resolved_va = 0x006F26D3
+deref_depth = 0
+ghidra_func = "FUN_006f2644"
+offset_in_func = 143
+
+[symbols.FtptVisibleC0ValueSourcePatch]
+resolved_va = 0x006F26F0
+deref_depth = 0
+ghidra_func = "FUN_006f2644"
+offset_in_func = 172
+
+[symbols.FtptVisibleWidgetRoot]
+resolved_va = 0x0078EA88
+deref_depth = 0
+ghidra_func = "LAB_006f26c0"
+offset_in_func = 45
+
+[symbols.FtptWidgetRoot]
+resolved_va = 0x0078EBB4
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 45
 
 [symbols.KeyBind]
-resolved_va = 0x0077BE28
+resolved_va = 0x0077D210
 deref_depth = 0
 ghidra_func = "FUN_0077BDDC"
 offset_in_func = 76
@@ -200,54 +214,72 @@ ghidra_func = "FUN_0077BE34"
 offset_in_func = 0
 
 [symbols.MotionDispatchCallsite]
-resolved_va = 0x005D1246
+resolved_va = 0x005E28AA
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite10]
-resolved_va = 0x005D9389
+resolved_va = 0x0066CA80
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite2]
-resolved_va = 0x00615844
+resolved_va = 0x005E3538
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite3]
-resolved_va = 0x0065B2B4
+resolved_va = 0x005E60BC
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite4]
-resolved_va = 0x00614EB1
+resolved_va = 0x005E7048
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite5]
-resolved_va = 0x005D1EC0
+resolved_va = 0x005E923B
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite6]
-resolved_va = 0x005D49D4
+resolved_va = 0x00626659
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite7]
-resolved_va = 0x005D595C
+resolved_va = 0x00627A5B
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite8]
-resolved_va = 0x005D7B23
+resolved_va = 0x006295FF
 deref_depth = 0
 
 [symbols.MotionDispatchCallsite9]
-resolved_va = 0x006459C5
+resolved_va = 0x00657191
 deref_depth = 0
 
 [symbols.MotionSkillEvent]
-resolved_va = 0x0071AE80
+resolved_va = 0x0072CC50
 deref_depth = 0
 
 [symbols.NScliDataNOS]
-resolved_va = 0x004B76FF
+resolved_va = 0x004B7727
 deref_depth = 0
 ghidra_func = "FUN_004b76e4"
 offset_in_func = 15
+
+[symbols.NoS0577BuildHook]
+resolved_va = 0x004EBD89
+deref_depth = 0
+ghidra_func = "FUN_004eb990"
+offset_in_func = 1017
+
+[symbols.NoS0577PacketSendExtra]
+resolved_va = 0x004EBE67
+deref_depth = 0
+ghidra_func = "FUN_004eb990"
+offset_in_func = 1239
+
+[symbols.NoS0577PacketSendBase]
+resolved_va = 0x004EBE77
+deref_depth = 0
+ghidra_func = "FUN_004eb990"
+offset_in_func = 1255
 
 [symbols.NpcTalkDefaultRange]
 resolved_va = 0x006ED032
@@ -255,114 +287,120 @@ deref_depth = 0
 ghidra_func = "FUN_006e99a0"
 offset_in_func = 13970
 
+[symbols.PacketCoreSend]
+resolved_va = 0x004EAE68
+deref_depth = 0
+ghidra_func = "FUN_004eae68"
+offset_in_func = 0
+
 [symbols.PacketRecv]
-resolved_va = 0x004DB570
+resolved_va = 0x004DB62C
 deref_depth = 0
 ghidra_func = "FUN_004db4a8"
 offset_in_func = 0
 
 [symbols.PacketSend]
-resolved_va = 0x0072C7A8
+resolved_va = 0x004EB078
 deref_depth = 0
 ghidra_func = "FUN_004eaef4"
 offset_in_func = 0
 
 [symbols.PacketThis]
-resolved_va = 0x00777A18
+resolved_va = 0x0055A454
 deref_depth = 0
 ghidra_func = "FUN_00567b44"
 offset_in_func = 260
 
 [symbols.PlayerNameColorDrawSetup]
-resolved_va = 0x0057C9AC
+resolved_va = 0x0056C288
 deref_depth = 0
 
 [symbols.QuickSlotMountInventoryDropGate]
-resolved_va = 0x0073A044
+resolved_va = 0x007411A6
 deref_depth = 0
-ghidra_func = "FUN_00739e20"
-offset_in_func = 548
+ghidra_func = "FUN_00740f7c"
+offset_in_func = 554
 
 [symbols.RarityResetTextStyle]
-resolved_va = 0x0073DA29
+resolved_va = 0x00744CBD
 deref_depth = 0
 ghidra_func = "FUN_0074042c"
 offset_in_func = 101
 
 [symbols.RarityTextDisplayHover]
-resolved_va = 0x00730B40
+resolved_va = 0x00737C9C
 deref_depth = 0
 ghidra_func = "FUN_007336c0"
 offset_in_func = 64
 
 [symbols.RarityTextDisplayHoverIf]
-resolved_va = 0x00730B26
+resolved_va = 0x00737C82
 deref_depth = 0
 ghidra_func = "FUN_007336c0"
 offset_in_func = 38
 
 [symbols.RarityTextSheetArmor]
-resolved_va = 0x0075A355
+resolved_va = 0x007615E9
 deref_depth = 0
 ghidra_func = "FUN_0075bed0"
 offset_in_func = 3625
 
 [symbols.RarityTextSheetMainWeapon]
-resolved_va = 0x00759F81
+resolved_va = 0x00761215
 deref_depth = 0
 ghidra_func = "FUN_0075bed0"
 offset_in_func = 2645
 
 [symbols.RarityTextSheetSecondaryWeapon]
-resolved_va = 0x0075A16B
+resolved_va = 0x007613FF
 deref_depth = 0
 ghidra_func = "FUN_0075bed0"
 offset_in_func = 3135
 
 [symbols.RarityTextStyle]
-resolved_va = 0x00730BAA
+resolved_va = 0x00737D06
 deref_depth = 0
 ghidra_func = "FUN_0073374c"
 offset_in_func = 30
 
 [symbols.ResCheckAddress]
-resolved_va = 0x00773C92
+resolved_va = 0x0077B06A
 deref_depth = 0
 ghidra_func = "FUN_007766f4"
 offset_in_func = 134
 
 [symbols.ResFuncAddy]
-resolved_va = 0x007752FC
+resolved_va = 0x0077C6D4
 deref_depth = 0
 ghidra_func = "FUN_00777de4"
 offset_in_func = 0
 
 [symbols.ResHookAddy]
-resolved_va = 0x00773D24
+resolved_va = 0x0077B0FC
 deref_depth = 0
 ghidra_func = "FUN_007766f4"
 offset_in_func = 280
 
 [symbols.ResWindowBase]
-resolved_va = 0x00773D72
+resolved_va = 0x0077B14A
 deref_depth = 2
 ghidra_func = "FUN_007766f4"
 offset_in_func = 358
 
 [symbols.ScrollBarNext]
-resolved_va = 0x005F7C5D
+resolved_va = 0x00609405
 deref_depth = 1
 ghidra_func = "FUN_00605e10"
 offset_in_func = 1575
 
 [symbols.ScrollBarPrevious]
-resolved_va = 0x005F851F
+resolved_va = 0x00609CC7
 deref_depth = 1
 ghidra_func = "FUN_00605e10"
 offset_in_func = 3819
 
 [symbols.ServChan]
-resolved_va = 0x007159BB
+resolved_va = 0x007274F3
 deref_depth = 2
 ghidra_func = "FUN_00723208"
 offset_in_func = 323
@@ -372,71 +410,71 @@ resolved_va = 0x0043122D
 deref_depth = 2
 
 [symbols.TNTGameOptionWidget]
-resolved_va = 0x0061B3FC
+resolved_va = 0x0062CBA4
 deref_depth = 3
 ghidra_func = "FUN_00629b98"
 offset_in_func = 72
 
 [symbols.TNTMonsterSummaryInfoWidget]
-resolved_va = 0x006E2939
+resolved_va = 0x006F43A9
 deref_depth = 3
 ghidra_func = "FUN_006f02d8"
 offset_in_func = 1557
 
 [symbols.TNTNewCharacterSkillInfoWidget]
-resolved_va = 0x006E4157
+resolved_va = 0x006F5BC7
 deref_depth = 3
 ghidra_func = "FUN_006f12d0"
 offset_in_func = 3578
 
 [symbols.TNTNewCharacterStandardInfoWidget]
-resolved_va = 0x00723460
+resolved_va = 0x00572050
 deref_depth = 2
 ghidra_func = "FUN_0057f1e8"
 offset_in_func = 808
 
 [symbols.TNTQuickSlotWidget]
-resolved_va = 0x006E5992
+resolved_va = 0x006F7402
 deref_depth = 3
 ghidra_func = "FUN_006f12d0"
 offset_in_func = 9738
 
 [symbols.WeaponJmpback]
-resolved_va = 0x00583ADC
+resolved_va = 0x005A2AF0
 deref_depth = 0
 ghidra_func = "FUN_0053c488"
 offset_in_func = 1685
 
 [symbols.WeaponUpgradeRarityDisplay]
-resolved_va = 0x00583A96
+resolved_va = 0x005A2AAA
 deref_depth = 0
 ghidra_func = "FUN_0053c488"
 offset_in_func = 22
 
 [symbols.WingDisplay]
-resolved_va = 0x005888EC
+resolved_va = 0x005A7B8D
 deref_depth = 0
 ghidra_func = "FUN_0053ee98"
 offset_in_func = 29
 
 [symbols.WingJmpback]
-resolved_va = 0x0058891A
+resolved_va = 0x005A7BBB
 deref_depth = 0
 ghidra_func = "FUN_0053ee98"
 offset_in_func = 9117
 
 [symbols.WingPreResolve]
-resolved_va = 0x0058656A
+resolved_va = 0x005A55A7
 deref_depth = 0
 
 [symbols.WinsockRecv]
-resolved_va = 0x004DAC80
+resolved_va = 0x004DAD3C
 deref_depth = 0
 ghidra_func = "FUN_004dabb8"
 offset_in_func = 0
 
 [symbols.WinsockSend]
-resolved_va = 0x004DACC8
+resolved_va = 0x004DAD84
 deref_depth = 0
 ghidra_func = "FUN_004dac00"
 offset_in_func = 0
@@ -462,8 +500,24 @@ class_name = "TSceneManager"
 indirection = 2
 
 [layouts.BattlePassMissionRow]
-size = 40
+size = 52
 source_file = "metadata/layouts.json"
+
+[layouts.BattlePassMissionRow.offsets]
+missionSelectId = 0
+missionType = 2
+missionGroup = 4
+rowState = 10
+currentValue = 12
+targetValue = 16
+parameterValue = 20
+auxIconValue = 24
+auxIconVariant = 28
+auxItemVnum = 32
+auxItemCount = 36
+auxItemExtra = 40
+rawStatusValue = 44
+parameterText = 48
 
 [layouts.IconProperties]
 size = 72
