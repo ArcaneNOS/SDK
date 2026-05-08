@@ -4429,6 +4429,22 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn load_manifest_uses_embedded_payload_without_configured_path() {
+        let mut module_dir = std::env::temp_dir();
+        module_dir.push(format!(
+            "arcane-sdk-embedded-manifest-test-{}",
+            std::process::id()
+        ));
+
+        let loaded = load_manifest(&module_dir, None).expect("embedded manifest should load");
+
+        assert!(loaded.path.is_none());
+        assert_eq!(loaded.manifest.fingerprint.executable_name, "localhost.exe");
+        #[cfg(debug_assertions)]
+        assert_eq!(loaded.source, "<embedded>");
+    }
+
+    #[test]
     fn nos0577_attestation_proof_matches_server_format() {
         let client_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let packet = format!(

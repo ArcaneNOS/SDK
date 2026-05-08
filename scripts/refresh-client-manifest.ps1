@@ -36,7 +36,9 @@ Write-Host "File version: $fileVersion"
 
 if ($DeployToClient) {
     $deployPath = 'C:\Arcane\manifests\client.toml'
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $deployPath) | Out-Null
-    Copy-Item -LiteralPath $Output -Destination $deployPath -Force
-    Write-Host "Deployed manifest to: $deployPath"
+    if (Test-Path -LiteralPath $deployPath) {
+        Remove-Item -LiteralPath $deployPath -Force
+        Write-Host "Removed embedded-only deployed manifest: $deployPath"
+    }
+    Write-Host 'Client manifest is embedded in EWSF.EWS and is not deployed to C:\Arcane.'
 }

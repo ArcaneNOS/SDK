@@ -451,6 +451,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/arcane-sdk.toml");
         let config = SdkConfig::load(config_path).expect("checked-in SDK config should parse");
 
+        assert!(config.client.manifest_path.is_none());
         assert!(!config.logging.console_enabled);
     }
 

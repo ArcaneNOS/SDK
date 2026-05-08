@@ -55,8 +55,8 @@ $output | Select-Object -Last 15
 $backendDll = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll'
 $distDir = Join-Path $repoRoot 'dist'
 $ewsf = Join-Path $distDir 'EWSF.EWS'
-$manifestSource = Join-Path $repoRoot 'manifests\client.toml'
 $distManifest = Join-Path $distDir 'manifests\client.toml'
+$distConfig = Join-Path $distDir 'config\arcane-sdk.toml'
 $minimumPayloadBytes = 1MB
 
 if (Test-Path $backendDll) {
@@ -76,13 +76,21 @@ if (Test-Path $backendDll) {
         Write-Host "Built single-module DLL $backendDll ($($backendInfo.Length) bytes)"
         Write-Host "Copied single-module payload to $ewsf"
 
-        if (-not (Test-Path -LiteralPath $manifestSource)) {
-            throw "Client manifest is missing: $manifestSource"
+        foreach ($embeddedOnlyArtifact in @($distManifest, $distConfig)) {
+            if (Test-Path -LiteralPath $embeddedOnlyArtifact) {
+                Remove-Item -LiteralPath $embeddedOnlyArtifact -Force
+                Write-Host "Removed embedded-only artifact from dist: $embeddedOnlyArtifact"
+            }
         }
-
-        New-Item -ItemType Directory -Path (Split-Path -Parent $distManifest) -Force | Out-Null
-        Copy-Item -LiteralPath $manifestSource -Destination $distManifest -Force
-        Write-Host "Copied client manifest to $distManifest"
+        foreach ($embeddedOnlyDirectory in @((Split-Path -Parent $distManifest), (Split-Path -Parent $distConfig))) {
+            if (
+                (Test-Path -LiteralPath $embeddedOnlyDirectory) -and
+                -not (Get-ChildItem -LiteralPath $embeddedOnlyDirectory -Force | Select-Object -First 1)
+            ) {
+                Remove-Item -LiteralPath $embeddedOnlyDirectory -Force
+                Write-Host "Removed empty embedded-only directory from dist: $embeddedOnlyDirectory"
+            }
+        }
     }
 }
 

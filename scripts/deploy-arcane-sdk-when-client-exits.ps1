@@ -10,17 +10,19 @@ $copies = @(
     @{
         Source = $resolvedSource
         Target = 'C:\Arcane\EWSF.EWS'
-    },
-    @{
-        Source = Join-Path $repoRoot 'manifests\client.toml'
-        Target = 'C:\Arcane\manifests\client.toml'
     }
 )
 
 $legacyArtifacts = @(
     'C:\Arcane\arcane_sdk_dll.dll',
     'C:\Arcane\arcane_sdk_dll.pdb',
-    'C:\Arcane\arcane_splash_helper.exe'
+    'C:\Arcane\arcane_splash_helper.exe',
+    'C:\Arcane\manifests\client.toml',
+    'C:\Arcane\config\arcane-sdk.toml'
+)
+$embeddedOnlyDirectories = @(
+    'C:\Arcane\manifests',
+    'C:\Arcane\config'
 )
 
 function Write-DeployLog {
@@ -81,6 +83,16 @@ foreach ($artifact in $legacyArtifacts) {
     if (Test-Path -LiteralPath $artifact) {
         Remove-Item -LiteralPath $artifact -Force
         Write-DeployLog "Removed legacy artifact $artifact"
+    }
+}
+
+foreach ($directory in $embeddedOnlyDirectories) {
+    if (
+        (Test-Path -LiteralPath $directory) -and
+        -not (Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1)
+    ) {
+        Remove-Item -LiteralPath $directory -Force
+        Write-DeployLog "Removed empty embedded-only directory $directory"
     }
 }
 

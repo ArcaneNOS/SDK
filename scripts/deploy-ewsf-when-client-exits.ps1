@@ -5,10 +5,16 @@ $source = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dl
 $fallbackSource = Join-Path $repoRoot 'dist\EWSF.EWS'
 $target = 'C:\Arcane\EWSF.EWS'
 $backup = 'C:\Arcane\EWSF.EWS.bak'
-$manifestSource = Join-Path $repoRoot 'manifests\client.toml'
-$manifestTarget = 'C:\Arcane\manifests\client.toml'
 $log = Join-Path $repoRoot 'deploy-ewsf.log'
 $minimumPayloadBytes = 1MB
+$embeddedOnlyArtifacts = @(
+    'C:\Arcane\manifests\client.toml',
+    'C:\Arcane\config\arcane-sdk.toml'
+)
+$embeddedOnlyDirectories = @(
+    'C:\Arcane\manifests',
+    'C:\Arcane\config'
+)
 
 function Write-DeployLog {
     param([string]$Message)
@@ -49,14 +55,19 @@ $payload = Resolve-ValidPayload
 Copy-Item -LiteralPath $payload.FullName -Destination $target -Force
 Write-DeployLog "Deployed $($payload.FullName) ($($payload.Length) bytes) to C:\\Arcane\\EWSF.EWS."
 
-if (-not (Test-Path -LiteralPath $manifestSource)) {
-    throw "Client manifest is missing: $manifestSource"
+foreach ($artifact in $embeddedOnlyArtifacts) {
+    if (Test-Path -LiteralPath $artifact) {
+        Remove-Item -LiteralPath $artifact -Force
+        Write-DeployLog "Removed embedded-only artifact $artifact."
+    }
 }
 
-$manifestDirectory = Split-Path -Parent $manifestTarget
-if (-not (Test-Path -LiteralPath $manifestDirectory)) {
-    New-Item -ItemType Directory -Path $manifestDirectory -Force | Out-Null
+foreach ($directory in $embeddedOnlyDirectories) {
+    if (
+        (Test-Path -LiteralPath $directory) -and
+        -not (Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1)
+    ) {
+        Remove-Item -LiteralPath $directory -Force
+        Write-DeployLog "Removed empty embedded-only directory $directory."
+    }
 }
-
-Copy-Item -LiteralPath $manifestSource -Destination $manifestTarget -Force
-Write-DeployLog "Deployed $manifestSource to $manifestTarget."
