@@ -99,11 +99,6 @@
     "offset_in_func": 0,
     "resolved_va": "0x00565E58"
   },
-  "MinimapSelectorRefreshCallsite": {
-    "ghidra_func": "FUN_006f09b8",
-    "offset_in_func": 1850,
-    "resolved_va": "0x006F10F2"
-  },
   "QuickSlotMountInventoryDropGate": {
     "ghidra_func": "FUN_00739e20",
     "offset_in_func": 548,

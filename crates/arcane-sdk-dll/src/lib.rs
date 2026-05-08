@@ -1623,9 +1623,7 @@ unsafe extern "C" {
     fn arcane_install_gold_eater_npc_interaction_gate_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
-    fn arcane_install_minimap_selector_layout_hook(
-        target: *mut c_void,
-    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_minimap_selector_layout_hook() -> *mut ArcaneJumpHookHandle;
     fn arcane_install_battle_pass_row_render_tail_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -1706,11 +1704,10 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
-    unsafe fn install_minimap_selector_layout(target: *mut c_void) -> anyhow::Result<Self> {
-        let handle = unsafe { arcane_install_minimap_selector_layout_hook(target) };
-        let handle = NonNull::new(handle).with_context(|| {
-            format!("failed installing minimap selector layout hook at {target:p}")
-        })?;
+    unsafe fn install_minimap_selector_layout() -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_minimap_selector_layout_hook() };
+        let handle = NonNull::new(handle)
+            .context("failed installing embedded minimap selector layout hook")?;
         Ok(Self { handle })
     }
 
@@ -3503,23 +3500,14 @@ fn install_native_hooks(
         None
     };
 
-    let minimap_selector_layout = match client.resolve_symbol("MinimapSelectorRefreshCallsite") {
-        Some(target) => match unsafe {
-            InstalledJumpHook::install_minimap_selector_layout(target as *mut c_void)
-        } {
+    let minimap_selector_layout =
+        match unsafe { InstalledJumpHook::install_minimap_selector_layout() } {
             Ok(hook) => Some(hook),
             Err(error) => {
-                log::warn!("Minimap selector layout hook unavailable at 0x{target:08X}: {error:#}");
+                log::warn!("Minimap selector layout hook unavailable: {error:#}");
                 None
             }
-        },
-        None => {
-            log::warn!(
-                "Minimap selector layout hook unavailable: manifest is missing MinimapSelectorRefreshCallsite"
-            );
-            None
-        }
-    };
+        };
 
     let gold_eater_npc_interaction_gate = if install_gold_eater_npc_interaction_gate {
         match client.resolve_symbol("GoldEaterNpcInteractionGate") {
@@ -4807,8 +4795,8 @@ preferred_base_address = 0x00400000
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(
-            manifest.contains("[symbols.MinimapSelectorRefreshCallsite]"),
-            "manifest must expose the native at-packet selector refresh callsite",
+            !manifest.contains("[symbols.MinimapSelectorRefreshCallsite]"),
+            "the private minimap selector refresh callsite must stay embedded in the DLL, not in the deployable manifest",
         );
         assert!(
             bridge.contains("ARCANE_MINIMAP_WIDGET_GLOBAL_RVA 0x0051DF14u"),
@@ -4827,9 +4815,17 @@ preferred_base_address = 0x00400000
             "minimap image expansion must preserve stock width and change height only",
         );
         assert!(
+            bridge.contains("ARCANE_MINIMAP_SELECTOR_REFRESH_CALLSITE_RVA 0x002F10F2u")
+                && bridge.contains(
+                    "target = (void*)(exe_base + ARCANE_MINIMAP_SELECTOR_REFRESH_CALLSITE_RVA);"
+                ),
+            "SDK must embed the native selector refresh callsite in the DLL instead of the deployable manifest",
+        );
+        assert!(
             production_source.contains("install_minimap_selector_layout")
-                && production_source.contains("resolve_symbol(\"MinimapSelectorRefreshCallsite\")"),
-            "SDK must install a manifest-backed hook after the native selector refresh",
+                && !production_source
+                    .contains("resolve_symbol(\"MinimapSelectorRefreshCallsite\")"),
+            "SDK must install the embedded minimap selector refresh hook without resolving it from the manifest",
         );
         assert!(
             bridge.contains(

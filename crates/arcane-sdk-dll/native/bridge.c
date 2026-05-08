@@ -174,6 +174,7 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
 #define ARCANE_MINIMAP_WIDGET_GLOBAL_RVA 0x0051DF14u
+#define ARCANE_MINIMAP_SELECTOR_REFRESH_CALLSITE_RVA 0x002F10F2u
 #define ARCANE_MINIMAP_IMAGE_WIDGET_OFFSET 0xC8u
 #define ARCANE_MINIMAP_SELECTOR_COUNT_OFFSET 0x160u
 #define ARCANE_MINIMAP_IMAGE_STOCK_LEFT 9
@@ -6136,14 +6137,22 @@ ArcaneJumpHookHandle* arcane_install_gold_eater_npc_interaction_gate_hook(void* 
     return arcane_install_jump_hook(target, arcane_gold_eater_npc_interaction_gate_hook, 8);
 }
 
-ArcaneJumpHookHandle* arcane_install_minimap_selector_layout_hook(void* target)
+ArcaneJumpHookHandle* arcane_install_minimap_selector_layout_hook(void)
 {
     ArcaneJumpHookHandle* handle;
     uintptr_t exe_base;
+    void* target;
     int32_t relative_address;
     uintptr_t original;
 
-    if (target == NULL || *(uint8_t*)target != 0xE8)
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return NULL;
+    }
+
+    target = (void*)(exe_base + ARCANE_MINIMAP_SELECTOR_REFRESH_CALLSITE_RVA);
+    if (*(uint8_t*)target != 0xE8)
     {
         return NULL;
     }
@@ -6159,7 +6168,6 @@ ArcaneJumpHookHandle* arcane_install_minimap_selector_layout_hook(void* target)
     handle = arcane_install_call_hook(target, arcane_minimap_selector_refresh_call_hook, 5);
     if (handle != NULL)
     {
-        exe_base = arcane_main_module_base();
         arcane_sync_minimap_selector_layout(arcane_live_minimap_widget(exe_base));
     }
     return handle;
