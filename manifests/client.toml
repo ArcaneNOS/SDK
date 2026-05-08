@@ -117,6 +117,12 @@ deref_depth = 0
 ghidra_func = "FUN_00565e58"
 offset_in_func = 0
 
+[symbols.MinimapSelectorRefreshCallsite]
+resolved_va = 0x006F10F2
+deref_depth = 0
+ghidra_func = "FUN_006f09b8"
+offset_in_func = 1850
+
 [symbols.FtptGaugeSetMax]
 resolved_va = 0x004A7260
 deref_depth = 0

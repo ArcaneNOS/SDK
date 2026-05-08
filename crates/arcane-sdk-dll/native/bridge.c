@@ -33,6 +33,7 @@ void arcane_community_quest_window_close_handler(void);
 void arcane_gold_eater_window_close_handler(void);
 void arcane_gold_eater_spin_button_click_handler(void);
 void arcane_gold_eater_npc_interaction_gate_hook(void);
+void arcane_minimap_selector_refresh_call_hook(void);
 __declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
 static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
@@ -172,7 +173,17 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
-#define ARCANE_MAP_BOSS_MINIMAP_WIDGET_GLOBAL_RVA 0x0051D17Cu
+#define ARCANE_MINIMAP_WIDGET_GLOBAL_RVA 0x0051DF14u
+#define ARCANE_MINIMAP_IMAGE_WIDGET_OFFSET 0xC8u
+#define ARCANE_MINIMAP_SELECTOR_COUNT_OFFSET 0x160u
+#define ARCANE_MINIMAP_IMAGE_STOCK_LEFT 9
+#define ARCANE_MINIMAP_IMAGE_STOCK_TOP 48
+#define ARCANE_MINIMAP_IMAGE_STOCK_RIGHT 155
+#define ARCANE_MINIMAP_IMAGE_STOCK_BOTTOM 194
+#define ARCANE_MINIMAP_IMAGE_COMPACT_LEFT ARCANE_MINIMAP_IMAGE_STOCK_LEFT
+#define ARCANE_MINIMAP_IMAGE_COMPACT_TOP 30
+#define ARCANE_MINIMAP_IMAGE_COMPACT_RIGHT ARCANE_MINIMAP_IMAGE_STOCK_RIGHT
+#define ARCANE_MINIMAP_IMAGE_COMPACT_BOTTOM 194
 #define ARCANE_MAP_BOSS_WIDGET_WIDTH 260
 #define ARCANE_MAP_BOSS_WIDGET_HEIGHT 32
 #define ARCANE_MAP_BOSS_WIDGET_GAP 6
@@ -237,6 +248,8 @@ static uintptr_t g_battle_pass_row_render_loop_exit = 0;
 static uintptr_t g_community_quest_button_create_jump_back = 0;
 static uintptr_t g_community_quest_button_visible_call = 0;
 static uintptr_t g_gold_eater_npc_interaction_continue = 0;
+static uintptr_t g_minimap_selector_refresh_original = 0;
+static uintptr_t g_minimap_selector_refresh_widget = 0;
 static uintptr_t g_key_bind_game_address = 0;
 static uintptr_t g_key_bind_key_ptr = 0;
 static uint8_t g_key_bind_handled = 0;
@@ -2582,6 +2595,95 @@ static void arcane_community_quest_set_label_color(uintptr_t label, uint32_t col
     *(uint32_t*)(style + 2) = color;
 }
 
+static uintptr_t arcane_live_minimap_widget(uintptr_t exe_base)
+{
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    return *(uintptr_t*)(exe_base + ARCANE_MINIMAP_WIDGET_GLOBAL_RVA);
+}
+
+static void arcane_sync_minimap_selector_layout(uintptr_t minimap)
+{
+    uintptr_t map_image;
+    int16_t selector_count;
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+
+    if (minimap == 0 || *(uint8_t*)(minimap + 0x18) == 0)
+    {
+        return;
+    }
+
+    map_image = *(uintptr_t*)(minimap + ARCANE_MINIMAP_IMAGE_WIDGET_OFFSET);
+    if (map_image == 0 || *(uint8_t*)(map_image + 0x18) == 0)
+    {
+        return;
+    }
+
+    selector_count = *(int16_t*)(minimap + ARCANE_MINIMAP_SELECTOR_COUNT_OFFSET);
+    if (selector_count <= 0)
+    {
+        if (arcane_community_quest_read_widget_local_rect(map_image, &left, &top, &right, &bottom) &&
+            left == ARCANE_MINIMAP_IMAGE_COMPACT_LEFT &&
+            top == ARCANE_MINIMAP_IMAGE_COMPACT_TOP &&
+            right == ARCANE_MINIMAP_IMAGE_COMPACT_RIGHT &&
+            bottom == ARCANE_MINIMAP_IMAGE_COMPACT_BOTTOM)
+        {
+            return;
+        }
+
+        arcane_community_quest_set_bounds(
+            map_image,
+            ARCANE_MINIMAP_IMAGE_COMPACT_LEFT,
+            ARCANE_MINIMAP_IMAGE_COMPACT_TOP,
+            ARCANE_MINIMAP_IMAGE_COMPACT_RIGHT,
+            ARCANE_MINIMAP_IMAGE_COMPACT_BOTTOM);
+        return;
+    }
+
+    if (arcane_community_quest_read_widget_local_rect(map_image, &left, &top, &right, &bottom) &&
+        left == ARCANE_MINIMAP_IMAGE_STOCK_LEFT &&
+        top == ARCANE_MINIMAP_IMAGE_STOCK_TOP &&
+        right == ARCANE_MINIMAP_IMAGE_STOCK_RIGHT &&
+        bottom == ARCANE_MINIMAP_IMAGE_STOCK_BOTTOM)
+    {
+        return;
+    }
+
+    arcane_community_quest_set_bounds(
+        map_image,
+        ARCANE_MINIMAP_IMAGE_STOCK_LEFT,
+        ARCANE_MINIMAP_IMAGE_STOCK_TOP,
+        ARCANE_MINIMAP_IMAGE_STOCK_RIGHT,
+        ARCANE_MINIMAP_IMAGE_STOCK_BOTTOM);
+}
+
+__declspec(dllexport) int arcane_sync_minimap_selector_layout_now(void)
+{
+    uintptr_t exe_base;
+    uintptr_t minimap;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    minimap = arcane_live_minimap_widget(exe_base);
+    if (minimap == 0)
+    {
+        return 0;
+    }
+
+    arcane_sync_minimap_selector_layout(minimap);
+    return 1;
+}
+
 static uint8_t arcane_map_boss_read_minimap_anchor(
     uintptr_t* out_parent,
     int16_t* out_left,
@@ -2608,7 +2710,7 @@ static uint8_t arcane_map_boss_read_minimap_anchor(
         return 0;
     }
 
-    minimap = *(uintptr_t*)(exe_base + ARCANE_MAP_BOSS_MINIMAP_WIDGET_GLOBAL_RVA);
+    minimap = arcane_live_minimap_widget(exe_base);
     if (minimap == 0 || *(uint8_t*)(minimap + 0x18) == 0)
     {
         return 0;
@@ -5529,6 +5631,27 @@ __declspec(naked) void arcane_gold_eater_spin_button_click_handler(void)
     }
 }
 
+__declspec(naked) void arcane_minimap_selector_refresh_call_hook(void)
+{
+    __asm
+    {
+        mov g_minimap_selector_refresh_widget, eax
+        call dword ptr [g_minimap_selector_refresh_original]
+
+        pushad
+        pushfd
+
+        mov eax, dword ptr [g_minimap_selector_refresh_widget]
+        push eax
+        call arcane_sync_minimap_selector_layout
+        add esp, 4
+
+        popfd
+        popad
+        ret
+    }
+}
+
 __declspec(naked) void arcane_gold_eater_npc_interaction_gate_hook(void)
 {
     __asm
@@ -6011,6 +6134,35 @@ ArcaneJumpHookHandle* arcane_install_gold_eater_npc_interaction_gate_hook(void* 
 
     g_gold_eater_npc_interaction_continue = (uintptr_t)target + 8;
     return arcane_install_jump_hook(target, arcane_gold_eater_npc_interaction_gate_hook, 8);
+}
+
+ArcaneJumpHookHandle* arcane_install_minimap_selector_layout_hook(void* target)
+{
+    ArcaneJumpHookHandle* handle;
+    uintptr_t exe_base;
+    int32_t relative_address;
+    uintptr_t original;
+
+    if (target == NULL || *(uint8_t*)target != 0xE8)
+    {
+        return NULL;
+    }
+
+    relative_address = *(int32_t*)((uintptr_t)target + 1);
+    original = (uintptr_t)target + 5 + relative_address;
+    if (original == 0)
+    {
+        return NULL;
+    }
+
+    g_minimap_selector_refresh_original = original;
+    handle = arcane_install_call_hook(target, arcane_minimap_selector_refresh_call_hook, 5);
+    if (handle != NULL)
+    {
+        exe_base = arcane_main_module_base();
+        arcane_sync_minimap_selector_layout(arcane_live_minimap_widget(exe_base));
+    }
+    return handle;
 }
 
 ArcaneJumpHookHandle* arcane_install_battle_pass_row_render_tail_hook(void* target)

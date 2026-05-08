@@ -1605,6 +1605,7 @@ unsafe extern "C" {
     fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
     fn arcane_set_map_boss_widget_text(text: *const c_char, visible: i32) -> i32;
     fn arcane_hide_map_boss_widget() -> i32;
+    fn arcane_sync_minimap_selector_layout_now() -> i32;
     fn arcane_handle_community_quest_window_mouse_message(
         message: u32,
         mouse_x: i32,
@@ -1620,6 +1621,9 @@ unsafe extern "C" {
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_gold_eater_npc_interaction_gate_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_minimap_selector_layout_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_battle_pass_row_render_tail_hook(
@@ -1698,6 +1702,14 @@ impl InstalledJumpHook {
         let handle = unsafe { arcane_install_gold_eater_npc_interaction_gate_hook(target) };
         let handle = NonNull::new(handle).with_context(|| {
             format!("failed installing Fortuna NPC interaction gate at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_minimap_selector_layout(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_minimap_selector_layout_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing minimap selector layout hook at {target:p}")
         })?;
         Ok(Self { handle })
     }
@@ -1803,6 +1815,7 @@ struct NativeHooks {
     _wing_display: Option<InstalledJumpHook>,
     _window_message_filter: Option<WindowMessageFilter>,
     _community_quest_button: Option<InstalledJumpHook>,
+    _minimap_selector_layout: Option<InstalledJumpHook>,
     _gold_eater_npc_interaction_gate: Option<InstalledJumpHook>,
 }
 
@@ -3490,6 +3503,24 @@ fn install_native_hooks(
         None
     };
 
+    let minimap_selector_layout = match client.resolve_symbol("MinimapSelectorRefreshCallsite") {
+        Some(target) => match unsafe {
+            InstalledJumpHook::install_minimap_selector_layout(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!("Minimap selector layout hook unavailable at 0x{target:08X}: {error:#}");
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "Minimap selector layout hook unavailable: manifest is missing MinimapSelectorRefreshCallsite"
+            );
+            None
+        }
+    };
+
     let gold_eater_npc_interaction_gate = if install_gold_eater_npc_interaction_gate {
         match client.resolve_symbol("GoldEaterNpcInteractionGate") {
             Some(target) => match unsafe {
@@ -3532,6 +3563,7 @@ fn install_native_hooks(
         _wing_display: wing_display,
         _window_message_filter: None,
         _community_quest_button: community_quest_button,
+        _minimap_selector_layout: minimap_selector_layout,
         _gold_eater_npc_interaction_gate: gold_eater_npc_interaction_gate,
     })
 }
@@ -4263,6 +4295,9 @@ pub extern "C" fn arcane_free_rust_c_string(value: *mut c_char) {
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
+    unsafe {
+        arcane_sync_minimap_selector_layout_now();
+    }
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
     if let Some(packet) = c_string(packet) {
@@ -4277,6 +4312,9 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
+    unsafe {
+        arcane_sync_minimap_selector_layout_now();
+    }
 
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
@@ -4756,6 +4794,54 @@ preferred_base_address = 0x00400000
             MapBossWidgetPacket::decode("ark_boss hide").expect("boss widget packet should parse");
 
         assert_eq!(update, MapBossWidgetPacket::Hide);
+    }
+
+    #[test]
+    fn minimap_expands_into_selector_gap_when_selector_is_hidden() {
+        let bridge = include_str!("../native/bridge.c");
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.MinimapSelectorRefreshCallsite]"),
+            "manifest must expose the native at-packet selector refresh callsite",
+        );
+        assert!(
+            bridge.contains("ARCANE_MINIMAP_WIDGET_GLOBAL_RVA 0x0051DF14u"),
+            "minimap layout must use the live TNTMiniMapWidget global written by FUN_00571d28",
+        );
+        assert!(
+            bridge.contains("ARCANE_MINIMAP_IMAGE_STOCK_TOP 48")
+                && bridge.contains("ARCANE_MINIMAP_IMAGE_COMPACT_TOP 30"),
+            "minimap image must restore stock bounds with selector visible and move up when it is hidden",
+        );
+        assert!(
+            bridge.contains("ARCANE_MINIMAP_IMAGE_COMPACT_LEFT ARCANE_MINIMAP_IMAGE_STOCK_LEFT")
+                && bridge.contains(
+                    "ARCANE_MINIMAP_IMAGE_COMPACT_RIGHT ARCANE_MINIMAP_IMAGE_STOCK_RIGHT"
+                ),
+            "minimap image expansion must preserve stock width and change height only",
+        );
+        assert!(
+            production_source.contains("install_minimap_selector_layout")
+                && production_source.contains("resolve_symbol(\"MinimapSelectorRefreshCallsite\")"),
+            "SDK must install a manifest-backed hook after the native selector refresh",
+        );
+        assert!(
+            bridge.contains(
+                "arcane_sync_minimap_selector_layout(arcane_live_minimap_widget(exe_base));"
+            ),
+            "minimap layout must be synced immediately after hook install because the initial at packet can be processed before the SDK hook is active",
+        );
+        assert!(
+            production_source.contains("fn arcane_sync_minimap_selector_layout_now() -> i32;")
+                && production_source.contains("arcane_sync_minimap_selector_layout_now();"),
+            "packet capture must re-sync minimap layout after the player is in world because the install-time sync can run before the minimap widget exists",
+        );
     }
 
     #[test]
