@@ -195,6 +195,66 @@ deref_depth = 0
 ghidra_func = "FUN_00623fa4"
 offset_in_func = 45
 
+[symbols.ItemBuffSlotLimitParserCmp]
+resolved_va = 0x004D25C2
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp1]
+resolved_va = 0x0074FA7E
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp2]
+resolved_va = 0x0074FADC
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp3]
+resolved_va = 0x007510C6
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp4]
+resolved_va = 0x00751127
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp5]
+resolved_va = 0x00751B49
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp6]
+resolved_va = 0x00751BAA
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp7]
+resolved_va = 0x00752E77
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp8]
+resolved_va = 0x00753A82
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp9]
+resolved_va = 0x0075451A
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp10]
+resolved_va = 0x00754C61
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp11]
+resolved_va = 0x0075606C
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp12]
+resolved_va = 0x00756587
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp13]
+resolved_va = 0x007586A2
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp14]
+resolved_va = 0x007589BD
+deref_depth = 0
+
 [symbols.KeyBind]
 resolved_va = 0x0077D210
 deref_depth = 0

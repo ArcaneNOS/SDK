@@ -152,6 +152,25 @@ const FTPT_VISIBLE_C0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD3];
 const FTPT_VISIBLE_B0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD6];
 const FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET: usize = 0;
 const FTPT_VISIBLE_SCAN_PATCH_OFFSET: usize = 19;
+const ITEM_BUFF_SLOT_LIMIT_EXPECTED_BYTES: [u8; 3] = [0x83, 0xFE, 0x05];
+const ITEM_BUFF_SLOT_LIMIT_DESIRED_BYTES: [u8; 3] = [0x83, 0xFE, 0x06];
+const ITEM_BUFF_SLOT_LIMIT_PATCH_SYMBOLS: [&str; 15] = [
+    "ItemBuffSlotLimitParserCmp",
+    "ItemBuffSlotLimitInfoCmp1",
+    "ItemBuffSlotLimitInfoCmp2",
+    "ItemBuffSlotLimitInfoCmp3",
+    "ItemBuffSlotLimitInfoCmp4",
+    "ItemBuffSlotLimitInfoCmp5",
+    "ItemBuffSlotLimitInfoCmp6",
+    "ItemBuffSlotLimitInfoCmp7",
+    "ItemBuffSlotLimitInfoCmp8",
+    "ItemBuffSlotLimitInfoCmp9",
+    "ItemBuffSlotLimitInfoCmp10",
+    "ItemBuffSlotLimitInfoCmp11",
+    "ItemBuffSlotLimitInfoCmp12",
+    "ItemBuffSlotLimitInfoCmp13",
+    "ItemBuffSlotLimitInfoCmp14",
+];
 const FTPT_HOLY_STYLE_EXPECTED_WINDOW: [u8; 29] = [
     0xBA, 0x64, 0x00, 0x00, 0x00, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0xC6, 0x30, 0xE8, 0xFF,
     0x8B, 0xD7, 0x8B, 0x83, 0x68, 0x01, 0x00, 0x00, 0xE8, 0x7D, 0x32, 0xE8, 0xFF,
@@ -305,6 +324,13 @@ pub struct UpgradeGuriBarDurationPatchResult {
 pub struct FtptGaugePatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemBuffSlotLimitPatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+    pub skipped_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -801,6 +827,60 @@ impl UpgradeGuriBarTimingBindings {
             already_patched_count,
             desired_ms,
         })
+    }
+}
+
+#[derive(Clone)]
+pub struct ItemBuffSlotLimitBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl ItemBuffSlotLimitBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn patch_item_buff_slot_limit_to_six(&self) -> ItemBuffSlotLimitPatchResult {
+        let mut patched_count = 0usize;
+        let mut already_patched_count = 0usize;
+        let mut skipped_count = 0usize;
+
+        for symbol in ITEM_BUFF_SLOT_LIMIT_PATCH_SYMBOLS {
+            let Some(address) = self.client.resolve_symbol(symbol) else {
+                skipped_count += 1;
+                continue;
+            };
+
+            let Some(current) = self
+                .client
+                .image_slice(address, ITEM_BUFF_SLOT_LIMIT_EXPECTED_BYTES.len())
+            else {
+                skipped_count += 1;
+                continue;
+            };
+
+            if current == ITEM_BUFF_SLOT_LIMIT_DESIRED_BYTES {
+                already_patched_count += 1;
+                continue;
+            }
+
+            if current != ITEM_BUFF_SLOT_LIMIT_EXPECTED_BYTES {
+                skipped_count += 1;
+                continue;
+            }
+
+            if unsafe { patch_memory(address, &ITEM_BUFF_SLOT_LIMIT_DESIRED_BYTES) } {
+                patched_count += 1;
+            } else {
+                skipped_count += 1;
+            }
+        }
+
+        ItemBuffSlotLimitPatchResult {
+            patched_count,
+            already_patched_count,
+            skipped_count,
+        }
     }
 }
 

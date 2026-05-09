@@ -1,6 +1,6 @@
 use arcane_sdk_bindings::{
-    LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
-    UpgradeGuriBarTimingBindings, VerifiedClient,
+    ItemBuffSlotLimitBindings, LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings,
+    StandardInfoPatchResult, UpgradeGuriBarTimingBindings, VerifiedClient,
 };
 use arcane_sdk_runtime::{
     DiscordFeatureConfig, GameContext, UiFeatureConfig,
@@ -683,12 +683,19 @@ struct UpgradeGuriBarTimingFeatureState {
     patch_applied: bool,
 }
 
+#[derive(Default)]
+struct ItemBuffSlotLimitFeatureState {
+    bindings: Option<ItemBuffSlotLimitBindings>,
+    patch_applied: bool,
+}
+
 pub struct UiFeature {
     config: UiFeatureConfig,
     state: UiState,
     login_layout: LoginLayoutFeatureState,
     standard_info: StandardInfoFeatureState,
     upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState,
+    item_buff_slot_limit: ItemBuffSlotLimitFeatureState,
 }
 
 impl UiFeature {
@@ -699,6 +706,7 @@ impl UiFeature {
             login_layout: LoginLayoutFeatureState::default(),
             standard_info: StandardInfoFeatureState::default(),
             upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState::default(),
+            item_buff_slot_limit: ItemBuffSlotLimitFeatureState::default(),
         }
     }
 
@@ -808,6 +816,40 @@ impl UiFeature {
         }
         self.upgrade_guri_bar_timing.patch_applied = true;
     }
+
+    fn apply_item_buff_slot_limit_patch(&mut self) {
+        if self.item_buff_slot_limit.patch_applied {
+            return;
+        }
+
+        let Some(bindings) = &self.item_buff_slot_limit.bindings else {
+            return;
+        };
+
+        let result = bindings.patch_item_buff_slot_limit_to_six();
+        if result.skipped_count != 0 {
+            log::warn!(
+                "Item buff slot limit patch incomplete patched={} already={} skipped={}",
+                result.patched_count,
+                result.already_patched_count,
+                result.skipped_count
+            );
+            return;
+        }
+
+        if result.patched_count > 0 {
+            log::info!(
+                "Item buff slot limit patched to six at {} location(s)",
+                result.patched_count
+            );
+        } else {
+            log::info!(
+                "Item buff slot limit already patched to six at {} location(s)",
+                result.already_patched_count
+            );
+        }
+        self.item_buff_slot_limit.patch_applied = true;
+    }
 }
 
 impl Feature for UiFeature {
@@ -842,6 +884,9 @@ impl Feature for UiFeature {
                 Some(UpgradeGuriBarTimingBindings::new(ctx.client().clone()));
             ctx.schedule_in(UPGRADE_GURI_BAR_TIMING_PATCH_KEY, Duration::ZERO)?;
         }
+        self.item_buff_slot_limit.bindings =
+            Some(ItemBuffSlotLimitBindings::new(ctx.client().clone()));
+        self.apply_item_buff_slot_limit_patch();
         ctx.register_service(self.state.clone());
         Ok(())
     }
@@ -877,6 +922,13 @@ impl Feature for UiFeature {
             )
         {
             self.apply_upgrade_guri_bar_timing_patch();
+        }
+        if matches!(
+            event,
+            SdkEvent::Lifecycle(LifecycleEvent::RuntimeStarted)
+                | SdkEvent::Lifecycle(LifecycleEvent::RuntimeReady)
+        ) {
+            self.apply_item_buff_slot_limit_patch();
         }
         Ok(())
     }
