@@ -381,6 +381,18 @@ deref_depth = 0
 ghidra_func = "FUN_00740f7c"
 offset_in_func = 554
 
+[symbols.QuickSlotMountInventoryEarlyDropGate]
+resolved_va = 0x0074101E
+deref_depth = 0
+ghidra_func = "FUN_00740f7c"
+offset_in_func = 162
+
+[symbols.QuickSlotMountInventoryQsetItemGuard]
+resolved_va = 0x0072BD01
+deref_depth = 0
+ghidra_func = "FUN_0072bcb8"
+offset_in_func = 73
+
 [symbols.RarityResetTextStyle]
 resolved_va = 0x00744CBD
 deref_depth = 0

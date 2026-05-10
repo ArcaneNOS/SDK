@@ -1634,6 +1634,12 @@ unsafe extern "C" {
     fn arcane_install_quickslot_mount_inventory_gate_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_quickslot_mount_inventory_early_gate_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_quickslot_mount_inventory_qset_guard_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_emote_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_wing_pre_resolve_hook(
         target: *mut c_void,
@@ -1755,6 +1761,26 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_quickslot_mount_inventory_early_gate(
+        target: *mut c_void,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_quickslot_mount_inventory_early_gate_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing quickslot mount-inventory early gate hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_quickslot_mount_inventory_qset_guard(
+        target: *mut c_void,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_quickslot_mount_inventory_qset_guard_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing quickslot mount-inventory qset guard hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_emote_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_emote_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -1806,7 +1832,9 @@ struct NativeHooks {
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
+    _quickslot_mount_inventory_early_gate: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
+    _quickslot_mount_inventory_qset_guard: Option<InstalledJumpHook>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
     _wing_pre_resolve: Option<InstalledJumpHook>,
     _wing_display: Option<InstalledJumpHook>,
@@ -3426,6 +3454,58 @@ fn install_native_hooks(
         None
     };
 
+    let quickslot_mount_inventory_early_gate = if install_quickslot_mount_inventory_gate {
+        match client.resolve_symbol("QuickSlotMountInventoryEarlyDropGate") {
+            Some(target) => match unsafe {
+                InstalledJumpHook::install_quickslot_mount_inventory_early_gate(
+                    target as *mut c_void,
+                )
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!(
+                        "Quickslot mount-inventory early gate hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Quickslot mount-inventory early gate hook unavailable: manifest is missing QuickSlotMountInventoryEarlyDropGate"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let quickslot_mount_inventory_qset_guard = if install_quickslot_mount_inventory_gate {
+        match client.resolve_symbol("QuickSlotMountInventoryQsetItemGuard") {
+            Some(target) => match unsafe {
+                InstalledJumpHook::install_quickslot_mount_inventory_qset_guard(
+                    target as *mut c_void,
+                )
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!(
+                        "Quickslot mount-inventory qset guard hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Quickslot mount-inventory qset guard hook unavailable: manifest is missing QuickSlotMountInventoryQsetItemGuard"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let custom_emote_dispatch = if install_custom_emote_dispatch {
         let emote_dispatch_switch = decode_runtime_symbol_name(SYMBOL_EMOTE_DISPATCH_SWITCH);
         let target = client
@@ -3545,7 +3625,9 @@ fn install_native_hooks(
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _motion_skill_event: motion_skill_event,
+        _quickslot_mount_inventory_early_gate: quickslot_mount_inventory_early_gate,
         _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
+        _quickslot_mount_inventory_qset_guard: quickslot_mount_inventory_qset_guard,
         _custom_emote_dispatch: custom_emote_dispatch,
         _wing_pre_resolve: wing_pre_resolve,
         _wing_display: wing_display,
@@ -5022,6 +5104,56 @@ preferred_base_address = 0x00400000
         assert!(
             bridge.contains("cmp ax, 0x9"),
             "the stock inventory qset gate must explicitly allow mount inventory type 9"
+        );
+    }
+
+    #[test]
+    fn quickslot_mount_inventory_qset_sender_guard_allows_mount_payload() {
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            bridge.contains("arcane_quickslot_mount_inventory_qset_guard_hook"),
+            "mount quicklist drags also pass through the qset sender guard"
+        );
+        assert!(
+            bridge.contains("word ptr [esi + 0x06]"),
+            "the qset sender guard must read the inline source inventory type from the outgoing qset payload"
+        );
+        assert!(
+            bridge.contains("cmp word ptr [esi + 0x06], 0x9"),
+            "mount inventory type 9 must bypass the qset sender item guard"
+        );
+        assert!(
+            manifest.contains("[symbols.QuickSlotMountInventoryQsetItemGuard]"),
+            "the manifest must resolve the qset sender item guard separately from the drop gate"
+        );
+    }
+
+    #[test]
+    fn quickslot_mount_inventory_early_gate_bypasses_source_kind_rejection() {
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            bridge.contains("arcane_quickslot_mount_inventory_early_gate_hook"),
+            "mount quicklist drags must be routed before the stock source-kind switch can reject the mount inventory window"
+        );
+        assert!(
+            bridge.contains("cmp byte ptr [eax + 0x0B4], 0x4"),
+            "the early gate must only take over drops onto the quicklist widget kind"
+        );
+        assert!(
+            bridge.contains("cmp word ptr [eax + 0x0B6], 0x9"),
+            "the early gate must only take over mount inventory drags"
+        );
+        assert!(
+            bridge.contains("g_quickslot_mount_inventory_early_qset_return"),
+            "mount inventory drags should jump into the stock qset call path"
+        );
+        assert!(
+            manifest.contains("[symbols.QuickSlotMountInventoryEarlyDropGate]"),
+            "the manifest must resolve the common drop gate before the source-kind switch"
         );
     }
 

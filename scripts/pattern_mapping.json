@@ -100,9 +100,19 @@
     "resolved_va": "0x00565E58"
   },
   "QuickSlotMountInventoryDropGate": {
-    "ghidra_func": "FUN_00739e20",
-    "offset_in_func": 548,
-    "resolved_va": "0x0073A044"
+    "ghidra_func": "FUN_00740f7c",
+    "offset_in_func": 554,
+    "resolved_va": "0x007411A6"
+  },
+  "QuickSlotMountInventoryEarlyDropGate": {
+    "ghidra_func": "FUN_00740f7c",
+    "offset_in_func": 162,
+    "resolved_va": "0x0074101E"
+  },
+  "QuickSlotMountInventoryQsetItemGuard": {
+    "ghidra_func": "FUN_0072bcb8",
+    "offset_in_func": 73,
+    "resolved_va": "0x0072BD01"
   },
   "RarityTextStyle": {
     "ghidra_func": "FUN_0073374c",

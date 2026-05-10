@@ -238,6 +238,11 @@ static uintptr_t g_custom_emote_dispatch_return = 0;
 static uintptr_t g_standard_info_ctor_original = 0;
 static uintptr_t g_quickslot_mount_inventory_qset_return = 0;
 static uintptr_t g_quickslot_mount_inventory_reject_return = 0;
+static uintptr_t g_quickslot_mount_inventory_early_table_continue = 0;
+static uintptr_t g_quickslot_mount_inventory_early_default_return = 0;
+static uintptr_t g_quickslot_mount_inventory_early_qset_return = 0;
+static uintptr_t g_quickslot_mount_inventory_qset_guard_continue = 0;
+static uintptr_t g_quickslot_mount_inventory_qset_guard_reject = 0;
 static uintptr_t g_wing_pre_out_of_range = 0;
 static uintptr_t g_wing_pre_jump_table = 0;
 static uintptr_t g_wing_tail_success = 0;
@@ -5823,6 +5828,50 @@ __declspec(naked) void arcane_quickslot_mount_inventory_gate_hook(void)
     }
 }
 
+__declspec(naked) void arcane_quickslot_mount_inventory_early_gate_hook(void)
+{
+    __asm
+    {
+        mov eax, dword ptr [ebp - 0x8]
+        cmp byte ptr [eax + 0x0B4], 0x4
+        jne stock_path
+        mov eax, dword ptr [ebp - 0x4]
+        cmp word ptr [eax + 0x0B6], 0x9
+        je qset_path
+
+    stock_path:
+        mov eax, dword ptr [ebp - 0x4]
+        mov al, byte ptr [eax + 0x0B4]
+        and eax, 0x7F
+        cmp eax, 0x27
+        ja default_path
+        jmp dword ptr [g_quickslot_mount_inventory_early_table_continue]
+
+    default_path:
+        jmp dword ptr [g_quickslot_mount_inventory_early_default_return]
+
+    qset_path:
+        jmp dword ptr [g_quickslot_mount_inventory_early_qset_return]
+    }
+}
+
+__declspec(naked) void arcane_quickslot_mount_inventory_qset_guard_hook(void)
+{
+    __asm
+    {
+        test bl, bl
+        jne allow_qset
+        cmp byte ptr [esi + 0x1C], 0
+        je allow_qset
+        cmp word ptr [esi + 0x06], 0x9
+        je allow_qset
+        jmp dword ptr [g_quickslot_mount_inventory_qset_guard_reject]
+
+    allow_qset:
+        jmp dword ptr [g_quickslot_mount_inventory_qset_guard_continue]
+    }
+}
+
 __declspec(naked) void arcane_standard_info_ctor_hook(void)
 {
     __asm
@@ -6362,6 +6411,80 @@ ArcaneJumpHookHandle* arcane_install_quickslot_mount_inventory_gate_hook(void* t
     }
 
     return arcane_install_jump_hook(target, arcane_quickslot_mount_inventory_gate_hook, 19);
+}
+
+ArcaneJumpHookHandle* arcane_install_quickslot_mount_inventory_early_gate_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0xE0 ||
+        *(uint8_t*)((uint32_t)target + 2) != 0x7F ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0xF8 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0x27 ||
+        *(uint8_t*)((uint32_t)target + 6) != 0x0F ||
+        *(uint8_t*)((uint32_t)target + 7) != 0x87 ||
+        *(uint8_t*)((uint32_t)target + 8) != 0xAE ||
+        *(uint8_t*)((uint32_t)target + 9) != 0x05 ||
+        *(uint8_t*)((uint32_t)target + 10) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 11) != 0x00)
+    {
+        return NULL;
+    }
+
+    g_quickslot_mount_inventory_early_table_continue = (uintptr_t)target + 0x0C;
+    g_quickslot_mount_inventory_early_default_return = (uintptr_t)target + 0x5BA;
+    g_quickslot_mount_inventory_early_qset_return = (uintptr_t)target + 0x19B;
+
+    if (g_quickslot_mount_inventory_early_table_continue == 0 ||
+        g_quickslot_mount_inventory_early_default_return == 0 ||
+        g_quickslot_mount_inventory_early_qset_return == 0)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_quickslot_mount_inventory_early_gate_hook, 12);
+}
+
+ArcaneJumpHookHandle* arcane_install_quickslot_mount_inventory_qset_guard_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x84 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0xDB ||
+        *(uint8_t*)((uint32_t)target + 2) != 0x75 ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x0A ||
+        *(uint8_t*)((uint32_t)target + 4) != 0x80 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0x7E ||
+        *(uint8_t*)((uint32_t)target + 6) != 0x1C ||
+        *(uint8_t*)((uint32_t)target + 7) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 8) != 0x0F ||
+        *(uint8_t*)((uint32_t)target + 9) != 0x85 ||
+        *(uint8_t*)((uint32_t)target + 10) != 0x6C ||
+        *(uint8_t*)((uint32_t)target + 11) != 0x01 ||
+        *(uint8_t*)((uint32_t)target + 12) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 13) != 0x00)
+    {
+        return NULL;
+    }
+
+    g_quickslot_mount_inventory_qset_guard_continue = (uintptr_t)target + 0x0E;
+    g_quickslot_mount_inventory_qset_guard_reject = (uintptr_t)target + 0x17A;
+
+    if (g_quickslot_mount_inventory_qset_guard_continue == 0 ||
+        g_quickslot_mount_inventory_qset_guard_reject == 0)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_quickslot_mount_inventory_qset_guard_hook, 14);
 }
 
 ArcaneJumpHookHandle* arcane_install_emote_dispatch_hook(void* target)
