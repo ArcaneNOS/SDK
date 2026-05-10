@@ -110,9 +110,12 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET 0xC8u
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_WIDGET_GLOBAL_RVA 0x0051DDE8u
 #define ARCANE_COMMUNITY_QUEST_SHORTCUT_WIDGET_DRAW_VTABLE_RVA 0x00216DACu
+#define ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET 0xB4u
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_BATTLE_PASS_BUTTON_OFFSET 0xD0u
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_BATTLE_PASS_BUTTON_ALT_OFFSET 0xCCu
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_ROOT_WIDGET_OFFSET 0xE8u
+#define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET 0xC0u
+#define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT 0x10u
 #define ARCANE_COMMUNITY_QUEST_BUTTON_LEFT 32
 #define ARCANE_COMMUNITY_QUEST_BUTTON_TOP 1
 #define ARCANE_COMMUNITY_QUEST_BUTTON_SIZE 30
@@ -1728,6 +1731,152 @@ static uintptr_t arcane_community_quest_live_bottom_button_owner(uintptr_t exe_b
     }
 
     return bottom_button_owner;
+}
+
+static int arcane_community_quest_qnaml_prompt_visible(uintptr_t exe_base)
+{
+    uintptr_t bottom_button_owner;
+    uintptr_t prompt_strip;
+    uintptr_t prompt_button;
+    uint32_t button_index;
+
+    bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
+    if (bottom_button_owner == 0)
+    {
+        return 0;
+    }
+
+    prompt_strip =
+        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
+    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_strip))
+    {
+        return 0;
+    }
+
+    for (button_index = 0; button_index < ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT; ++button_index)
+    {
+        prompt_button = *(uintptr_t*)(
+            prompt_strip + ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET + button_index * sizeof(uintptr_t));
+        if (arcane_widget_pointer_looks_valid(exe_base, prompt_button) &&
+            *(uint8_t*)(prompt_button + 0x18) != 0)
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
+    uintptr_t exe_base,
+    uintptr_t battle_pass_button)
+{
+    uintptr_t bottom_button_owner;
+    uintptr_t prompt_strip;
+    uintptr_t prompt_button;
+    uintptr_t prompt_parent;
+    uintptr_t battle_pass_parent;
+    int32_t prompt_left;
+    int32_t prompt_top;
+    int32_t prompt_right;
+    int32_t prompt_bottom;
+    int16_t button_left;
+    int16_t button_top;
+    int16_t button_right;
+    int16_t button_bottom;
+    int16_t battle_pass_left;
+    int16_t battle_pass_top;
+    int16_t next_left;
+    int16_t next_top;
+    uint32_t button_index;
+
+    if (!arcane_widget_pointer_looks_valid(exe_base, battle_pass_button))
+    {
+        return;
+    }
+
+    bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
+    if (bottom_button_owner == 0)
+    {
+        return;
+    }
+
+    prompt_strip =
+        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
+    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_strip))
+    {
+        return;
+    }
+
+    prompt_parent = *(uintptr_t*)(prompt_strip + 0x08);
+    battle_pass_parent = *(uintptr_t*)(battle_pass_button + 0x08);
+    if (prompt_parent != battle_pass_parent)
+    {
+        return;
+    }
+    if (!arcane_community_quest_read_widget_local_rect(
+            prompt_strip,
+            &prompt_left,
+            &prompt_top,
+            &prompt_right,
+            &prompt_bottom))
+    {
+        return;
+    }
+
+    battle_pass_left = *(int16_t*)(battle_pass_button + 0x10);
+    battle_pass_top = *(int16_t*)(battle_pass_button + 0x12);
+    for (button_index = 0; button_index < ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT; ++button_index)
+    {
+        prompt_button = *(uintptr_t*)(
+            prompt_strip + ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET + button_index * sizeof(uintptr_t));
+        if (!arcane_widget_pointer_looks_valid(exe_base, prompt_button) ||
+            *(uint8_t*)(prompt_button + 0x18) == 0)
+        {
+            continue;
+        }
+
+        button_left = *(int16_t*)(prompt_button + 0x10);
+        button_top = *(int16_t*)(prompt_button + 0x12);
+        button_right = *(int16_t*)(prompt_button + 0x14);
+        button_bottom = *(int16_t*)(prompt_button + 0x16);
+        if (button_right <= button_left || button_bottom <= button_top)
+        {
+            return;
+        }
+
+        next_left = (int16_t)(battle_pass_left - button_left);
+        next_top = (int16_t)(battle_pass_top - (button_bottom - button_top + 2) - button_top);
+        if (prompt_left == next_left && prompt_top == next_top)
+        {
+            return;
+        }
+
+        arcane_community_quest_set_bounds(
+            prompt_strip,
+            next_left,
+            next_top,
+            (int16_t)(next_left + (prompt_right - prompt_left)),
+            (int16_t)(next_top + (prompt_bottom - prompt_top)));
+        return;
+    }
+}
+
+static int arcane_community_quest_button_should_be_visible(
+    uintptr_t exe_base,
+    uintptr_t battle_pass_button)
+{
+    if (battle_pass_button == 0 || *(uint8_t*)(battle_pass_button + 0x18) == 0)
+    {
+        return 0;
+    }
+
+    if (arcane_community_quest_qnaml_prompt_visible(exe_base) != 0)
+    {
+        arcane_community_quest_position_qnaml_prompts_above_battle_pass(exe_base, battle_pass_button);
+    }
+
+    return 1;
 }
 
 static int arcane_community_quest_anchor_button_looks_valid(
@@ -4935,7 +5084,7 @@ static uintptr_t arcane_create_community_quest_button(
     }
     arcane_community_quest_expand_parent_for_child_rect(parent_widget, rect);
     button_visible = 0;
-    if (battle_pass_button != 0 && *(uint8_t*)(battle_pass_button + 0x18) != 0)
+    if (arcane_community_quest_button_should_be_visible(exe_base, battle_pass_button) != 0)
     {
         button_visible = 1;
     }
@@ -5164,6 +5313,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
     uintptr_t set_visible_fn;
     uint32_t rect[2];
     int32_t button_size;
+    int32_t button_visible;
 
     __try
     {
@@ -5215,7 +5365,8 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             return arcane_create_community_quest_button(root_widget, parent_widget, battle_pass_button) != 0 ? 1 : 0;
         }
 
-        if (*(uint8_t*)(battle_pass_button + 0x18) == 0)
+        button_visible = arcane_community_quest_button_should_be_visible(exe_base, battle_pass_button);
+        if (button_visible == 0)
         {
             __asm
             {
@@ -5251,7 +5402,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
         {
             __asm
             {
-                mov dl, 1
+                mov dl, byte ptr button_visible
                 mov eax, g_community_quest_button
                 call set_visible_fn
             }
@@ -5267,7 +5418,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
 
         __asm
         {
-            mov dl, 1
+            mov dl, byte ptr button_visible
             mov eax, g_community_quest_button
             call set_visible_fn
         }

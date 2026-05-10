@@ -4637,6 +4637,27 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn qnaml_prompt_icons_are_repositioned_above_battle_pass_row() {
+        let bridge_source = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge_source
+                .contains("ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET 0xB4u"),
+            "community quest button must know the stock qnaml prompt strip under the bottom button owner",
+        );
+        assert!(
+            bridge_source
+                .contains("arcane_community_quest_position_qnaml_prompts_above_battle_pass"),
+            "qnaml prompt strip must be moved above the BP/community button row instead of occupying it",
+        );
+        assert!(
+            bridge_source
+                .contains("battle_pass_top - (button_bottom - button_top + 2) - button_top"),
+            "qnaml prompt strip must place its first visible icon one icon row above BP",
+        );
+    }
+
+    #[test]
     fn community_quest_native_button_creation_is_disabled_until_runtime_allows_it() {
         let bridge_source = include_str!("../native/bridge.c");
 
