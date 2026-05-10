@@ -166,10 +166,6 @@ const SYMBOL_MOTION_DISPATCH_CALLSITE7: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3F,
 ];
-const SYMBOL_MOTION_DISPATCH_CALLSITE8: &[u8] = &[
-    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
-    0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x30,
-];
 const SYMBOL_MOTION_DISPATCH_CALLSITE9: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x31,
@@ -3366,7 +3362,8 @@ fn install_native_hooks(
             SYMBOL_MOTION_DISPATCH_CALLSITE5,
             SYMBOL_MOTION_DISPATCH_CALLSITE6,
             SYMBOL_MOTION_DISPATCH_CALLSITE7,
-            SYMBOL_MOTION_DISPATCH_CALLSITE8,
+            // MotionDispatchCallsite8 resolves to FUN_006295ec+0x13, the pet skill icon
+            // callback. Hooking it prevents the stock FUN_0072f310/u_pet path.
             SYMBOL_MOTION_DISPATCH_CALLSITE9,
             SYMBOL_MOTION_DISPATCH_CALLSITE10,
         ];
@@ -5074,6 +5071,25 @@ preferred_base_address = 0x00400000
             !bridge.contains("ARCANE_GOLD_EATER_ITEM_DATA_LIST_RVA 0x0038BA54u")
                 && !bridge.contains("ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D277Cu"),
             "old Fortuna item lookup constants point at an unreferenced global or inside the item loader",
+        );
+    }
+
+    #[test]
+    fn motion_dispatch_hooks_do_not_replace_pet_skill_button_callback() {
+        let production_source = include_str!("lib.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("test module split should exist");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.MotionDispatchCallsite8]")
+                && manifest.contains("resolved_va = 0x006295FF"),
+            "the manifest documents the old MotionDispatchCallsite8 address"
+        );
+        assert!(
+            !production_source.contains("SYMBOL_MOTION_DISPATCH_CALLSITE8,"),
+            "MotionDispatchCallsite8 is FUN_006295ec+0x13, the pet skill icon callback; hooking it prevents FUN_0072f310 and the u_pet path"
         );
     }
 
