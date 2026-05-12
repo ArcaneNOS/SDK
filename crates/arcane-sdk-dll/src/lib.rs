@@ -162,10 +162,6 @@ const SYMBOL_MOTION_DISPATCH_CALLSITE6: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3E,
 ];
-const SYMBOL_MOTION_DISPATCH_CALLSITE7: &[u8] = &[
-    0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
-    0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x3F,
-];
 const SYMBOL_MOTION_DISPATCH_CALLSITE9: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x31,
@@ -3361,7 +3357,8 @@ fn install_native_hooks(
             SYMBOL_MOTION_DISPATCH_CALLSITE4,
             SYMBOL_MOTION_DISPATCH_CALLSITE5,
             SYMBOL_MOTION_DISPATCH_CALLSITE6,
-            SYMBOL_MOTION_DISPATCH_CALLSITE7,
+            // MotionDispatchCallsite7 resolves to FUN_00627a48+0x13, the partner
+            // skill icon callback. Hooking it prevents the stock FUN_0072f2b8/u_ps path.
             // MotionDispatchCallsite8 resolves to FUN_006295ec+0x13, the pet skill icon
             // callback. Hooking it prevents the stock FUN_0072f310/u_pet path.
             SYMBOL_MOTION_DISPATCH_CALLSITE9,
@@ -5131,13 +5128,22 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn motion_dispatch_hooks_do_not_replace_pet_skill_button_callback() {
+    fn motion_dispatch_hooks_do_not_replace_partner_or_pet_skill_button_callbacks() {
         let production_source = include_str!("lib.rs")
             .split("\n#[cfg(test)]\nmod tests")
             .next()
             .expect("test module split should exist");
         let manifest = include_str!("../../../manifests/client.toml");
 
+        assert!(
+            manifest.contains("[symbols.MotionDispatchCallsite7]")
+                && manifest.contains("resolved_va = 0x00627A5B"),
+            "the manifest documents the partner skill callback address"
+        );
+        assert!(
+            !production_source.contains("SYMBOL_MOTION_DISPATCH_CALLSITE7,"),
+            "MotionDispatchCallsite7 is FUN_00627a48+0x13, the partner skill icon callback; hooking it prevents FUN_0072f2b8 and the u_ps path"
+        );
         assert!(
             manifest.contains("[symbols.MotionDispatchCallsite8]")
                 && manifest.contains("resolved_va = 0x006295FF"),
