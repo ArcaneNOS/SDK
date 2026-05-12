@@ -4198,16 +4198,41 @@ unsafe fn populate_nscli_catalog(catalog: &NscliCatalog, list: *const RawNscliLi
         }
 
         let vnum = unsafe { (*entry).vnum };
-        let value = unsafe { (*entry).value as *mut c_char };
+        let value = unsafe { (*entry).value };
         let text = if value.is_null() {
             String::new()
         } else {
-            unsafe { CStr::from_ptr(value) }
-                .to_string_lossy()
-                .into_owned()
+            unsafe { read_client_delphi_ansi_string_lossy(value) }
         };
         catalog.insert(vnum, text);
     }
+}
+
+unsafe fn read_client_delphi_ansi_string_lossy(value: *const c_char) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+
+    let length_ptr = unsafe { value.cast::<u8>().sub(size_of::<u32>()).cast::<u32>() };
+    let length = unsafe { *length_ptr as usize };
+    if length > 1_048_576 {
+        return unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+    }
+
+    let bytes = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), length) };
+    if !bytes.contains(&0) {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+
+    let mut normalized = Vec::with_capacity(bytes.len());
+    normalized.extend(
+        bytes
+            .iter()
+            .map(|byte| if *byte == 0 { b' ' } else { *byte }),
+    );
+    String::from_utf8_lossy(&normalized).into_owned()
 }
 
 #[unsafe(no_mangle)]
@@ -4480,6 +4505,16 @@ preferred_base_address = 0x00400000
             "(0/10)    Time remaining: 16h, 26m"
         );
         assert_eq!(battle_pass_progress_text(0, 10, None), "(0/10)");
+    }
+
+    #[test]
+    fn nscli_delphi_reader_keeps_embedded_resolution_tokens() {
+        let mut storage = Vec::new();
+        let value = store_delphi_string_bytes(&mut storage, b"1024\0x\0768");
+
+        let text = unsafe { read_client_delphi_ansi_string_lossy(value) };
+
+        assert_eq!(text, "1024 x 768");
     }
 
     #[test]
