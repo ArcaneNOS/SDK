@@ -246,6 +246,9 @@ static uintptr_t g_quickslot_mount_inventory_early_default_return = 0;
 static uintptr_t g_quickslot_mount_inventory_early_qset_return = 0;
 static uintptr_t g_quickslot_mount_inventory_qset_guard_continue = 0;
 static uintptr_t g_quickslot_mount_inventory_qset_guard_reject = 0;
+static uintptr_t g_sp_perfection_limited_card_accept_continue = 0;
+static uintptr_t g_sp_perfection_limited_card_accept_accept = 0;
+static uintptr_t g_sp_perfection_stone_resolver_continue = 0;
 static uintptr_t g_wing_pre_out_of_range = 0;
 static uintptr_t g_wing_pre_jump_table = 0;
 static uintptr_t g_wing_tail_success = 0;
@@ -6023,6 +6026,67 @@ __declspec(naked) void arcane_quickslot_mount_inventory_qset_guard_hook(void)
     }
 }
 
+__declspec(naked) void arcane_sp_perfection_limited_card_accept_hook(void)
+{
+    __asm
+    {
+        cmp edx, 0x7537
+        jb stock_path
+        cmp edx, 0x753E
+        jbe accept_path
+
+    stock_path:
+        cmp edx, 0x1191
+        jmp dword ptr [g_sp_perfection_limited_card_accept_continue]
+
+    accept_path:
+        jmp dword ptr [g_sp_perfection_limited_card_accept_accept]
+    }
+}
+
+__declspec(naked) void arcane_sp_perfection_limited_stone_resolver_hook(void)
+{
+    __asm
+    {
+        cmp edx, 0x7537
+        je ruby_path
+        cmp edx, 0x7538
+        je sapphire_path
+        cmp edx, 0x7539
+        je sapphire_path
+        cmp edx, 0x753A
+        je obsidian_path
+        cmp edx, 0x753B
+        je ruby_path
+        cmp edx, 0x753C
+        je topaz_path
+        cmp edx, 0x753D
+        je ruby_path
+        cmp edx, 0x753E
+        je sapphire_path
+
+    stock_path:
+        cmp edx, 0x392
+        jmp dword ptr [g_sp_perfection_stone_resolver_continue]
+
+    ruby_path:
+        mov eax, 0x9D2
+        ret
+
+    sapphire_path:
+        mov eax, 0x9D3
+        ret
+
+    obsidian_path:
+        mov eax, 0x9D4
+        ret
+
+    topaz_path:
+        mov eax, 0x9D5
+        ret
+    }
+}
+
 __declspec(naked) void arcane_standard_info_ctor_hook(void)
 {
     __asm
@@ -6636,6 +6700,61 @@ ArcaneJumpHookHandle* arcane_install_quickslot_mount_inventory_qset_guard_hook(v
     }
 
     return arcane_install_jump_hook(target, arcane_quickslot_mount_inventory_qset_guard_hook, 14);
+}
+
+ArcaneJumpHookHandle* arcane_install_sp_perfection_limited_card_accept_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x81 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0xFA ||
+        *(uint8_t*)((uint32_t)target + 2) != 0x91 ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x11 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0x00)
+    {
+        return NULL;
+    }
+
+    g_sp_perfection_limited_card_accept_continue = (uintptr_t)target + 0x06;
+    g_sp_perfection_limited_card_accept_accept = (uintptr_t)target + 0x80;
+
+    if (g_sp_perfection_limited_card_accept_continue == 0 ||
+        g_sp_perfection_limited_card_accept_accept == 0)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_sp_perfection_limited_card_accept_hook, 6);
+}
+
+ArcaneJumpHookHandle* arcane_install_sp_perfection_limited_stone_resolver_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x81 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0xFA ||
+        *(uint8_t*)((uint32_t)target + 2) != 0x92 ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x03 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0x00 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0x00)
+    {
+        return NULL;
+    }
+
+    g_sp_perfection_stone_resolver_continue = (uintptr_t)target + 0x06;
+    if (g_sp_perfection_stone_resolver_continue == 0)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_sp_perfection_limited_stone_resolver_hook, 6);
 }
 
 ArcaneJumpHookHandle* arcane_install_emote_dispatch_hook(void* target)

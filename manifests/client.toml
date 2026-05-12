@@ -393,6 +393,18 @@ deref_depth = 0
 ghidra_func = "FUN_0072bcb8"
 offset_in_func = 73
 
+[symbols.SpPerfectionLimitedCardAcceptGate]
+resolved_va = 0x006BE8F4
+deref_depth = 0
+ghidra_func = "FUN_006be89c"
+offset_in_func = 88
+
+[symbols.SpPerfectionStoneResolver]
+resolved_va = 0x006BE780
+deref_depth = 0
+ghidra_func = "FUN_006be780"
+offset_in_func = 0
+
 [symbols.RarityResetTextStyle]
 resolved_va = 0x00744CBD
 deref_depth = 0

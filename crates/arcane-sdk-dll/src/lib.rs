@@ -1632,6 +1632,12 @@ unsafe extern "C" {
     fn arcane_install_quickslot_mount_inventory_qset_guard_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_sp_perfection_limited_card_accept_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_sp_perfection_limited_stone_resolver_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_emote_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_wing_pre_resolve_hook(
         target: *mut c_void,
@@ -1773,6 +1779,28 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_sp_perfection_limited_card_accept(
+        target: *mut c_void,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_sp_perfection_limited_card_accept_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing SP perfection limited-card accept hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_sp_perfection_limited_stone_resolver(
+        target: *mut c_void,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_sp_perfection_limited_stone_resolver_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!(
+                "failed installing SP perfection limited-card stone resolver hook at {target:p}"
+            )
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_emote_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_emote_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -1827,6 +1855,8 @@ struct NativeHooks {
     _quickslot_mount_inventory_early_gate: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_qset_guard: Option<InstalledJumpHook>,
+    _sp_perfection_limited_card_accept: Option<InstalledJumpHook>,
+    _sp_perfection_limited_stone_resolver: Option<InstalledJumpHook>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
     _wing_pre_resolve: Option<InstalledJumpHook>,
     _wing_display: Option<InstalledJumpHook>,
@@ -3500,6 +3530,50 @@ fn install_native_hooks(
         None
     };
 
+    let sp_perfection_limited_card_accept = match client
+        .resolve_symbol("SpPerfectionLimitedCardAcceptGate")
+    {
+        Some(target) => match unsafe {
+            InstalledJumpHook::install_sp_perfection_limited_card_accept(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!(
+                    "SP perfection limited-card accept hook unavailable at 0x{target:08X}: {error:#}"
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "SP perfection limited-card accept hook unavailable: manifest is missing SpPerfectionLimitedCardAcceptGate"
+            );
+            None
+        }
+    };
+
+    let sp_perfection_limited_stone_resolver = match client
+        .resolve_symbol("SpPerfectionStoneResolver")
+    {
+        Some(target) => match unsafe {
+            InstalledJumpHook::install_sp_perfection_limited_stone_resolver(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!(
+                    "SP perfection limited-card stone resolver hook unavailable at 0x{target:08X}: {error:#}"
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "SP perfection limited-card stone resolver hook unavailable: manifest is missing SpPerfectionStoneResolver"
+            );
+            None
+        }
+    };
+
     let custom_emote_dispatch = if install_custom_emote_dispatch {
         let emote_dispatch_switch = decode_runtime_symbol_name(SYMBOL_EMOTE_DISPATCH_SWITCH);
         let target = client
@@ -3622,6 +3696,8 @@ fn install_native_hooks(
         _quickslot_mount_inventory_early_gate: quickslot_mount_inventory_early_gate,
         _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
         _quickslot_mount_inventory_qset_guard: quickslot_mount_inventory_qset_guard,
+        _sp_perfection_limited_card_accept: sp_perfection_limited_card_accept,
+        _sp_perfection_limited_stone_resolver: sp_perfection_limited_stone_resolver,
         _custom_emote_dispatch: custom_emote_dispatch,
         _wing_pre_resolve: wing_pre_resolve,
         _wing_display: wing_display,
@@ -5233,6 +5309,66 @@ preferred_base_address = 0x00400000
             manifest.contains("[symbols.QuickSlotMountInventoryEarlyDropGate]"),
             "the manifest must resolve the common drop gate before the source-kind switch"
         );
+    }
+
+    #[test]
+    fn sp_perfection_limited_cards_have_manifest_backed_hooks() {
+        let production_source = include_str!("lib.rs");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.SpPerfectionLimitedCardAcceptGate]")
+                && manifest.contains("resolved_va = 0x006BE8F4"),
+            "manifest must resolve the inline SP perfection card whitelist gate"
+        );
+        assert!(
+            manifest.contains("[symbols.SpPerfectionStoneResolver]")
+                && manifest.contains("resolved_va = 0x006BE780"),
+            "manifest must resolve the SP perfection stone resolver entry"
+        );
+        assert!(
+            production_source.contains("install_sp_perfection_limited_card_accept")
+                && production_source.contains("install_sp_perfection_limited_stone_resolver"),
+            "SDK must install both SP perfection hooks"
+        );
+    }
+
+    #[test]
+    fn sp_perfection_limited_card_accept_hook_allows_starter_limited_vnums() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains("arcane_sp_perfection_limited_card_accept_hook"),
+            "bridge must hook the stock SP perfection card whitelist"
+        );
+        assert!(
+            bridge.contains("cmp edx, 0x7537") && bridge.contains("cmp edx, 0x753E"),
+            "limited starter SP vnums 30007..30014 must be accepted by the whitelist hook"
+        );
+        assert!(
+            bridge.contains("g_sp_perfection_limited_card_accept_accept")
+                && bridge.contains("target + 0x80"),
+            "accepted limited cards must jump to the stock valid-card path"
+        );
+    }
+
+    #[test]
+    fn sp_perfection_limited_stone_resolver_maps_limited_cards_to_official_stones() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains("arcane_sp_perfection_limited_stone_resolver_hook"),
+            "bridge must hook the stock SP perfection stone resolver"
+        );
+        for token in [
+            "0x7537", "0x7538", "0x7539", "0x753A", "0x753B", "0x753C", "0x753D", "0x753E",
+            "0x9D2", "0x9D3", "0x9D4", "0x9D5",
+        ] {
+            assert!(
+                bridge.contains(token),
+                "limited SP stone resolver bridge is missing {token}"
+            );
+        }
     }
 
     #[test]
