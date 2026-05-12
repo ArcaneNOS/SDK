@@ -95,16 +95,22 @@ pub(crate) fn encrypt_frame_with_material(
     let aad = build_aad(wire_len, &seq_bytes);
     let cipher = ChaCha20Poly1305::new((&material.key).into());
 
-    let mut ciphertext = plaintext.to_vec();
+    let mut frame = vec![0u8; 2 + frame_len];
+    frame[..2].copy_from_slice(&wire_len.to_be_bytes());
+    frame[2..2 + FRAME_SEQUENCE_BYTES].copy_from_slice(&seq_bytes);
+
+    let ciphertext_start = 2 + FRAME_SEQUENCE_BYTES;
+    let tag_start = ciphertext_start + plaintext.len();
+    frame[ciphertext_start..tag_start].copy_from_slice(plaintext);
     let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, &mut ciphertext)
+        .encrypt_in_place_detached(
+            Nonce::from_slice(&nonce),
+            &aad,
+            &mut frame[ciphertext_start..tag_start],
+        )
         .map_err(|_| anyhow::anyhow!("failed encrypting AEAD frame"))?;
 
-    let mut frame = Vec::with_capacity(2 + frame_len);
-    frame.extend_from_slice(&wire_len.to_be_bytes());
-    frame.extend_from_slice(&seq_bytes);
-    frame.extend_from_slice(&ciphertext);
-    frame.extend_from_slice(tag.as_slice());
+    frame[tag_start..tag_start + FRAME_TAG_BYTES].copy_from_slice(tag.as_slice());
     *sequence += 1;
     Ok(frame)
 }

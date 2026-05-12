@@ -30,7 +30,7 @@ use zeroize::Zeroize;
 
 const SEND_WRAPPER_CALL_OFFSETS: &[usize] = &[0x29, 0x5F];
 const RECV_WRAPPER_CALL_OFFSETS: &[usize] = &[0x28];
-const RAW_BUFFER_CAPACITY: usize = 0x10000;
+const RAW_BUFFER_CAPACITY: usize = (u16::MAX as usize) + 2;
 const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 24;
 const SERVER_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x47, 0x36];
 const CLIENT_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x57, 0x36];
@@ -564,7 +564,7 @@ impl ConnectionState {
                     }
                 };
 
-                let frame = self.recv_raw_buf[processed..processed + total].to_vec();
+                let frame = &self.recv_raw_buf[processed..processed + total];
                 let expected_recv_sequence = self
                     .session
                     .as_ref()
@@ -581,7 +581,7 @@ impl ConnectionState {
                             self.recv_raw_len,
                             total,
                             expected_recv_sequence,
-                            hex_prefix(&frame, 16)
+                            hex_prefix(frame, 16)
                         )
                     })?;
                 self.append_plaintext(&plaintext)?;
@@ -1694,5 +1694,35 @@ mod tests {
         assert_eq!(&out, b"NsTeST ");
         assert_eq!(connection.recv_raw_len, 0);
         assert_eq!(connection.recv_plain_len, 0);
+    }
+
+    #[test]
+    fn max_size_server_frame_fits_in_raw_receive_buffer() {
+        let mut connection = established_connection();
+        let material = connection
+            .session
+            .as_ref()
+            .expect("session")
+            .recv_material();
+        let mut sequence = 0;
+        let plaintext = vec![0x41; MAX_FRAME_PLAINTEXT];
+        let frame = encrypt_frame_with_material(&material, &mut sequence, &plaintext)
+            .expect("maximum plaintext should encrypt");
+
+        assert_eq!(frame.len(), (u16::MAX as usize) + 2);
+        assert!(
+            frame.len() <= connection.recv_raw_buf.len(),
+            "maximum valid AEAD frame must fit in the raw receive buffer"
+        );
+
+        connection.recv_raw_buf[..frame.len()].copy_from_slice(&frame);
+        connection.recv_raw_len = frame.len();
+
+        connection
+            .process_buffered_recv_frames(connection.last_socket)
+            .expect("maximum buffered frame should decrypt");
+
+        assert_eq!(connection.recv_plain_len, plaintext.len());
+        assert_eq!(connection.recv_raw_len, 0);
     }
 }
