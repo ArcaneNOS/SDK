@@ -5,8 +5,8 @@ use arcane_sdk_addons_example::{
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
-    ClientManifest, ClientPacketGateway, FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
-    LoginLayoutBindings, StandardInfoBindings,
+    ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, FtptGaugeBindings,
+    InstalledTrampoline, LayoutValidator, LoginLayoutBindings, StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -188,6 +188,8 @@ static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
+static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
+    Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
 static FTPT_GAUGE_TEXT_RUNTIME: Lazy<FtptGaugeTextNativeRuntimeState> =
     Lazy::new(FtptGaugeTextNativeRuntimeState::default);
 static FTPT_TYPE2_MAX_LITERAL: FtptType2MaxLiteral = FtptType2MaxLiteral::new();
@@ -1438,6 +1440,103 @@ impl MapBossWidgetNativeRuntimeState {
 }
 
 #[derive(Default)]
+struct CompanionSkillBarLayoutRuntimeState {
+    client: RuntimeSnapshotCell<VerifiedClient>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    sync_in_progress: AtomicBool,
+    delayed_sync_pending: AtomicBool,
+}
+
+impl CompanionSkillBarLayoutRuntimeState {
+    fn replace(&self, client: VerifiedClient, player_state: Option<PlayerCharacterState>) {
+        self.client.replace(client);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        self.sync();
+    }
+
+    fn clear(&self) {
+        self.client.clear();
+        self.player_state.clear();
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn sync(&self) -> bool {
+        if self.sync_in_progress.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let result = self.sync_inner();
+        self.sync_in_progress.store(false, Ordering::Release);
+        result
+    }
+
+    fn request_delayed_sync(&self) {
+        if self.delayed_sync_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        if thread::Builder::new()
+            .name("arcane-companion-skillbar-sync".to_owned())
+            .spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                COMPANION_SKILL_BAR_LAYOUT_RUNTIME
+                    .delayed_sync_pending
+                    .store(false, Ordering::Release);
+                COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
+            })
+            .is_err()
+        {
+            self.delayed_sync_pending.store(false, Ordering::Release);
+        }
+    }
+
+    fn sync_inner(&self) -> bool {
+        if !self.player_is_in_world() {
+            return false;
+        }
+
+        let Some(client) = self.client.get() else {
+            return false;
+        };
+
+        let bindings = CompanionSkillBarBindings::new(Arc::new(client.clone()));
+        if let Some(result) = bindings.sync_merged_layout() {
+            log::debug!(
+                "Companion skill bars merged main=0x{:08X} partner=0x{:08X} pet=0x{:08X} partner=({},{}) pet=({},{})",
+                result.main_widget,
+                result.partner_widget,
+                result.pet_widget,
+                result.partner_after.top_left_x,
+                result.partner_after.top_left_y,
+                result.pet_after.top_left_x,
+                result.pet_after.top_left_y,
+            );
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn is_companion_skill_bar_state_packet(header: &[u8]) -> bool {
+    matches!(
+        header,
+        b"pski" | b"dpski" | b"petski" | b"sc_p" | b"sc_n" | b"sc_p_cts"
+    )
+}
+
+#[derive(Default)]
 struct WingDisplayRuntimeState {
     catalog: RuntimeSnapshotCell<WingDisplayCatalog>,
 }
@@ -1616,6 +1715,12 @@ unsafe extern "C" {
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_minimap_selector_layout_hook() -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_companion_partner_skill_bar_layout_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_companion_pet_skill_bar_layout_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_battle_pass_row_render_tail_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -1712,6 +1817,24 @@ impl InstalledJumpHook {
         let handle = unsafe { arcane_install_minimap_selector_layout_hook() };
         let handle = NonNull::new(handle)
             .context("failed installing embedded minimap selector layout hook")?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_companion_partner_skill_bar_layout(
+        target: *mut c_void,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_companion_partner_skill_bar_layout_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing companion partner skill-bar layout hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_companion_pet_skill_bar_layout(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_companion_pet_skill_bar_layout_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing companion pet skill-bar layout hook at {target:p}")
+        })?;
         Ok(Self { handle })
     }
 
@@ -1863,6 +1986,7 @@ struct NativeHooks {
     _window_message_filter: Option<WindowMessageFilter>,
     _community_quest_button: Option<InstalledJumpHook>,
     _minimap_selector_layout: Option<InstalledJumpHook>,
+    _companion_skill_bar_layout: Vec<InstalledJumpHook>,
     _gold_eater_npc_interaction_gate: Option<InstalledJumpHook>,
 }
 
@@ -2681,6 +2805,12 @@ impl ArcaneHost {
             wing_display_catalog.is_some()
                 && bootstrap.config.features.character.wing_override_enabled,
             false,
+            bootstrap.config.features.ui.enabled
+                && bootstrap
+                    .config
+                    .features
+                    .ui
+                    .companion_skill_bar_merge_enabled,
             packet_gateway.is_some(),
         )?;
         native_hooks._window_message_filter = match install_window_message_filter(
@@ -2708,6 +2838,20 @@ impl ArcaneHost {
             WING_DISPLAY_RUNTIME.replace_from_catalog(catalog);
         } else {
             WING_DISPLAY_RUNTIME.clear();
+        }
+        if bootstrap.config.features.ui.enabled
+            && bootstrap
+                .config
+                .features
+                .ui
+                .companion_skill_bar_merge_enabled
+        {
+            COMPANION_SKILL_BAR_LAYOUT_RUNTIME.replace(
+                bootstrap.verified_client.as_ref().clone(),
+                player_character_state.clone(),
+            );
+        } else {
+            COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
         }
         if let Some(motion_client) = motion_client.as_ref() {
             MOTION_RUNTIME.replace(bootstrap.verified_client.clone(), motion_client.clone());
@@ -3005,6 +3149,7 @@ impl ArcaneHost {
         ROLE_DISPLAY_RUNTIME.clear();
         BATTLE_PASS_RUNTIME.clear();
         WING_DISPLAY_RUNTIME.clear();
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
         MOTION_RUNTIME.clear();
         EVENT_RUNTIME.clear();
         PACKET_CAPTURE_RUNTIME.clear();
@@ -3246,6 +3391,56 @@ fn install_community_quest_button_hook(
         .context("failed installing community quest button hook")
 }
 
+fn install_companion_skill_bar_layout_hooks(
+    client: &VerifiedClient,
+) -> anyhow::Result<Vec<InstalledJumpHook>> {
+    const PARTNER_POSITION_CALLSITES: &[&str] = &[
+        "PartnerSkillBarPositionCallsiteCreate",
+        "PartnerSkillBarPositionCallsiteMainLayout",
+        "PartnerSkillBarPositionCallsiteResize",
+        "PartnerSkillBarPositionCallsiteFallback",
+    ];
+    const PET_POSITION_CALLSITES: &[&str] = &[
+        "PetSkillBarPositionCallsiteCreate",
+        "PetSkillBarPositionCallsiteMainLayout",
+        "PetSkillBarPositionCallsiteResize",
+        "PetSkillBarPositionCallsiteFallback",
+    ];
+
+    let mut hooks = Vec::new();
+    for symbol in PARTNER_POSITION_CALLSITES {
+        let target = client
+            .resolve_symbol(symbol)
+            .with_context(|| format!("manifest is missing {symbol}"))?;
+        hooks.push(
+            unsafe {
+                InstalledJumpHook::install_companion_partner_skill_bar_layout(target as *mut c_void)
+            }
+            .with_context(|| {
+                format!(
+                    "failed installing partner skill-bar layout hook {symbol} at 0x{target:08X}"
+                )
+            })?,
+        );
+    }
+
+    for symbol in PET_POSITION_CALLSITES {
+        let target = client
+            .resolve_symbol(symbol)
+            .with_context(|| format!("manifest is missing {symbol}"))?;
+        hooks.push(
+            unsafe {
+                InstalledJumpHook::install_companion_pet_skill_bar_layout(target as *mut c_void)
+            }
+            .with_context(|| {
+                format!("failed installing pet skill-bar layout hook {symbol} at 0x{target:08X}")
+            })?,
+        );
+    }
+
+    Ok(hooks)
+}
+
 fn install_native_hooks(
     client: &VerifiedClient,
     install_packet_hooks: bool,
@@ -3260,6 +3455,7 @@ fn install_native_hooks(
     install_custom_emote_dispatch: bool,
     install_wing_display: bool,
     install_community_quest_button: bool,
+    install_companion_skill_bar_layout: bool,
     install_gold_eater_npc_interaction_gate: bool,
 ) -> anyhow::Result<NativeHooks> {
     let (packet_send, packet_recv) = if install_packet_hooks {
@@ -3657,6 +3853,13 @@ fn install_native_hooks(
             }
         };
 
+    let companion_skill_bar_layout = if install_companion_skill_bar_layout {
+        install_companion_skill_bar_layout_hooks(client)
+            .context("failed installing companion skill-bar layout hooks")?
+    } else {
+        Vec::new()
+    };
+
     let gold_eater_npc_interaction_gate = if install_gold_eater_npc_interaction_gate {
         match client.resolve_symbol("GoldEaterNpcInteractionGate") {
             Some(target) => match unsafe {
@@ -3704,6 +3907,7 @@ fn install_native_hooks(
         _window_message_filter: None,
         _community_quest_button: community_quest_button,
         _minimap_selector_layout: minimap_selector_layout,
+        _companion_skill_bar_layout: companion_skill_bar_layout,
         _gold_eater_npc_interaction_gate: gold_eater_npc_interaction_gate,
     })
 }
@@ -4457,6 +4661,11 @@ pub extern "C" fn arcane_free_rust_c_string(value: *mut c_char) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_sync_companion_skill_bar_layout_now() -> i32 {
+    i32::from(COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync())
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
@@ -4488,6 +4697,11 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_map_boss_widget_state =
         received_header.is_some_and(|header| header == b"ark_boss" || header == b"mapout");
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
+    let is_companion_skill_bar_state =
+        received_header.is_some_and(is_companion_skill_bar_state_packet);
+    if is_companion_skill_bar_state {
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync();
+    }
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = c_string(packet) {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
@@ -4496,6 +4710,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_gold_eater_state
             && !is_map_boss_widget_state
             && !is_ftpt_state
+            && !is_companion_skill_bar_state
         {
             return;
         }
@@ -5229,6 +5444,164 @@ preferred_base_address = 0x00400000
             !production_source.contains("SYMBOL_MOTION_DISPATCH_CALLSITE8,"),
             "MotionDispatchCallsite8 is FUN_006295ec+0x13, the pet skill icon callback; hooking it prevents FUN_0072f310 and the u_pet path"
         );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_uses_live_layout_without_replacing_skill_callbacks() {
+        let production_source = include_str!("lib.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("test module split should exist");
+        let bindings_source = include_str!("../../arcane-sdk-bindings/src/ui.rs");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        for expected in [
+            "[symbols.MainSkillBarWidget]",
+            "resolved_va = 0x0078EBB4",
+            "deref_depth = 2",
+            "[symbols.PartnerSkillBarWidget]",
+            "resolved_va = 0x0078EF7C",
+            "[symbols.PetSkillBarWidget]",
+            "resolved_va = 0x0078F694",
+            "[symbols.PartnerSkillBarPositionCallsiteCreate]",
+            "resolved_va = 0x005756EA",
+            "[symbols.PartnerSkillBarPositionCallsiteMainLayout]",
+            "resolved_va = 0x0062523F",
+            "[symbols.PartnerSkillBarPositionCallsiteResize]",
+            "resolved_va = 0x00673CF3",
+            "[symbols.PartnerSkillBarPositionCallsiteFallback]",
+            "resolved_va = 0x00672242",
+            "[symbols.PetSkillBarPositionCallsiteCreate]",
+            "resolved_va = 0x005756DE",
+            "[symbols.PetSkillBarPositionCallsiteMainLayout]",
+            "resolved_va = 0x0062524D",
+            "[symbols.PetSkillBarPositionCallsiteResize]",
+            "resolved_va = 0x00673D01",
+            "[symbols.PetSkillBarPositionCallsiteFallback]",
+            "resolved_va = 0x00672250",
+        ] {
+            assert!(
+                manifest.contains(expected),
+                "companion skill bar layout needs the Ghidra-confirmed widget/callsite symbol: {expected}"
+            );
+        }
+
+        assert!(
+            bindings_source.contains("pub struct CompanionSkillBarBindings")
+                && bindings_source.contains("sync_merged_layout")
+                && bindings_source.contains("MainSkillBarWidget")
+                && bindings_source.contains("PartnerSkillBarWidget")
+                && bindings_source.contains("PetSkillBarWidget"),
+            "the merge must be a live widget layout sync, not a skill-event rewrite",
+        );
+        assert!(
+            production_source.contains("arcane_sync_companion_skill_bar_layout_now"),
+            "native layout hooks should re-sync companion bar positions after the stock client reflows the quickbar"
+        );
+        assert!(
+            production_source.contains("install_companion_skill_bar_layout_hooks")
+                && production_source.contains("arcane_sync_companion_skill_bar_layout_now"),
+            "stock partner/pet position callsites must be hooked so the merged layout is restored after native reflow"
+        );
+        assert!(
+            !production_source.contains("SYMBOL_MOTION_DISPATCH_CALLSITE7,")
+                && !production_source.contains("SYMBOL_MOTION_DISPATCH_CALLSITE8,"),
+            "partner/pet callbacks must keep using the stock FUN_0072f2b8/u_ps and FUN_0072f310/u_pet paths"
+        );
+        assert!(
+            SdkConfig::default()
+                .features
+                .ui
+                .companion_skill_bar_merge_enabled,
+            "the merged companion skill bar layout should be enabled by default"
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_sync_requires_in_world_player_state() {
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("player_state: RuntimeSnapshotCell<PlayerCharacterState>"),
+            "companion skillbar sync needs the player-character state as its lifecycle gate",
+        );
+        assert!(
+            production_source.contains("fn player_is_in_world(&self) -> bool"),
+            "companion skillbar sync must be able to test whether channel/map entry has completed",
+        );
+        assert!(
+            production_source
+                .contains("if !self.player_is_in_world() {\n            return false;\n        }"),
+            "companion skillbar sync must bail before mutating live widget child lists outside the active world",
+        );
+        assert!(
+            production_source.contains(
+                "COMPANION_SKILL_BAR_LAYOUT_RUNTIME.replace(\n                bootstrap.verified_client.as_ref().clone(),\n                player_character_state.clone(),\n            );"
+            ),
+            "bootstrap must pass PlayerCharacterState into the companion skillbar runtime",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_sync_stays_off_packet_capture_hot_path() {
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        let sent_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_sent_packet")
+            .nth(1)
+            .and_then(|tail| tail.split("#[unsafe(no_mangle)]").next())
+            .expect("sent packet capture function should exist");
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|tail| tail.split("fn packet_header_bytes").next())
+            .expect("recv packet capture function should exist");
+
+        assert!(
+            !sent_capture.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync()"),
+            "packet send capture is a hot path and must not reparent skillbar widgets",
+        );
+        assert!(
+            !recv_capture.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync()"),
+            "packet recv capture is a hot path and must not reparent skillbar widgets",
+        );
+        assert!(
+            production_source.contains("sync_in_progress: AtomicBool"),
+            "native layout hook sync needs a reentry guard so concurrent callbacks cannot corrupt child lists",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_sync_only_runs_for_companion_skill_state_packets() {
+        for header in [
+            b"pski".as_slice(),
+            b"dpski",
+            b"petski",
+            b"sc_p",
+            b"sc_n",
+            b"sc_p_cts",
+        ] {
+            assert!(
+                is_companion_skill_bar_state_packet(header),
+                "companion packet header {:?} should refresh the merged skillbar",
+                String::from_utf8_lossy(header),
+            );
+        }
+
+        for header in [b"mv".as_slice(), b"st", b"cond", b"stat", b"qslot", b"ski"] {
+            assert!(
+                !is_companion_skill_bar_state_packet(header),
+                "unrelated or high-frequency packet header {:?} must not refresh the merged skillbar",
+                String::from_utf8_lossy(header),
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::VerifiedClient;
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::{Arc, OnceLock};
@@ -9,6 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 
+const TLBS_WIDGET_PARENT_OFFSET: usize = 0x08;
 const TLBS_WIDGET_BORDER_OFFSET: usize = 0x10;
 const TLBS_WIDGET_VISIBLE_OFFSET: usize = 0x18;
 const TLBS_WIDGET_HANDLING_CLICK_OFFSET: usize = 0x19;
@@ -17,9 +19,15 @@ const TEW_CUSTOM_PANEL_IMAGE_PADDING_OFFSET: usize = 0x91;
 
 const TLIST_ITEMS_OFFSET: usize = 0x04;
 const TLIST_LENGTH_OFFSET: usize = 0x08;
+const TLIST_CAPACITY_OFFSET: usize = 0x0C;
 
 const ROOT_WIDGET_SCAN_LIMIT: usize = 0x80;
 const MAX_CHILDREN: usize = 4096;
+const MAIN_SKILL_GRID_FIRST_SLOT_LEFT: i16 = 2;
+const MAIN_SKILL_GRID_FIRST_SLOT_TOP: i16 = 29;
+const COMPANION_SKILL_COLUMNS: i16 = 2;
+const COMPANION_SKILL_SLOT_COUNT: usize = 3;
+const MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT: usize = 30;
 const CLASS_TGAME_ROOT_WIDGET: &[u8] = &[
     0xC2, 0xAE, 0xAD, 0x42, 0x67, 0x37, 0x17, 0x34, 0xCA, 0xC6, 0x9D, 0xB3, 0x4D, 0x68, 0x14,
 ];
@@ -271,6 +279,10 @@ impl TextPosition {
         self.x = value;
     }
 
+    fn set_y(&mut self, value: i16) {
+        self.y = value;
+    }
+
     fn set_px_per_line(&mut self, value: i16) {
         self.px_per_line = value;
     }
@@ -331,6 +343,54 @@ pub struct ItemBuffSlotLimitPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
     pub skipped_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompanionSkillBarLayoutResult {
+    pub main_widget: usize,
+    pub partner_widget: usize,
+    pub pet_widget: usize,
+    pub main_before: WidgetBorder,
+    pub main_after: WidgetBorder,
+    pub partner_before: WidgetBorder,
+    pub partner_after: WidgetBorder,
+    pub pet_before: WidgetBorder,
+    pub pet_after: WidgetBorder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompanionSkillGridMetrics {
+    first_slot_left: i16,
+    first_slot_top: i16,
+    column_step: i16,
+    row_step: i16,
+    slot_width: i16,
+    slot_height: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompanionSkillColumnLayout {
+    main_after: WidgetBorder,
+    main_child_shift_x: i16,
+    main_child_shift_y: i16,
+    pet_container_after: WidgetBorder,
+    partner_container_after: WidgetBorder,
+    skill_slot_tops_bottom_to_top: [i16; COMPANION_SKILL_SLOT_COUNT],
+    slot_width: i16,
+    slot_height: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompanionSkillLabelMode {
+    TopLevelWidgets,
+    CompositeTextLines,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChildListInfo {
+    items: usize,
+    length: usize,
+    capacity: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -881,6 +941,983 @@ impl ItemBuffSlotLimitBindings {
             already_patched_count,
             skipped_count,
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct CompanionSkillBarBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl CompanionSkillBarBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn sync_merged_layout(&self) -> Option<CompanionSkillBarLayoutResult> {
+        let main_widget = self.resolve_live_widget("MainSkillBarWidget")?;
+        let partner_widget = self.resolve_live_widget("PartnerSkillBarWidget")?;
+        let pet_widget = self.resolve_live_widget("PetSkillBarWidget")?;
+
+        let main_before = self.read_border(main_widget)?;
+        let partner_before = self.read_border(partner_widget)?;
+        let pet_before = self.read_border(pet_widget)?;
+
+        if main_before.width() <= 0
+            || main_before.height() <= 0
+            || partner_before.width() <= 0
+            || partner_before.height() <= 0
+            || pet_before.width() <= 0
+            || pet_before.height() <= 0
+        {
+            return None;
+        }
+
+        let metrics = self.main_skill_grid_metrics(main_widget, partner_widget, pet_widget)?;
+        let layout = merged_left_columns_layout(main_before, metrics)?;
+        let main_parent = self.read_parent(main_widget)?;
+        let main_children_before = self.child_slots(main_widget)?;
+
+        self.write_border_if_changed(main_widget, layout.main_after)?;
+        if layout.main_child_shift_x != 0 || layout.main_child_shift_y != 0 {
+            for child in main_children_before {
+                if child == 0 || child == partner_widget || child == pet_widget {
+                    continue;
+                }
+                if self.is_main_shortcut_edit_label_overlay(child) {
+                    continue;
+                }
+                self.move_widget(child, layout.main_child_shift_x, layout.main_child_shift_y)?;
+            }
+        }
+
+        self.move_widget_under_parent(pet_widget, main_widget, main_parent)?;
+        self.move_widget_under_parent(partner_widget, main_widget, main_parent)?;
+        self.set_visible_if_changed(pet_widget, true)?;
+        self.set_handling_click_if_changed(pet_widget, true)?;
+        self.set_visible_if_changed(partner_widget, true)?;
+        self.set_handling_click_if_changed(partner_widget, true)?;
+
+        self.write_border_if_changed(pet_widget, layout.pet_container_after)?;
+        self.write_border_if_changed(partner_widget, layout.partner_container_after)?;
+        self.sync_main_shortcut_edit_label_overlays(main_widget, &layout)?;
+        self.sync_companion_column_children(
+            pet_widget,
+            &layout,
+            CompanionSkillLabelMode::TopLevelWidgets,
+        )?;
+        self.sync_companion_column_children(
+            partner_widget,
+            &layout,
+            CompanionSkillLabelMode::CompositeTextLines,
+        )?;
+
+        Some(CompanionSkillBarLayoutResult {
+            main_widget,
+            partner_widget,
+            pet_widget,
+            main_before,
+            main_after: layout.main_after,
+            partner_before,
+            partner_after: layout.partner_container_after,
+            pet_before,
+            pet_after: layout.pet_container_after,
+        })
+    }
+
+    fn resolve_live_widget(&self, symbol: &str) -> Option<usize> {
+        let widget = self.client.resolve_symbol(symbol)?;
+        self.is_widget_like(widget).then_some(widget)
+    }
+
+    fn is_widget_like(&self, widget: usize) -> bool {
+        if widget == 0 {
+            return false;
+        }
+
+        self.client.try_read_pointer(widget).is_some()
+            && self.read_border(widget).is_some()
+            && self
+                .client
+                .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)
+                .is_some()
+    }
+
+    fn read_border(&self, widget: usize) -> Option<WidgetBorder> {
+        self.client
+            .try_read_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET)
+    }
+
+    fn read_parent(&self, widget: usize) -> Option<usize> {
+        self.client
+            .try_read_value::<usize>(widget + TLBS_WIDGET_PARENT_OFFSET)
+    }
+
+    fn write_parent(&self, widget: usize, parent: usize) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<usize>(widget + TLBS_WIDGET_PARENT_OFFSET, parent);
+        }
+        Some(())
+    }
+
+    fn write_parent_if_changed(&self, widget: usize, parent: usize) -> Option<()> {
+        if self.read_parent(widget)? == parent {
+            return Some(());
+        }
+        self.write_parent(widget, parent)
+    }
+
+    fn write_border(&self, widget: usize, border: WidgetBorder) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<WidgetBorder>(widget + TLBS_WIDGET_BORDER_OFFSET, border);
+        }
+        Some(())
+    }
+
+    fn write_border_if_changed(&self, widget: usize, border: WidgetBorder) -> Option<()> {
+        if self.read_border(widget)? == border {
+            return Some(());
+        }
+        self.write_border(widget, border)
+    }
+
+    fn set_visible(&self, widget: usize, visible: bool) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client
+                .write_value::<u8>(widget + TLBS_WIDGET_VISIBLE_OFFSET, u8::from(visible));
+        }
+        Some(())
+    }
+
+    fn set_visible_if_changed(&self, widget: usize, visible: bool) -> Option<()> {
+        if self.is_visible(widget) == visible {
+            return Some(());
+        }
+        self.set_visible(widget, visible)
+    }
+
+    fn set_handling_click(&self, widget: usize, handling_click: bool) -> Option<()> {
+        if !self.is_widget_like(widget) {
+            return None;
+        }
+        unsafe {
+            self.client.write_value::<u8>(
+                widget + TLBS_WIDGET_HANDLING_CLICK_OFFSET,
+                u8::from(handling_click),
+            );
+        }
+        Some(())
+    }
+
+    fn set_handling_click_if_changed(&self, widget: usize, handling_click: bool) -> Option<()> {
+        if self
+            .client
+            .try_read_value::<u8>(widget + TLBS_WIDGET_HANDLING_CLICK_OFFSET)?
+            == u8::from(handling_click)
+        {
+            return Some(());
+        }
+        self.set_handling_click(widget, handling_click)
+    }
+
+    fn is_visible(&self, widget: usize) -> bool {
+        self.client
+            .try_read_value::<u8>(widget + TLBS_WIDGET_VISIBLE_OFFSET)
+            .unwrap_or_default()
+            != 0
+    }
+
+    fn move_widget(&self, widget: usize, inc_x: i16, inc_y: i16) -> Option<()> {
+        let mut border = self.read_border(widget)?;
+        border.top_left_x = border.top_left_x.checked_add(inc_x)?;
+        border.bot_right_x = border.bot_right_x.checked_add(inc_x)?;
+        border.top_left_y = border.top_left_y.checked_add(inc_y)?;
+        border.bot_right_y = border.bot_right_y.checked_add(inc_y)?;
+        self.write_border(widget, border)
+    }
+
+    fn child_slots(&self, widget: usize) -> Option<Vec<usize>> {
+        let Some(list) = self.child_list_info(widget)? else {
+            return Some(Vec::new());
+        };
+        if list.length > MAX_CHILDREN {
+            return None;
+        }
+
+        let mut children = Vec::with_capacity(list.length);
+        for index in 0..list.length {
+            children.push(
+                self.client
+                    .try_read_value::<usize>(list.items + index * size_of::<usize>())
+                    .unwrap_or_default(),
+            );
+        }
+        Some(children)
+    }
+
+    fn child_list_info(&self, widget: usize) -> Option<Option<ChildListInfo>> {
+        let list = self
+            .client
+            .try_read_value::<usize>(widget + TLBS_WIDGET_CHILDREN_OFFSET)?;
+        if list == 0 {
+            return Some(None);
+        }
+
+        let length = self
+            .client
+            .try_read_value::<u32>(list + TLIST_LENGTH_OFFSET)? as usize;
+        let capacity = self
+            .client
+            .try_read_value::<u32>(list + TLIST_CAPACITY_OFFSET)? as usize;
+        if length > MAX_CHILDREN || capacity > MAX_CHILDREN || length > capacity {
+            return None;
+        }
+
+        let items = self
+            .client
+            .try_read_value::<usize>(list + TLIST_ITEMS_OFFSET)?;
+        if items == 0 && capacity != 0 {
+            return None;
+        }
+
+        Some(Some(ChildListInfo {
+            items,
+            length,
+            capacity,
+        }))
+    }
+
+    fn remove_child_from_list_all(&self, parent: usize, child: usize) -> Option<()> {
+        for _ in 0..MAX_CHILDREN.min(8) {
+            if !self.remove_child_from_list_once(parent, child)? {
+                return Some(());
+            }
+        }
+        None
+    }
+
+    fn remove_child_from_list_once(&self, parent: usize, child: usize) -> Option<bool> {
+        let Some(list) = self.child_list_info(parent)? else {
+            return Some(false);
+        };
+
+        let mut found = None;
+        for index in 0..list.length {
+            let current = self
+                .client
+                .try_read_value::<usize>(list.items + index * size_of::<usize>())
+                .unwrap_or_default();
+            if current == child {
+                found = Some(index);
+                break;
+            }
+        }
+
+        let Some(found) = found else {
+            return Some(false);
+        };
+
+        unsafe {
+            for index in found..list.length.saturating_sub(1) {
+                let next = self
+                    .client
+                    .try_read_value::<usize>(list.items + (index + 1) * size_of::<usize>())
+                    .unwrap_or_default();
+                self.client
+                    .write_value::<usize>(list.items + index * size_of::<usize>(), next);
+            }
+            if list.length > 0 {
+                self.client
+                    .write_value::<usize>(list.items + (list.length - 1) * size_of::<usize>(), 0);
+                self.client.write_value::<u32>(
+                    self.client
+                        .try_read_value::<usize>(parent + TLBS_WIDGET_CHILDREN_OFFSET)?
+                        + TLIST_LENGTH_OFFSET,
+                    (list.length - 1) as u32,
+                );
+            }
+        }
+
+        Some(true)
+    }
+
+    fn append_child_to_list(&self, parent: usize, child: usize) -> Option<()> {
+        if self
+            .child_slots(parent)?
+            .iter()
+            .any(|existing| *existing == child)
+        {
+            return Some(());
+        }
+
+        let Some(list) = self.child_list_info(parent)? else {
+            return None;
+        };
+        if list.length >= list.capacity || list.items == 0 {
+            return None;
+        }
+
+        unsafe {
+            self.client
+                .write_value::<usize>(list.items + list.length * size_of::<usize>(), child);
+            self.client.write_value::<u32>(
+                self.client
+                    .try_read_value::<usize>(parent + TLBS_WIDGET_CHILDREN_OFFSET)?
+                    + TLIST_LENGTH_OFFSET,
+                (list.length + 1) as u32,
+            );
+        }
+        Some(())
+    }
+
+    fn child_count_in_list(&self, parent: usize, child: usize) -> Option<usize> {
+        Some(
+            self.child_slots(parent)?
+                .iter()
+                .filter(|existing| **existing == child)
+                .count(),
+        )
+    }
+
+    fn move_widget_under_parent(
+        &self,
+        child: usize,
+        new_parent: usize,
+        fallback_old_parent: usize,
+    ) -> Option<()> {
+        let current_parent = self.read_parent(child).unwrap_or_default();
+        if current_parent != 0 && current_parent != new_parent {
+            self.remove_child_from_list_all(current_parent, child)?;
+        }
+        if fallback_old_parent != 0
+            && fallback_old_parent != current_parent
+            && fallback_old_parent != new_parent
+        {
+            self.remove_child_from_list_all(fallback_old_parent, child)?;
+        }
+
+        let child_count = self.child_count_in_list(new_parent, child)?;
+        if current_parent == new_parent && child_count == 1 {
+            return Some(());
+        }
+        if child_count > 0 {
+            self.remove_child_from_list_all(new_parent, child)?;
+        }
+
+        self.append_child_to_list(new_parent, child)?;
+        self.write_parent_if_changed(child, new_parent)
+    }
+
+    fn main_skill_grid_metrics(
+        &self,
+        main_widget: usize,
+        partner_widget: usize,
+        pet_widget: usize,
+    ) -> Option<CompanionSkillGridMetrics> {
+        let mut slot_borders = Vec::new();
+        for child in self.child_slots(main_widget)? {
+            if child == 0 || child == partner_widget || child == pet_widget {
+                continue;
+            }
+            if self.read_parent(child) != Some(main_widget) || !self.is_visible(child) {
+                continue;
+            }
+            let border = self.read_border(child)?;
+            if (30..=48).contains(&border.width()) && (30..=48).contains(&border.height()) {
+                slot_borders.push(border);
+            }
+        }
+        CompanionSkillGridMetrics::from_slot_borders(&slot_borders)
+    }
+
+    fn sync_main_shortcut_edit_label_overlays(
+        &self,
+        main_widget: usize,
+        _layout: &CompanionSkillColumnLayout,
+    ) -> Option<()> {
+        for child in self.child_slots(main_widget)? {
+            if child == 0
+                || self.read_parent(child) != Some(main_widget)
+                || !self.is_main_shortcut_edit_label_overlay(child)
+            {
+                continue;
+            }
+
+            let border = self.read_border(child)?;
+            self.write_local_border(child, 0, 0, border.width(), border.height())?;
+            self.set_handling_click_if_changed(child, false)?;
+        }
+        Some(())
+    }
+
+    fn is_main_shortcut_edit_label_overlay(&self, widget: usize) -> bool {
+        let Some(line_count) = self.companion_composite_label_line_count(widget) else {
+            return false;
+        };
+        if line_count < MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT {
+            return false;
+        }
+
+        let Some(border) = self.read_border(widget) else {
+            return false;
+        };
+        border.width() > 400 && border.height() > 80
+    }
+
+    fn sync_companion_column_children(
+        &self,
+        widget: usize,
+        layout: &CompanionSkillColumnLayout,
+        label_mode: CompanionSkillLabelMode,
+    ) -> Option<()> {
+        let children = self.child_slots(widget)?;
+        let mut skill_slots = Vec::with_capacity(COMPANION_SKILL_SLOT_COUNT);
+        let mut label_slots = Vec::with_capacity(COMPANION_SKILL_SLOT_COUNT);
+        let mut composite_label_slots = Vec::with_capacity(1);
+
+        for child in children {
+            if child == 0 || self.read_parent(child) != Some(widget) {
+                continue;
+            }
+
+            let border = self.read_border(child)?;
+            if border.width() == layout.slot_width && border.height() == layout.slot_height {
+                if skill_slots.len() < COMPANION_SKILL_SLOT_COUNT {
+                    skill_slots.push(child);
+                }
+                continue;
+            }
+
+            if border.width() == layout.slot_width
+                && border.height() > 0
+                && border.height() <= layout.slot_height
+                && label_slots.len() < COMPANION_SKILL_SLOT_COUNT
+            {
+                label_slots.push(child);
+                continue;
+            }
+
+            if self.companion_composite_label_line_count(child) == Some(COMPANION_SKILL_SLOT_COUNT)
+            {
+                composite_label_slots.push(child);
+                continue;
+            }
+
+            if border.width() > layout.slot_width
+                || border.height() > layout.slot_height
+                || border.width() <= 20
+                || border.height() <= 20
+            {
+                let _ = self.set_visible_if_changed(child, false);
+                let _ = self.set_handling_click_if_changed(child, false);
+            }
+        }
+
+        for (index, child) in skill_slots.into_iter().enumerate() {
+            self.write_local_border(
+                child,
+                0,
+                layout.skill_slot_tops_bottom_to_top[index],
+                layout.slot_width,
+                layout.slot_height,
+            )?;
+            self.set_visible_if_changed(child, true)?;
+            self.set_handling_click_if_changed(child, true)?;
+            match label_mode {
+                CompanionSkillLabelMode::TopLevelWidgets => {
+                    self.set_nested_skill_slot_label_children_visible(child, layout, false)?;
+                }
+                CompanionSkillLabelMode::CompositeTextLines => {
+                    self.set_nested_skill_slot_label_children_visible(child, layout, false)?;
+                }
+            }
+        }
+
+        for (index, child) in label_slots.into_iter().enumerate() {
+            let height = self.read_border(child)?.height();
+            self.write_local_border(
+                child,
+                0,
+                layout.skill_slot_tops_bottom_to_top[index],
+                layout.slot_width,
+                height,
+            )?;
+            self.set_visible_if_changed(
+                child,
+                label_mode == CompanionSkillLabelMode::TopLevelWidgets,
+            )?;
+            self.set_handling_click_if_changed(child, false)?;
+        }
+
+        for child in composite_label_slots.into_iter() {
+            let height = layout
+                .skill_slot_tops_bottom_to_top
+                .first()
+                .and_then(|top| top.checked_add(layout.slot_height))
+                .unwrap_or(layout.slot_height);
+            self.write_local_border(child, 0, 0, layout.slot_width, height)?;
+            for (index, top) in layout.skill_slot_tops_bottom_to_top.iter().enumerate() {
+                self.write_companion_label_line_position(child, index, 7, *top)?;
+            }
+            self.set_visible_if_changed(
+                child,
+                label_mode == CompanionSkillLabelMode::CompositeTextLines,
+            )?;
+            self.set_handling_click_if_changed(child, false)?;
+        }
+
+        Some(())
+    }
+
+    fn companion_composite_label_line_count(&self, labels: usize) -> Option<usize> {
+        let line_count = self
+            .client
+            .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)?;
+        if !(0..=64).contains(&line_count) {
+            return None;
+        }
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        (positions != 0).then_some(line_count as usize)
+    }
+
+    fn write_companion_label_line_position(
+        &self,
+        labels: usize,
+        index: usize,
+        x: i16,
+        y: i16,
+    ) -> Option<()> {
+        let line_count = self.companion_composite_label_line_count(labels)?;
+        if index >= line_count {
+            return Some(());
+        }
+
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        let mut position = self
+            .client
+            .try_read_value::<TextPosition>(positions + index * size_of::<TextPosition>())?;
+        position.set_x(x);
+        position.set_y(y);
+        unsafe {
+            self.client.write_value::<TextPosition>(
+                positions + index * size_of::<TextPosition>(),
+                position,
+            );
+        }
+        Some(())
+    }
+
+    fn set_nested_skill_slot_label_children_visible(
+        &self,
+        skill_slot: usize,
+        layout: &CompanionSkillColumnLayout,
+        visible: bool,
+    ) -> Option<()> {
+        for child in self.child_slots(skill_slot)? {
+            if child == 0 || self.read_parent(child) != Some(skill_slot) {
+                continue;
+            }
+
+            let border = self.read_border(child)?;
+            if border.width() > 0
+                && border.width() <= layout.slot_width
+                && border.height() > 0
+                && border.height() <= layout.slot_height
+            {
+                self.set_visible_if_changed(child, visible)?;
+                self.set_handling_click_if_changed(child, false)?;
+            }
+        }
+        Some(())
+    }
+
+    fn write_local_border(
+        &self,
+        widget: usize,
+        left: i16,
+        top: i16,
+        width: i16,
+        height: i16,
+    ) -> Option<()> {
+        self.write_border_if_changed(
+            widget,
+            WidgetBorder {
+                top_left_x: left,
+                top_left_y: top,
+                bot_right_x: left.checked_add(width)?,
+                bot_right_y: top.checked_add(height)?,
+            },
+        )
+    }
+}
+
+impl CompanionSkillGridMetrics {
+    fn from_slot_borders(slot_borders: &[WidgetBorder]) -> Option<Self> {
+        if slot_borders.len() < 6 {
+            return None;
+        }
+
+        let slot_width = most_common_i16(slot_borders.iter().map(|border| border.width()))?;
+        let slot_height = most_common_i16(slot_borders.iter().map(|border| border.height()))?;
+        let row_tops = sorted_unique_i16(slot_borders.iter().map(|border| border.top_left_y));
+        if row_tops.len() < 3 {
+            return None;
+        }
+        let row_step = smallest_positive_step(&row_tops)?;
+        let first_slot_top = *row_tops.first()?;
+
+        let anchor_row = row_tops
+            .iter()
+            .max_by_key(|top| {
+                slot_borders
+                    .iter()
+                    .filter(|border| border.top_left_y == **top)
+                    .count()
+            })
+            .copied()?;
+        let anchor_lefts = sorted_unique_i16(
+            slot_borders
+                .iter()
+                .filter(|border| border.top_left_y == anchor_row)
+                .map(|border| border.top_left_x),
+        );
+        if anchor_lefts.len() < 3 {
+            return None;
+        }
+        let column_step = smallest_positive_step(&anchor_lefts)?;
+        let first_slot_left = slot_borders.iter().map(|border| border.top_left_x).min()?;
+
+        Some(Self {
+            first_slot_left,
+            first_slot_top,
+            column_step,
+            row_step,
+            slot_width,
+            slot_height,
+        })
+    }
+}
+
+fn merged_left_columns_layout(
+    main: WidgetBorder,
+    metrics: CompanionSkillGridMetrics,
+) -> Option<CompanionSkillColumnLayout> {
+    if main.width() <= 0
+        || main.height() <= 0
+        || metrics.column_step <= 0
+        || metrics.row_step <= 0
+        || metrics.slot_width <= 0
+        || metrics.slot_height <= 0
+    {
+        return None;
+    }
+
+    let reserved_columns_width =
+        i32::from(metrics.column_step) * i32::from(COMPANION_SKILL_COLUMNS);
+    let desired_first_slot_left =
+        i32::from(MAIN_SKILL_GRID_FIRST_SLOT_LEFT) + reserved_columns_width;
+    let desired_first_slot_top = i32::from(MAIN_SKILL_GRID_FIRST_SLOT_TOP);
+    let main_after_left =
+        i32::from(main.top_left_x) + i32::from(metrics.first_slot_left) - desired_first_slot_left;
+    let main_after_top =
+        i32::from(main.top_left_y) + i32::from(metrics.first_slot_top) - desired_first_slot_top;
+
+    let main_after = WidgetBorder {
+        top_left_x: i16_from_i32(main_after_left)?,
+        top_left_y: i16_from_i32(main_after_top)?,
+        bot_right_x: main.bot_right_x,
+        bot_right_y: main.bot_right_y,
+    };
+    if main_after.width() <= 0 || main_after.height() <= 0 {
+        return None;
+    }
+
+    let main_child_shift_x = i16_from_i32(i32::from(main.top_left_x) - main_after_left)?;
+    let main_child_shift_y = i16_from_i32(i32::from(main.top_left_y) - main_after_top)?;
+    let companion_top = MAIN_SKILL_GRID_FIRST_SLOT_TOP;
+    let companion_height =
+        i16_from_i32(i32::from(metrics.row_step) * 2 + i32::from(metrics.slot_height))?;
+    let pet_left = MAIN_SKILL_GRID_FIRST_SLOT_LEFT;
+    let partner_left = i16_from_i32(i32::from(pet_left) + i32::from(metrics.column_step))?;
+
+    Some(CompanionSkillColumnLayout {
+        main_after,
+        main_child_shift_x,
+        main_child_shift_y,
+        pet_container_after: WidgetBorder {
+            top_left_x: pet_left,
+            top_left_y: companion_top,
+            bot_right_x: pet_left.checked_add(metrics.slot_width)?,
+            bot_right_y: companion_top.checked_add(companion_height)?,
+        },
+        partner_container_after: WidgetBorder {
+            top_left_x: partner_left,
+            top_left_y: companion_top,
+            bot_right_x: partner_left.checked_add(metrics.slot_width)?,
+            bot_right_y: companion_top.checked_add(companion_height)?,
+        },
+        skill_slot_tops_bottom_to_top: [
+            i16_from_i32(i32::from(metrics.row_step) * 2)?,
+            metrics.row_step,
+            0,
+        ],
+        slot_width: metrics.slot_width,
+        slot_height: metrics.slot_height,
+    })
+}
+
+fn sorted_unique_i16(values: impl Iterator<Item = i16>) -> Vec<i16> {
+    let mut values = values.collect::<Vec<_>>();
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn smallest_positive_step(values: &[i16]) -> Option<i16> {
+    values
+        .windows(2)
+        .filter_map(|pair| pair[1].checked_sub(pair[0]))
+        .filter(|step| *step > 0)
+        .min()
+}
+
+fn most_common_i16(values: impl Iterator<Item = i16>) -> Option<i16> {
+    let mut counts = BTreeMap::new();
+    for value in values {
+        *counts.entry(value).or_insert(0usize) += 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(value, _)| value)
+}
+
+fn i16_from_i32(value: i32) -> Option<i16> {
+    i16::try_from(value).ok()
+}
+
+#[cfg(test)]
+mod companion_skill_bar_tests {
+    use super::{CompanionSkillGridMetrics, WidgetBorder, merged_left_columns_layout};
+
+    #[test]
+    fn companion_skill_bar_merge_expands_main_bar_left_for_pet_and_partner_columns() {
+        let main = WidgetBorder {
+            top_left_x: 450,
+            top_left_y: 607,
+            bot_right_x: 880,
+            bot_right_y: 760,
+        };
+        let metrics = CompanionSkillGridMetrics {
+            first_slot_left: 2,
+            first_slot_top: 29,
+            column_step: 41,
+            row_step: 42,
+            slot_width: 40,
+            slot_height: 40,
+        };
+
+        let layout =
+            merged_left_columns_layout(main, metrics).expect("live layout should be valid");
+
+        assert_eq!(
+            layout.main_after,
+            WidgetBorder {
+                top_left_x: 368,
+                top_left_y: 607,
+                bot_right_x: 880,
+                bot_right_y: 760,
+            }
+        );
+        assert_eq!(layout.main_child_shift_x, 82);
+        assert_eq!(layout.main_child_shift_y, 0);
+        assert_eq!(
+            layout.pet_container_after,
+            WidgetBorder {
+                top_left_x: 2,
+                top_left_y: 29,
+                bot_right_x: 42,
+                bot_right_y: 153,
+            }
+        );
+        assert_eq!(
+            layout.partner_container_after,
+            WidgetBorder {
+                top_left_x: 43,
+                top_left_y: 29,
+                bot_right_x: 83,
+                bot_right_y: 153,
+            }
+        );
+        assert_eq!(layout.skill_slot_tops_bottom_to_top, [84, 42, 0]);
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_is_idempotent_after_main_slots_are_shifted() {
+        let main = WidgetBorder {
+            top_left_x: 309,
+            top_left_y: 587,
+            bot_right_x: 821,
+            bot_right_y: 740,
+        };
+        let metrics = CompanionSkillGridMetrics {
+            first_slot_left: 84,
+            first_slot_top: 29,
+            column_step: 41,
+            row_step: 42,
+            slot_width: 40,
+            slot_height: 40,
+        };
+
+        let layout =
+            merged_left_columns_layout(main, metrics).expect("live layout should be valid");
+
+        assert_eq!(layout.main_after, main);
+        assert_eq!(layout.main_child_shift_x, 0);
+        assert_eq!(layout.main_child_shift_y, 0);
+        assert_eq!(
+            layout.pet_container_after,
+            WidgetBorder {
+                top_left_x: 2,
+                top_left_y: 29,
+                bot_right_x: 42,
+                bot_right_y: 153,
+            }
+        );
+        assert_eq!(
+            layout.partner_container_after,
+            WidgetBorder {
+                top_left_x: 43,
+                top_left_y: 29,
+                bot_right_x: 83,
+                bot_right_y: 153,
+            }
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_restores_main_rows_after_old_fourth_row_layout() {
+        let main = WidgetBorder {
+            top_left_x: 450,
+            top_left_y: 594,
+            bot_right_x: 880,
+            bot_right_y: 760,
+        };
+        let metrics = CompanionSkillGridMetrics {
+            first_slot_left: 2,
+            first_slot_top: 42,
+            column_step: 41,
+            row_step: 42,
+            slot_width: 40,
+            slot_height: 40,
+        };
+
+        let layout =
+            merged_left_columns_layout(main, metrics).expect("live layout should be valid");
+
+        assert_eq!(
+            layout.main_after,
+            WidgetBorder {
+                top_left_x: 368,
+                top_left_y: 607,
+                bot_right_x: 880,
+                bot_right_y: 760,
+            }
+        );
+        assert_eq!(layout.main_child_shift_x, 82);
+        assert_eq!(layout.main_child_shift_y, -13);
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_keeps_reparent_and_label_sync_idempotent() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+        assert!(
+            production_source.contains("child_count_in_list"),
+            "reparenting must inspect the target list before removing/appending companion widgets",
+        );
+        assert!(
+            production_source.contains("if current_parent == new_parent && child_count == 1"),
+            "already-merged companion widgets must not be removed and re-appended every sync",
+        );
+        assert!(
+            production_source.contains("set_nested_skill_slot_label_children_visible"),
+            "partner labels live under the skill slot widgets and must be made visible after the vertical merge",
+        );
+        assert!(
+            production_source.contains("border.width() > layout.slot_width")
+                && production_source.contains("border.height() > layout.slot_height"),
+            "the old horizontal partner label overlay must be hidden after moving to vertical columns",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_uses_explicit_pet_and_partner_label_modes() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("enum CompanionSkillLabelMode"),
+            "pet labels and partner labels have different widget ownership and must not be inferred from child counts",
+        );
+        assert!(
+            production_source.contains("pet_widget,\n            &layout,\n            CompanionSkillLabelMode::TopLevelWidgets"),
+            "pet skill keybind labels live as top-level widgets in the pet skill container",
+        );
+        assert!(
+            production_source
+                .contains("partner_widget,\n            &layout,\n            CompanionSkillLabelMode::CompositeTextLines"),
+            "partner skill keybind labels live in the stock composite labels widget, not in the slot cooldown children",
+        );
+        assert!(
+            production_source
+                .contains("set_nested_skill_slot_label_children_visible(child, layout, false)")
+                && production_source.contains("write_companion_label_line_position"),
+            "the merged partner column must hide the nested timer labels and reposition the original keybind text lines",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_does_not_double_shift_main_shortcut_edit_labels() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("is_main_shortcut_edit_label_overlay"),
+            "the stock shortcut-change label overlay has its own text positions and must be identified explicitly",
+        );
+        assert!(
+            production_source.contains("self.is_main_shortcut_edit_label_overlay(child)"),
+            "main child shifting must skip the edit-mode label overlay to avoid moving shortcut labels two columns right",
+        );
+        assert!(
+            production_source.contains("sync_main_shortcut_edit_label_overlays"),
+            "already-shifted edit label overlays must be restored to the merged main bar origin",
+        );
     }
 }
 

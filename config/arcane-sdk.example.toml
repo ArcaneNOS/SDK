@@ -47,6 +47,7 @@ enabled = true
 login_layout_enabled = true
 standard_info_resize_enabled = true
 upgrade_bar_timing_enabled = true
+companion_skill_bar_merge_enabled = true
 
 [addons.ranked_widget]
 enabled = true

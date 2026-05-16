@@ -19,9 +19,10 @@ pub use manifest::{
     SingletonEntry,
 };
 pub use ui::{
-    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, FtptGaugeBindings,
-    FtptGaugePatchResult, ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult,
-    LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
+    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, CompanionSkillBarBindings,
+    CompanionSkillBarLayoutResult, FtptGaugeBindings, FtptGaugePatchResult,
+    ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult, LoginLayoutBindings,
+    LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
     UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings, WidgetBorder,
 };
 

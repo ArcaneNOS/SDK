@@ -24,6 +24,7 @@ extern void arcane_community_quest_native_window_closed(void);
 extern void arcane_community_quest_native_tab_changed(uint32_t tab_index);
 extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
+extern int arcane_sync_companion_skill_bar_layout_now(void);
 
 void arcane_community_quest_button_click_handler(void);
 void arcane_community_quest_button_create_hook(void);
@@ -34,6 +35,8 @@ void arcane_gold_eater_window_close_handler(void);
 void arcane_gold_eater_spin_button_click_handler(void);
 void arcane_gold_eater_npc_interaction_gate_hook(void);
 void arcane_minimap_selector_refresh_call_hook(void);
+void arcane_companion_partner_position_call_hook(void);
+void arcane_companion_pet_position_call_hook(void);
 __declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
 static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
@@ -262,6 +265,8 @@ static uintptr_t g_community_quest_button_visible_call = 0;
 static uintptr_t g_gold_eater_npc_interaction_continue = 0;
 static uintptr_t g_minimap_selector_refresh_original = 0;
 static uintptr_t g_minimap_selector_refresh_widget = 0;
+static uintptr_t g_companion_partner_position_original = 0;
+static uintptr_t g_companion_pet_position_original = 0;
 static uintptr_t g_key_bind_game_address = 0;
 static uintptr_t g_key_bind_key_ptr = 0;
 static uint8_t g_key_bind_handled = 0;
@@ -5812,6 +5817,36 @@ __declspec(naked) void arcane_minimap_selector_refresh_call_hook(void)
     }
 }
 
+__declspec(naked) void arcane_companion_partner_position_call_hook(void)
+{
+    __asm
+    {
+        call dword ptr [g_companion_partner_position_original]
+
+        pushad
+        pushfd
+        call arcane_sync_companion_skill_bar_layout_now
+        popfd
+        popad
+        ret
+    }
+}
+
+__declspec(naked) void arcane_companion_pet_position_call_hook(void)
+{
+    __asm
+    {
+        call dword ptr [g_companion_pet_position_original]
+
+        pushad
+        pushfd
+        call arcane_sync_companion_skill_bar_layout_now
+        popfd
+        popad
+        ret
+    }
+}
+
 __declspec(naked) void arcane_gold_eater_npc_interaction_gate_hook(void)
 {
     __asm
@@ -6435,6 +6470,58 @@ ArcaneJumpHookHandle* arcane_install_minimap_selector_layout_hook(void)
         arcane_sync_minimap_selector_layout(arcane_live_minimap_widget(exe_base));
     }
     return handle;
+}
+
+static ArcaneJumpHookHandle* arcane_install_companion_skill_bar_position_call_hook(
+    void* target,
+    const void* hook,
+    uintptr_t* original_storage)
+{
+    uint8_t* code;
+    int32_t relative_address;
+    uintptr_t original;
+
+    if (target == NULL || hook == NULL || original_storage == NULL)
+    {
+        return NULL;
+    }
+
+    code = (uint8_t*)target;
+    if (code[0] != 0xE8)
+    {
+        return NULL;
+    }
+
+    relative_address = *(int32_t*)((uintptr_t)target + 1);
+    original = (uintptr_t)target + 5 + relative_address;
+    if (original == 0)
+    {
+        return NULL;
+    }
+
+    if (*original_storage != 0 && *original_storage != original)
+    {
+        return NULL;
+    }
+
+    *original_storage = original;
+    return arcane_install_call_hook(target, hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_companion_partner_skill_bar_layout_hook(void* target)
+{
+    return arcane_install_companion_skill_bar_position_call_hook(
+        target,
+        arcane_companion_partner_position_call_hook,
+        &g_companion_partner_position_original);
+}
+
+ArcaneJumpHookHandle* arcane_install_companion_pet_skill_bar_layout_hook(void* target)
+{
+    return arcane_install_companion_skill_bar_position_call_hook(
+        target,
+        arcane_companion_pet_position_call_hook,
+        &g_companion_pet_position_original);
 }
 
 ArcaneJumpHookHandle* arcane_install_battle_pass_row_render_tail_hook(void* target)

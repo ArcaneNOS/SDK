@@ -255,6 +255,68 @@ deref_depth = 0
 resolved_va = 0x007589BD
 deref_depth = 0
 
+[symbols.MainSkillBarWidget]
+resolved_va = 0x0078EBB4
+deref_depth = 2
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 392
+
+[symbols.PartnerSkillBarWidget]
+resolved_va = 0x0078EF7C
+deref_depth = 2
+ghidra_func = "FUN_0062762C"
+offset_in_func = 0
+
+[symbols.PetSkillBarWidget]
+resolved_va = 0x0078F694
+deref_depth = 2
+ghidra_func = "FUN_00629308"
+offset_in_func = 0
+
+[symbols.PartnerSkillBarPositionCallsiteCreate]
+resolved_va = 0x005756EA
+deref_depth = 0
+ghidra_func = "FUN_005751E0"
+offset_in_func = 1290
+
+[symbols.PartnerSkillBarPositionCallsiteMainLayout]
+resolved_va = 0x0062523F
+deref_depth = 0
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 1251
+
+[symbols.PartnerSkillBarPositionCallsiteResize]
+resolved_va = 0x00673CF3
+deref_depth = 0
+ghidra_func = "FUN_00673BC8"
+offset_in_func = 299
+
+[symbols.PartnerSkillBarPositionCallsiteFallback]
+resolved_va = 0x00672242
+deref_depth = 0
+
+[symbols.PetSkillBarPositionCallsiteCreate]
+resolved_va = 0x005756DE
+deref_depth = 0
+ghidra_func = "FUN_005751E0"
+offset_in_func = 1278
+
+[symbols.PetSkillBarPositionCallsiteMainLayout]
+resolved_va = 0x0062524D
+deref_depth = 0
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 1265
+
+[symbols.PetSkillBarPositionCallsiteResize]
+resolved_va = 0x00673D01
+deref_depth = 0
+ghidra_func = "FUN_00673BC8"
+offset_in_func = 313
+
+[symbols.PetSkillBarPositionCallsiteFallback]
+resolved_va = 0x00672250
+deref_depth = 0
+
 [symbols.KeyBind]
 resolved_va = 0x0077D210
 deref_depth = 0

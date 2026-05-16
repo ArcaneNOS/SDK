@@ -274,6 +274,8 @@ pub struct UiFeatureConfig {
     pub standard_info_resize_enabled: bool,
     #[serde(default = "default_enabled")]
     pub upgrade_bar_timing_enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub companion_skill_bar_merge_enabled: bool,
 }
 
 impl Default for UiFeatureConfig {
@@ -283,6 +285,7 @@ impl Default for UiFeatureConfig {
             login_layout_enabled: true,
             standard_info_resize_enabled: true,
             upgrade_bar_timing_enabled: true,
+            companion_skill_bar_merge_enabled: true,
         }
     }
 }
