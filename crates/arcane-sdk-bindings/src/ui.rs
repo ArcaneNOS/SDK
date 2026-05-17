@@ -27,7 +27,12 @@ const MAIN_SKILL_GRID_FIRST_SLOT_LEFT: i16 = 2;
 const MAIN_SKILL_GRID_FIRST_SLOT_TOP: i16 = 29;
 const COMPANION_SKILL_COLUMNS: i16 = 2;
 const COMPANION_SKILL_SLOT_COUNT: usize = 3;
+const COMPANION_SKILL_SLOT_WIDGETS_OFFSET: usize = 0xCC;
+const TNT_QUICK_SLOT_ITEM_COPY_OFFSET: usize = 0xB0;
+const TNT_QUICK_SLOT_ITEM_COPY_DWORDS: usize = 8;
 const MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT: usize = 30;
+const MAIN_SHORTCUT_LABEL_INSET_X: i16 = 5;
+const MAIN_SHORTCUT_LABEL_INSET_Y: i16 = 5;
 const CLASS_TGAME_ROOT_WIDGET: &[u8] = &[
     0xC2, 0xAE, 0xAD, 0x42, 0x67, 0x37, 0x17, 0x34, 0xCA, 0xC6, 0x9D, 0xB3, 0x4D, 0x68, 0x14,
 ];
@@ -356,6 +361,31 @@ pub struct CompanionSkillBarLayoutResult {
     pub partner_after: WidgetBorder,
     pub pet_before: WidgetBorder,
     pub pet_after: WidgetBorder,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompanionSkillSlotActivity {
+    pub pet: [bool; COMPANION_SKILL_SLOT_COUNT],
+    pub partner: [bool; COMPANION_SKILL_SLOT_COUNT],
+}
+
+impl CompanionSkillSlotActivity {
+    pub fn pet_mask(self) -> u8 {
+        companion_skill_slot_mask(self.pet)
+    }
+
+    pub fn partner_mask(self) -> u8 {
+        companion_skill_slot_mask(self.partner)
+    }
+}
+
+fn companion_skill_slot_mask(slots: [bool; COMPANION_SKILL_SLOT_COUNT]) -> u8 {
+    slots.into_iter().enumerate().fold(
+        0u8,
+        |mask, (index, active)| {
+            if active { mask | (1u8 << index) } else { mask }
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -955,6 +985,13 @@ impl CompanionSkillBarBindings {
     }
 
     pub fn sync_merged_layout(&self) -> Option<CompanionSkillBarLayoutResult> {
+        self.sync_merged_layout_with_slots(CompanionSkillSlotActivity::default())
+    }
+
+    pub fn sync_merged_layout_with_slots(
+        &self,
+        slot_activity: CompanionSkillSlotActivity,
+    ) -> Option<CompanionSkillBarLayoutResult> {
         let main_widget = self.resolve_live_widget("MainSkillBarWidget")?;
         let partner_widget = self.resolve_live_widget("PartnerSkillBarWidget")?;
         let pet_widget = self.resolve_live_widget("PetSkillBarWidget")?;
@@ -963,13 +1000,7 @@ impl CompanionSkillBarBindings {
         let partner_before = self.read_border(partner_widget)?;
         let pet_before = self.read_border(pet_widget)?;
 
-        if main_before.width() <= 0
-            || main_before.height() <= 0
-            || partner_before.width() <= 0
-            || partner_before.height() <= 0
-            || pet_before.width() <= 0
-            || pet_before.height() <= 0
-        {
+        if main_before.width() <= 0 || main_before.height() <= 0 {
             return None;
         }
 
@@ -994,9 +1025,9 @@ impl CompanionSkillBarBindings {
         self.move_widget_under_parent(pet_widget, main_widget, main_parent)?;
         self.move_widget_under_parent(partner_widget, main_widget, main_parent)?;
         self.set_visible_if_changed(pet_widget, true)?;
-        self.set_handling_click_if_changed(pet_widget, true)?;
+        self.set_handling_click_if_changed(pet_widget, slot_activity.pet_mask() != 0)?;
         self.set_visible_if_changed(partner_widget, true)?;
-        self.set_handling_click_if_changed(partner_widget, true)?;
+        self.set_handling_click_if_changed(partner_widget, slot_activity.partner_mask() != 0)?;
 
         self.write_border_if_changed(pet_widget, layout.pet_container_after)?;
         self.write_border_if_changed(partner_widget, layout.partner_container_after)?;
@@ -1005,11 +1036,13 @@ impl CompanionSkillBarBindings {
             pet_widget,
             &layout,
             CompanionSkillLabelMode::TopLevelWidgets,
+            slot_activity.pet,
         )?;
         self.sync_companion_column_children(
             partner_widget,
             &layout,
             CompanionSkillLabelMode::CompositeTextLines,
+            slot_activity.partner,
         )?;
 
         Some(CompanionSkillBarLayoutResult {
@@ -1344,7 +1377,7 @@ impl CompanionSkillBarBindings {
     fn sync_main_shortcut_edit_label_overlays(
         &self,
         main_widget: usize,
-        _layout: &CompanionSkillColumnLayout,
+        layout: &CompanionSkillColumnLayout,
     ) -> Option<()> {
         for child in self.child_slots(main_widget)? {
             if child == 0
@@ -1355,7 +1388,14 @@ impl CompanionSkillBarBindings {
             }
 
             let border = self.read_border(child)?;
-            self.write_local_border(child, 0, 0, border.width(), border.height())?;
+            self.write_local_border(
+                child,
+                0,
+                0,
+                border.width(),
+                border.height().max(layout.main_after.height()),
+            )?;
+            self.sync_main_shortcut_edit_label_overlay_text_positions(child, layout)?;
             self.set_handling_click_if_changed(child, false)?;
         }
         Some(())
@@ -1380,9 +1420,10 @@ impl CompanionSkillBarBindings {
         widget: usize,
         layout: &CompanionSkillColumnLayout,
         label_mode: CompanionSkillLabelMode,
+        active_slots: [bool; COMPANION_SKILL_SLOT_COUNT],
     ) -> Option<()> {
         let children = self.child_slots(widget)?;
-        let mut skill_slots = Vec::with_capacity(COMPANION_SKILL_SLOT_COUNT);
+        let mut skill_slots = self.companion_skill_slot_widgets(widget)?;
         let mut label_slots = Vec::with_capacity(COMPANION_SKILL_SLOT_COUNT);
         let mut composite_label_slots = Vec::with_capacity(1);
 
@@ -1393,7 +1434,7 @@ impl CompanionSkillBarBindings {
 
             let border = self.read_border(child)?;
             if border.width() == layout.slot_width && border.height() == layout.slot_height {
-                if skill_slots.len() < COMPANION_SKILL_SLOT_COUNT {
+                if skill_slots.len() < COMPANION_SKILL_SLOT_COUNT && !skill_slots.contains(&child) {
                     skill_slots.push(child);
                 }
                 continue;
@@ -1425,6 +1466,7 @@ impl CompanionSkillBarBindings {
         }
 
         for (index, child) in skill_slots.into_iter().enumerate() {
+            let active = active_slots.get(index).copied().unwrap_or(false);
             self.write_local_border(
                 child,
                 0,
@@ -1432,8 +1474,11 @@ impl CompanionSkillBarBindings {
                 layout.slot_width,
                 layout.slot_height,
             )?;
+            if !active {
+                self.clear_inactive_companion_skill_slot(child)?;
+            }
             self.set_visible_if_changed(child, true)?;
-            self.set_handling_click_if_changed(child, true)?;
+            self.set_handling_click_if_changed(child, active)?;
             match label_mode {
                 CompanionSkillLabelMode::TopLevelWidgets => {
                     self.set_nested_skill_slot_label_children_visible(child, layout, false)?;
@@ -1480,6 +1525,36 @@ impl CompanionSkillBarBindings {
         Some(())
     }
 
+    fn companion_skill_slot_widgets(&self, widget: usize) -> Option<Vec<usize>> {
+        let mut slots = Vec::with_capacity(COMPANION_SKILL_SLOT_COUNT);
+        for index in 0..COMPANION_SKILL_SLOT_COUNT {
+            let slot = self.client.try_read_value::<usize>(
+                widget + COMPANION_SKILL_SLOT_WIDGETS_OFFSET + index * size_of::<usize>(),
+            )?;
+            if slot != 0 && self.is_widget_like(slot) && !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        Some(slots)
+    }
+
+    fn clear_inactive_companion_skill_slot(&self, skill_slot: usize) -> Option<()> {
+        if !self.is_widget_like(skill_slot) {
+            return None;
+        }
+
+        for index in 0..TNT_QUICK_SLOT_ITEM_COPY_DWORDS {
+            let address = skill_slot + TNT_QUICK_SLOT_ITEM_COPY_OFFSET + index * size_of::<u32>();
+            if self.client.try_read_value::<u32>(address)? != 0 {
+                unsafe {
+                    self.client.write_value::<u32>(address, 0);
+                }
+            }
+        }
+
+        Some(())
+    }
+
     fn companion_composite_label_line_count(&self, labels: usize) -> Option<usize> {
         let line_count = self
             .client
@@ -1520,6 +1595,66 @@ impl CompanionSkillBarBindings {
             );
         }
         Some(())
+    }
+
+    fn sync_main_shortcut_edit_label_overlay_text_positions(
+        &self,
+        labels: usize,
+        layout: &CompanionSkillColumnLayout,
+    ) -> Option<()> {
+        let line_count = self.companion_composite_label_line_count(labels)?;
+        if line_count < MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT {
+            return Some(());
+        }
+
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        let count = MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT.min(line_count);
+        let mut min_x = i16::MAX;
+        let mut min_y = i16::MAX;
+        for index in 0..count {
+            let position = self
+                .client
+                .try_read_value::<TextPosition>(positions + index * size_of::<TextPosition>())?;
+            min_x = min_x.min(position.x());
+            min_y = min_y.min(position.y());
+        }
+
+        let desired_min_x = self.desired_main_shortcut_label_min_x(layout)?;
+        let desired_min_y =
+            MAIN_SKILL_GRID_FIRST_SLOT_TOP.checked_add(MAIN_SHORTCUT_LABEL_INSET_Y)?;
+        let delta_x = desired_min_x.checked_sub(min_x)?;
+        let delta_y = desired_min_y.checked_sub(min_y)?;
+        if delta_x == 0 && delta_y == 0 {
+            return Some(());
+        }
+
+        for index in 0..count {
+            let address = positions + index * size_of::<TextPosition>();
+            let mut position = self.client.try_read_value::<TextPosition>(address)?;
+            position.set_x(position.x().checked_add(delta_x)?);
+            position.set_y(position.y().checked_add(delta_y)?);
+            unsafe {
+                self.client.write_value::<TextPosition>(address, position);
+            }
+        }
+        Some(())
+    }
+
+    fn desired_main_shortcut_label_min_x(
+        &self,
+        layout: &CompanionSkillColumnLayout,
+    ) -> Option<i16> {
+        let column_step = layout
+            .partner_container_after
+            .top_left_x
+            .checked_sub(layout.pet_container_after.top_left_x)?;
+        let normal_first_slot_left = layout
+            .pet_container_after
+            .top_left_x
+            .checked_add(column_step.checked_mul(COMPANION_SKILL_COLUMNS)?)?;
+        normal_first_slot_left.checked_add(MAIN_SHORTCUT_LABEL_INSET_X)
     }
 
     fn set_nested_skill_slot_label_children_visible(
@@ -1917,6 +2052,119 @@ mod companion_skill_bar_tests {
         assert!(
             production_source.contains("sync_main_shortcut_edit_label_overlays"),
             "already-shifted edit label overlays must be restored to the merged main bar origin",
+        );
+        assert!(
+            production_source.contains("sync_main_shortcut_edit_label_overlay_text_positions"),
+            "main shortcut labels must be realigned with the shifted main slots, not left over the companion columns",
+        );
+        assert!(
+            production_source.contains("desired_main_shortcut_label_min_x"),
+            "shortcut label repair must be deterministic and idempotent across repeated syncs",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_grows_main_shortcut_label_overlay_to_full_bar_height() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+        let sync_function = production_source
+            .split("fn sync_main_shortcut_edit_label_overlays(")
+            .nth(1)
+            .and_then(|tail| tail.split("fn is_main_shortcut_edit_label_overlay").next())
+            .expect("shortcut label overlay sync should exist");
+
+        assert!(
+            sync_function.contains("layout.main_after.height()"),
+            "the stock shortcut label overlay is shorter than the merged bar and clips bottom-row labels unless it is grown to the full main skillbar height",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_keeps_empty_companion_columns_visible() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("pub struct CompanionSkillSlotActivity")
+                && production_source.contains("sync_merged_layout_with_slots"),
+            "the merge must use packet-derived slot activity instead of stale stock pet/partner visibility",
+        );
+        assert!(
+            production_source.contains("self.set_visible_if_changed(pet_widget, true)?;")
+                && production_source
+                    .contains("self.set_visible_if_changed(partner_widget, true)?;"),
+            "the two left companion columns must stay visible as empty slots while stock pet/partner state is inactive",
+        );
+        assert!(
+            production_source.contains("active_slots: [bool; COMPANION_SKILL_SLOT_COUNT]"),
+            "companion child sync must know each slot's packet-derived active state before enabling actions",
+        );
+        assert!(
+            production_source.contains("self.set_handling_click_if_changed(child, active)?;"),
+            "inactive companion slots must remain visible but not clickable/use stale pet or partner actions",
+        );
+        assert!(
+            !production_source.contains("if !active {\n            for child in children"),
+            "inactive companion columns must not hide every child; that makes slots disappear on map changes",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_does_not_depend_on_transient_companion_dimensions() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+        let sync_function = production_source
+            .split("pub fn sync_merged_layout(&self) -> Option<CompanionSkillBarLayoutResult> {")
+            .nth(1)
+            .and_then(|tail| tail.split("fn resolve_live_widget").next())
+            .expect("sync_merged_layout should exist");
+
+        assert!(
+            sync_function.contains("main_before.width() <= 0")
+                && sync_function.contains("main_before.height() <= 0"),
+            "main skillbar dimensions are the stable anchor for the merged layout",
+        );
+        assert!(
+            !sync_function.contains("partner_before.width() <= 0")
+                && !sync_function.contains("partner_before.height() <= 0")
+                && !sync_function.contains("pet_before.width() <= 0")
+                && !sync_function.contains("pet_before.height() <= 0"),
+            "partner/pet bars can be zero-sized while the client refreshes SP skills; the merged empty columns must not disappear",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_merge_uses_fixed_stock_slot_pointers_and_clears_inactive_icons() {
+        let source = include_str!("ui.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
+            .next()
+            .unwrap_or(source);
+
+        assert!(
+            production_source.contains("COMPANION_SKILL_SLOT_WIDGETS_OFFSET: usize = 0xCC"),
+            "Ghidra shows partner and pet skill bars own three stable TNTQuickSlotWidget pointers at bar + 0xCC",
+        );
+        assert!(
+            production_source.contains("TNT_QUICK_SLOT_ITEM_COPY_OFFSET: usize = 0xB0"),
+            "inactive companion cells must clear the copied TNTQuickSlotWidget skill record at slot + 0xB0",
+        );
+        assert!(
+            production_source.contains("fn companion_skill_slot_widgets"),
+            "slot collection must use the fixed stock slot pointer table instead of only child visibility/size",
+        );
+        assert!(
+            production_source.contains("fn clear_inactive_companion_skill_slot"),
+            "forced-visible empty cells must clear stale pet/partner icons from inactive stock quickslot widgets",
         );
     }
 }

@@ -20,9 +20,9 @@ pub use manifest::{
 };
 pub use ui::{
     CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, CompanionSkillBarBindings,
-    CompanionSkillBarLayoutResult, FtptGaugeBindings, FtptGaugePatchResult,
-    ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult, LoginLayoutBindings,
-    LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
+    CompanionSkillBarLayoutResult, CompanionSkillSlotActivity, FtptGaugeBindings,
+    FtptGaugePatchResult, ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult,
+    LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings, StandardInfoPatchResult,
     UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings, WidgetBorder,
 };
 

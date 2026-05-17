@@ -5,8 +5,9 @@ use arcane_sdk_addons_example::{
 use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
-    ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, FtptGaugeBindings,
-    InstalledTrampoline, LayoutValidator, LoginLayoutBindings, StandardInfoBindings,
+    ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, LoginLayoutBindings,
+    StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -39,7 +40,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{
-    AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -82,6 +83,7 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES: [usize; 3] =
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY: usize = 8;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
     FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY;
+const COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS: [u64; 5] = [1, 16, 33, 66, 120];
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
 const ROLE_NO_IMAGE_OVERRIDE: u16 = 0xFFFF;
@@ -1443,8 +1445,11 @@ impl MapBossWidgetNativeRuntimeState {
 struct CompanionSkillBarLayoutRuntimeState {
     client: RuntimeSnapshotCell<VerifiedClient>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    pet_slot_mask: AtomicU8,
+    partner_slot_mask: AtomicU8,
     sync_in_progress: AtomicBool,
     delayed_sync_pending: AtomicBool,
+    delayed_sync_burst_pending: AtomicBool,
 }
 
 impl CompanionSkillBarLayoutRuntimeState {
@@ -1455,12 +1460,16 @@ impl CompanionSkillBarLayoutRuntimeState {
         } else {
             self.player_state.clear();
         }
+        self.pet_slot_mask.store(0, Ordering::Release);
+        self.partner_slot_mask.store(0, Ordering::Release);
         self.sync();
     }
 
     fn clear(&self) {
         self.client.clear();
         self.player_state.clear();
+        self.pet_slot_mask.store(0, Ordering::Release);
+        self.partner_slot_mask.store(0, Ordering::Release);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -1472,6 +1481,32 @@ impl CompanionSkillBarLayoutRuntimeState {
         player_state.snapshot().character_id.is_some()
     }
 
+    fn update_slot_state_from_packet(&self, packet: &str) {
+        let Some(update) = parse_companion_skill_bar_slot_update(packet) else {
+            return;
+        };
+
+        match update {
+            CompanionSkillBarSlotUpdate::Pet(slots) => {
+                self.pet_slot_mask
+                    .store(companion_skill_slot_mask(slots), Ordering::Release);
+            }
+            CompanionSkillBarSlotUpdate::Partner(slots) => {
+                self.partner_slot_mask
+                    .store(companion_skill_slot_mask(slots), Ordering::Release);
+            }
+        }
+    }
+
+    fn slot_activity(&self) -> CompanionSkillSlotActivity {
+        CompanionSkillSlotActivity {
+            pet: companion_skill_slots_from_mask(self.pet_slot_mask.load(Ordering::Acquire)),
+            partner: companion_skill_slots_from_mask(
+                self.partner_slot_mask.load(Ordering::Acquire),
+            ),
+        }
+    }
+
     fn sync(&self) -> bool {
         if self.sync_in_progress.swap(true, Ordering::AcqRel) {
             return false;
@@ -1481,15 +1516,18 @@ impl CompanionSkillBarLayoutRuntimeState {
         result
     }
 
-    fn request_delayed_sync(&self) {
+    fn request_state_settle_sync(&self) {
         if self.delayed_sync_pending.swap(true, Ordering::AcqRel) {
             return;
         }
 
         if thread::Builder::new()
-            .name("arcane-companion-skillbar-sync".to_owned())
+            .name("arcane-companion-skillbar-state-sync".to_owned())
             .spawn(|| {
-                thread::sleep(Duration::from_millis(50));
+                for delay_ms in COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
+                }
                 COMPANION_SKILL_BAR_LAYOUT_RUNTIME
                     .delayed_sync_pending
                     .store(false, Ordering::Release);
@@ -1498,6 +1536,34 @@ impl CompanionSkillBarLayoutRuntimeState {
             .is_err()
         {
             self.delayed_sync_pending.store(false, Ordering::Release);
+        }
+    }
+
+    fn request_delayed_sync_burst(&self) {
+        if self.delayed_sync_burst_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        if thread::Builder::new()
+            .name("arcane-companion-skillbar-map-sync".to_owned())
+            .spawn(|| {
+                for delay in [
+                    Duration::from_millis(25),
+                    Duration::from_millis(75),
+                    Duration::from_millis(150),
+                    Duration::from_millis(250),
+                ] {
+                    thread::sleep(delay);
+                    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
+                }
+                COMPANION_SKILL_BAR_LAYOUT_RUNTIME
+                    .delayed_sync_burst_pending
+                    .store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            self.delayed_sync_burst_pending
+                .store(false, Ordering::Release);
         }
     }
 
@@ -1511,7 +1577,7 @@ impl CompanionSkillBarLayoutRuntimeState {
         };
 
         let bindings = CompanionSkillBarBindings::new(Arc::new(client.clone()));
-        if let Some(result) = bindings.sync_merged_layout() {
+        if let Some(result) = bindings.sync_merged_layout_with_slots(self.slot_activity()) {
             log::debug!(
                 "Companion skill bars merged main=0x{:08X} partner=0x{:08X} pet=0x{:08X} partner=({},{}) pet=({},{})",
                 result.main_widget,
@@ -1532,8 +1598,74 @@ impl CompanionSkillBarLayoutRuntimeState {
 fn is_companion_skill_bar_state_packet(header: &[u8]) -> bool {
     matches!(
         header,
-        b"pski" | b"dpski" | b"petski" | b"sc_p" | b"sc_n" | b"sc_p_cts"
+        b"pski" | b"dpski" | b"petski" | b"sc_p" | b"sc_n" | b"sc_p_cts" | b"sc_p_stc"
     )
+}
+
+fn is_companion_skill_bar_layout_refresh_packet(header: &[u8]) -> bool {
+    matches!(header, b"at" | b"c_map" | b"mapclear")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompanionSkillBarSlotUpdate {
+    Pet([bool; 3]),
+    Partner([bool; 3]),
+}
+
+fn parse_companion_skill_bar_slot_update(packet: &str) -> Option<CompanionSkillBarSlotUpdate> {
+    let mut parts = packet.split_ascii_whitespace();
+    let header = parts.next()?;
+
+    match header {
+        "petski" => {
+            let first = parts.next()?.parse::<i32>().ok()?;
+            if first == -2 || first == -3 {
+                return Some(CompanionSkillBarSlotUpdate::Pet([false, false, false]));
+            }
+
+            let mut slots = [false; 3];
+            slots[0] = first > 0;
+            for slot in slots.iter_mut().skip(1) {
+                *slot = parts
+                    .next()
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .is_some_and(|value| value > 0);
+            }
+            Some(CompanionSkillBarSlotUpdate::Pet(slots))
+        }
+        "dpski" => {
+            let first = parts.next().and_then(|value| value.parse::<i32>().ok());
+            if first == Some(0) {
+                Some(CompanionSkillBarSlotUpdate::Partner([false, false, false]))
+            } else {
+                None
+            }
+        }
+        "pski" => {
+            let mut slots = [false; 3];
+            for slot in slots.iter_mut() {
+                *slot = parts
+                    .next()
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .is_some_and(|value| value > 0);
+            }
+            Some(CompanionSkillBarSlotUpdate::Partner(slots))
+        }
+        _ => None,
+    }
+}
+
+fn companion_skill_slot_mask(slots: [bool; 3]) -> u8 {
+    slots.into_iter().enumerate().fold(
+        0u8,
+        |mask, (index, active)| {
+            if active { mask | (1u8 << index) } else { mask }
+        },
+    )
+}
+
+fn companion_skill_slots_from_mask(mask: u8) -> [bool; 3] {
+    [mask & 0b001 != 0, mask & 0b010 != 0, mask & 0b100 != 0]
 }
 
 #[derive(Default)]
@@ -4699,11 +4831,20 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
     let is_companion_skill_bar_state =
         received_header.is_some_and(is_companion_skill_bar_state_packet);
+    let is_companion_skill_bar_layout_refresh =
+        received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
+    let packet_text = c_string(packet);
     if is_companion_skill_bar_state {
-        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync();
+        if let Some(packet) = packet_text.as_deref() {
+            COMPANION_SKILL_BAR_LAYOUT_RUNTIME.update_slot_state_from_packet(packet);
+        }
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_state_settle_sync();
+    }
+    if is_companion_skill_bar_layout_refresh {
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync_burst();
     }
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
-    if let Some(packet) = c_string(packet) {
+    if let Some(packet) = packet_text {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
         if !should_capture
             && !is_community_quest_state
@@ -4711,6 +4852,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_map_boss_widget_state
             && !is_ftpt_state
             && !is_companion_skill_bar_state
+            && !is_companion_skill_bar_layout_refresh
         {
             return;
         }
@@ -5587,6 +5729,7 @@ preferred_base_address = 0x00400000
             b"sc_p",
             b"sc_n",
             b"sc_p_cts",
+            b"sc_p_stc",
         ] {
             assert!(
                 is_companion_skill_bar_state_packet(header),
@@ -5602,6 +5745,77 @@ preferred_base_address = 0x00400000
                 String::from_utf8_lossy(header),
             );
         }
+    }
+
+    #[test]
+    fn companion_skill_bar_sync_runs_after_map_entry_without_companion_packets() {
+        for header in [b"at".as_slice(), b"c_map", b"mapclear"] {
+            assert!(
+                is_companion_skill_bar_layout_refresh_packet(header),
+                "map-entry packet header {:?} must restore the merged empty companion columns even when no pet/partner packet follows",
+                String::from_utf8_lossy(header),
+            );
+        }
+
+        for header in [b"mv".as_slice(), b"st", b"cond", b"stat", b"ski"] {
+            assert!(
+                !is_companion_skill_bar_layout_refresh_packet(header),
+                "high-frequency packet header {:?} must not re-sync the merged skillbar",
+                String::from_utf8_lossy(header),
+            );
+        }
+    }
+
+    #[test]
+    fn companion_skill_bar_state_packets_use_short_settle_sync_after_stock_handler() {
+        let source = include_str!("lib.rs");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|tail| tail.split("fn packet_header_bytes").next())
+            .expect("recv packet capture function should exist");
+
+        assert!(
+            production_source.contains("COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS"),
+            "pet/partner state changes need a short coalesced settle sync because the stock handler can hide/rebuild the bars after packet capture",
+        );
+        assert!(
+            recv_capture.contains("request_state_settle_sync()"),
+            "companion state packets must schedule the settle sync, not rely on a single delayed pass",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_slot_state_comes_from_skill_packets() {
+        assert_eq!(
+            parse_companion_skill_bar_slot_update("petski -2"),
+            Some(CompanionSkillBarSlotUpdate::Pet([false, false, false])),
+            "petski -2 is the stock no-pet packet and must clear every pet slot"
+        );
+        assert_eq!(
+            parse_companion_skill_bar_slot_update("petski 1714 -1 -1"),
+            Some(CompanionSkillBarSlotUpdate::Pet([true, false, false])),
+            "missing pet trainer skills are encoded as -1 and must stay empty"
+        );
+        assert_eq!(
+            parse_companion_skill_bar_slot_update("dpski 0"),
+            Some(CompanionSkillBarSlotUpdate::Partner([false, false, false,])),
+            "dpski 0 is the stock no-partner-SP packet and must keep blank partner cells"
+        );
+        assert_eq!(
+            parse_companion_skill_bar_slot_update("pski 2000 2001"),
+            Some(CompanionSkillBarSlotUpdate::Partner([true, true, false])),
+            "pski lists the active partner SP skills in visible slot order"
+        );
+        assert_eq!(
+            parse_companion_skill_bar_slot_update("mv 1 2 3"),
+            None,
+            "unrelated packets must not mutate companion slot state"
+        );
     }
 
     #[test]
