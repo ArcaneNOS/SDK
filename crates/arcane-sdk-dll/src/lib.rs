@@ -7,7 +7,7 @@ use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
     FtptGaugeBindings, InstalledTrampoline, LayoutValidator, LoginLayoutBindings,
-    StandardInfoBindings,
+    SelfServerVisibilityLabelBindings, StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -109,6 +109,8 @@ const NOS0577_ATTESTATION_SCHEME: &str = "arcane-nos0577-v1";
 const NOS0577_PROOF_HEX_LEN: usize = 32;
 const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
 const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
+const STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
+const STATUS_TIMER_RENDER_ROW_COUNT: usize = 3;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
     0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
@@ -186,6 +188,10 @@ static COMMUNITY_QUEST_NATIVE_RUNTIME: Lazy<CommunityQuestNativeRuntimeState> =
     Lazy::new(CommunityQuestNativeRuntimeState::default);
 static COMMUNITY_QUEST_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 static COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
+static STATUS_TIMER_NATIVE_RUNTIME: Lazy<StatusTimerNativeRuntimeState> =
+    Lazy::new(StatusTimerNativeRuntimeState::default);
+static STATUS_TIMER_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
+static STATUS_TIMER_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
@@ -782,6 +788,401 @@ impl CommunityQuestNativeRuntimeState {
         }
         true
     }
+}
+
+#[derive(Clone, Debug)]
+struct StatusTimerSnapshot {
+    instant_combat_seconds: i32,
+    act4_angel_percent: i32,
+    act4_demon_percent: i32,
+    act4_raid_element: String,
+    act4_raid_seconds: i32,
+    act6_time_space_seconds: i32,
+    received_at: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusTimerRenderRow {
+    title: &'static str,
+    value: String,
+}
+
+#[derive(Default)]
+struct StatusTimerNativeRuntimeState {
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    snapshot: RuntimeSnapshotCell<StatusTimerSnapshot>,
+    active: AtomicBool,
+    tick_sequence: AtomicU64,
+    last_native_button_click_ms: AtomicU64,
+}
+
+impl StatusTimerNativeRuntimeState {
+    fn replace(&self, gateway: ClientPacketGateway, player_state: Option<PlayerCharacterState>) {
+        self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        self.snapshot.clear();
+        self.active.store(false, Ordering::Release);
+        self.tick_sequence.fetch_add(1, Ordering::AcqRel);
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+        STATUS_TIMER_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
+        unsafe {
+            let _ = arcane_set_status_timer_button_creation_enabled(0);
+        }
+    }
+
+    fn clear(&self) {
+        self.gateway.clear();
+        self.player_state.clear();
+        self.snapshot.clear();
+        self.active.store(false, Ordering::Release);
+        self.tick_sequence.fetch_add(1, Ordering::AcqRel);
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+        STATUS_TIMER_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
+        unsafe {
+            let _ = arcane_set_status_timer_button_creation_enabled(0);
+            let _ = arcane_hide_existing_status_timer_window();
+            let _ = arcane_set_status_timer_button_visible(0);
+        }
+    }
+
+    fn close_for_screen_exit(&self) {
+        let was_active = self.active.swap(false, Ordering::AcqRel);
+        self.tick_sequence.fetch_add(1, Ordering::AcqRel);
+        unsafe {
+            let _ = arcane_set_status_timer_button_creation_enabled(0);
+            if was_active {
+                let _ = arcane_hide_existing_status_timer_window();
+            }
+            let _ = arcane_set_status_timer_button_visible(0);
+        }
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn sync_button_visibility(&self) {
+        let has_gateway = self.gateway.get().is_some();
+        let player_in_world = self.player_is_in_world();
+        unsafe {
+            let _ = arcane_set_status_timer_button_creation_enabled(player_in_world as i32);
+        }
+        if !has_gateway || !player_in_world {
+            unsafe {
+                let _ = arcane_set_status_timer_button_visible(0);
+            }
+            let flags = ((has_gateway as u32) << 1) | ((player_in_world as u32) << 4);
+            self.publish_button_sync_flags(flags);
+            return;
+        }
+
+        let (create_result, sync_result) = unsafe {
+            (
+                arcane_try_create_status_timer_button_from_live_ui(),
+                arcane_try_sync_status_timer_button_bounds(),
+            )
+        };
+        let flags = 1
+            | ((has_gateway as u32) << 1)
+            | (((create_result != 0) as u32) << 2)
+            | (((sync_result != 0) as u32) << 3)
+            | ((player_in_world as u32) << 4);
+        self.publish_button_sync_flags(flags);
+    }
+
+    fn publish_button_sync_flags(&self, flags: u32) {
+        if STATUS_TIMER_BUTTON_SYNC_FLAGS.swap(flags, Ordering::AcqRel) == flags {
+            return;
+        }
+
+        log::warn!(
+            "Status timer button sync gateway={} create={} bounds={} world={}",
+            (flags & 2) != 0,
+            (flags & 4) != 0,
+            (flags & 8) != 0,
+            (flags & 16) != 0,
+        );
+    }
+
+    fn open_from_native_button(&self) {
+        if !self.accept_native_button_click() {
+            return;
+        }
+
+        if self.gateway.get().is_none() || !self.player_is_in_world() {
+            unsafe {
+                let _ = arcane_set_status_timer_button_creation_enabled(0);
+                let _ = arcane_set_status_timer_button_visible(0);
+            }
+            return;
+        }
+
+        unsafe {
+            let _ = arcane_try_create_status_timer_button_from_live_ui();
+            if arcane_try_sync_status_timer_button_bounds() == 0 {
+                let _ = arcane_set_status_timer_button_visible(0);
+                return;
+            }
+        }
+
+        if self.active.swap(true, Ordering::AcqRel) {
+            self.clear_active();
+            return;
+        }
+
+        if !self.render_current_snapshot() && !self.show_loading_window() {
+            self.active.store(false, Ordering::Release);
+            return;
+        }
+
+        self.start_tick_thread();
+        if let Some(gateway) = self.gateway.get() {
+            let _ = gateway.send("arc_timers");
+        }
+    }
+
+    fn clear_active(&self) {
+        self.active.store(false, Ordering::Release);
+        self.tick_sequence.fetch_add(1, Ordering::AcqRel);
+        unsafe {
+            let _ = arcane_hide_existing_status_timer_window();
+        }
+    }
+
+    fn accept_native_button_click(&self) -> bool {
+        let elapsed_ms = STATUS_TIMER_NATIVE_BUTTON_CLICK_EPOCH
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        self.accept_native_button_click_at(elapsed_ms)
+    }
+
+    fn accept_native_button_click_at(&self, now_ms: u64) -> bool {
+        let now_ms = now_ms.max(1);
+        let last_ms = self.last_native_button_click_ms.load(Ordering::Acquire);
+        if last_ms != 0
+            && now_ms.saturating_sub(last_ms) < STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS
+        {
+            return false;
+        }
+
+        self.last_native_button_click_ms
+            .store(now_ms, Ordering::Release);
+        true
+    }
+
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some(snapshot) = decode_status_timer_packet(packet, Instant::now()) else {
+            return;
+        };
+        self.snapshot.replace(snapshot);
+        if self.active.load(Ordering::Acquire) {
+            let _ = self.render_current_snapshot();
+        }
+    }
+
+    fn show_loading_window(&self) -> bool {
+        unsafe {
+            if arcane_set_status_timer_window_visible(1) == 0 {
+                return false;
+            }
+            let _ = arcane_clear_status_timer_window_rows();
+        }
+        if let (Ok(title), Ok(value)) = (
+            CString::new("Loading"),
+            CString::new("Waiting for server timers..."),
+        ) {
+            unsafe {
+                let _ = arcane_update_status_timer_window_row(0, title.as_ptr(), value.as_ptr(), 1);
+            }
+        }
+        true
+    }
+
+    fn render_current_snapshot(&self) -> bool {
+        let Some(snapshot) = self.snapshot.get().cloned() else {
+            return false;
+        };
+        self.render_snapshot(&snapshot, Instant::now())
+    }
+
+    fn render_snapshot(&self, snapshot: &StatusTimerSnapshot, now: Instant) -> bool {
+        unsafe {
+            if arcane_set_status_timer_window_visible(1) == 0 {
+                return false;
+            }
+            let _ = arcane_clear_status_timer_window_rows();
+        }
+
+        for (index, row) in status_timer_render_rows(snapshot, now).iter().enumerate() {
+            let Ok(title) = CString::new(row.title) else {
+                continue;
+            };
+            let Ok(value) = CString::new(row.value.replace('\0', " ")) else {
+                continue;
+            };
+            unsafe {
+                let _ = arcane_update_status_timer_window_row(
+                    index as u32,
+                    title.as_ptr(),
+                    value.as_ptr(),
+                    1,
+                );
+            }
+        }
+        true
+    }
+
+    fn start_tick_thread(&self) {
+        let sequence = self
+            .tick_sequence
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                if !STATUS_TIMER_NATIVE_RUNTIME.is_tick_sequence_current(sequence) {
+                    return;
+                }
+                let _ = STATUS_TIMER_NATIVE_RUNTIME.render_current_snapshot();
+            }
+        });
+    }
+
+    fn is_tick_sequence_current(&self, sequence: u64) -> bool {
+        self.active.load(Ordering::Acquire)
+            && self.tick_sequence.load(Ordering::Acquire) == sequence
+    }
+}
+
+fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<StatusTimerSnapshot> {
+    let mut parts = packet.split_whitespace();
+    if parts.next()? != "arc_tmr" {
+        return None;
+    }
+
+    let instant_combat_seconds = parts.next()?.parse().ok()?;
+    let act4_angel_percent = parts.next()?.parse().ok()?;
+    let act4_demon_percent = parts.next()?.parse().ok()?;
+    let act4_raid_element = parts.next()?.to_string();
+    let act4_raid_seconds = parts.next()?.parse().ok()?;
+    let act6_time_space_seconds = parts.next()?.parse().ok()?;
+    let _caligor_seconds = parts.next()?.parse::<i32>().ok()?;
+
+    Some(StatusTimerSnapshot {
+        instant_combat_seconds,
+        act4_angel_percent,
+        act4_demon_percent,
+        act4_raid_element,
+        act4_raid_seconds,
+        act6_time_space_seconds,
+        received_at,
+    })
+}
+
+fn status_timer_render_rows(
+    snapshot: &StatusTimerSnapshot,
+    now: Instant,
+) -> [StatusTimerRenderRow; STATUS_TIMER_RENDER_ROW_COUNT] {
+    [
+        StatusTimerRenderRow {
+            title: "Instant Combat",
+            value: format_status_timer_event_state(
+                "Starts in",
+                status_remaining_seconds(
+                    snapshot.instant_combat_seconds,
+                    snapshot.received_at,
+                    now,
+                ),
+            ),
+        },
+        StatusTimerRenderRow {
+            title: "Act 4",
+            value: format_status_act4_row(snapshot, now),
+        },
+        StatusTimerRenderRow {
+            title: "A6 Time Space",
+            value: format_status_timer_event_state(
+                "Ends in",
+                status_remaining_seconds(
+                    snapshot.act6_time_space_seconds,
+                    snapshot.received_at,
+                    now,
+                ),
+            ),
+        },
+    ]
+}
+
+fn format_status_act4_row(snapshot: &StatusTimerSnapshot, now: Instant) -> String {
+    let angel = snapshot.act4_angel_percent.clamp(0, 100);
+    let demon = snapshot.act4_demon_percent.clamp(0, 100);
+    let raid_seconds =
+        status_remaining_seconds(snapshot.act4_raid_seconds, snapshot.received_at, now);
+    if raid_seconds < 0 {
+        return format!("Angel {angel}% / Demon {demon}% - no active raid");
+    }
+
+    let element = match snapshot.act4_raid_element.as_str() {
+        "" | "-" | "0" | "Nothing" | "None" => "Raid",
+        other => other,
+    };
+    format!(
+        "Angel {angel}% / Demon {demon}% - {element} ends in {}",
+        format_status_timer_seconds(raid_seconds)
+    )
+}
+
+fn status_remaining_seconds(initial_seconds: i32, received_at: Instant, now: Instant) -> i32 {
+    if initial_seconds < 0 {
+        return -1;
+    }
+    let elapsed = now
+        .checked_duration_since(received_at)
+        .unwrap_or_default()
+        .as_secs()
+        .min(i32::MAX as u64) as i32;
+    initial_seconds.saturating_sub(elapsed)
+}
+
+fn format_status_timer_seconds(seconds: i32) -> String {
+    if seconds < 0 {
+        return "Not running".to_string();
+    }
+    if seconds == 0 {
+        return "Ending now".to_string();
+    }
+
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
+    if seconds < 0 {
+        return "Not running".to_string();
+    }
+    if seconds == 0 {
+        return "Ending now".to_string();
+    }
+    format!("{prefix} {}", format_status_timer_seconds(seconds))
 }
 
 #[derive(Clone, Default)]
@@ -1811,6 +2212,19 @@ unsafe extern "C" {
         reward_buff_card_id: u32,
         visible: i32,
     ) -> i32;
+    fn arcane_try_create_status_timer_button_from_live_ui() -> i32;
+    fn arcane_try_sync_status_timer_button_bounds() -> i32;
+    fn arcane_set_status_timer_button_creation_enabled(enabled: i32) -> i32;
+    fn arcane_set_status_timer_button_visible(visible: i32) -> i32;
+    fn arcane_hide_existing_status_timer_window() -> i32;
+    fn arcane_set_status_timer_window_visible(visible: i32) -> i32;
+    fn arcane_clear_status_timer_window_rows() -> i32;
+    fn arcane_update_status_timer_window_row(
+        row_index: u32,
+        title: *const c_char,
+        value: *const c_char,
+        visible: i32,
+    ) -> i32;
     fn arcane_set_gold_eater_window_visible(visible: i32) -> i32;
     fn arcane_clear_gold_eater_rewards() -> i32;
     fn arcane_update_gold_eater_reward(
@@ -1835,6 +2249,7 @@ unsafe extern "C" {
         mouse_y: i32,
     ) -> i32;
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
+    fn arcane_handle_status_timer_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
     fn arcane_install_nos0577_packet_send_call_hook(
@@ -2265,6 +2680,7 @@ unsafe extern "system" fn arcane_thread_message_filter(
     if code >= 0 && l_param != 0 {
         HOST.apply_deferred_standard_info_patch();
         COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+        STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -2297,6 +2713,14 @@ unsafe extern "system" fn arcane_thread_message_filter(
                         message.wParam as u32,
                     )
                 };
+                if handled == 0 {
+                    handled = unsafe {
+                        arcane_handle_status_timer_window_key_message(
+                            message.message,
+                            message.wParam as u32,
+                        )
+                    };
+                }
                 if handled == 0 {
                     handled = unsafe {
                         arcane_handle_gold_eater_window_key_message(
@@ -2633,12 +3057,14 @@ impl ArcaneHost {
         );
 
         let transport_hooks = install_transport_hooks(verified_client.as_ref())?;
-        let community_quest_button_hook = if config.features.community_quests.enabled {
+        let community_quest_button_hook = if config.features.community_quests.enabled
+            || config.features.ui.enabled
+        {
             match install_community_quest_button_hook(verified_client.as_ref()) {
                 Ok(hook) => {
                     bootstrap_log!(
                         &bootstrap_log_path,
-                        "show phase community quest bottom button hook installed",
+                        "show phase bottom button hook installed",
                     );
                     Some(hook)
                 }
@@ -2649,7 +3075,7 @@ impl ArcaneHost {
                             "show phase community quest bottom button hook unavailable: {error:#}"
                         ),
                     );
-                    log::warn!("Community quest bottom button hook unavailable: {error:#}");
+                    log::warn!("Bottom button hook unavailable: {error:#}");
                     None
                 }
             }
@@ -2658,6 +3084,21 @@ impl ArcaneHost {
         };
 
         if config.features.ui.enabled {
+            let self_visibility_label =
+                SelfServerVisibilityLabelBindings::new(verified_client.clone());
+            if let Some(result) = self_visibility_label.patch_bottom_label_clear_branch() {
+                let message = format!(
+                    "show phase self server visibility bottom label patch patched={} already_patched={}",
+                    result.patched_count, result.already_patched_count
+                );
+                bootstrap_log!(&bootstrap_log_path, &message);
+                log::info!("{message}");
+            } else {
+                let message = "show phase self server visibility bottom label patch failed: missing symbol, signature mismatch, or code already differs";
+                bootstrap_log!(&bootstrap_log_path, message);
+                log::warn!("{message}");
+            }
+
             let character_creation = CharacterCreationBindings::new(verified_client.clone());
             if let Some(result) = character_creation.patch_level_badge_literals_to_56() {
                 let message = format!(
@@ -2906,8 +3347,10 @@ impl ArcaneHost {
         }
 
         if let Some(gateway) = packet_gateway.clone() {
+            STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway, player_character_state.clone());
         } else {
+            STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
         }
 
@@ -3286,6 +3729,7 @@ impl ArcaneHost {
         EVENT_RUNTIME.clear();
         PACKET_CAPTURE_RUNTIME.clear();
         COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
+        STATUS_TIMER_NATIVE_RUNTIME.clear();
         GOLD_EATER_NATIVE_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
@@ -4479,6 +4923,7 @@ fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &s
     }
 
     COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();
+    STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();
     GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
 }
@@ -4707,6 +5152,16 @@ pub extern "C" fn arcane_community_quest_native_tab_changed(tab_index: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_status_timer_native_button_clicked() {
+    STATUS_TIMER_NATIVE_RUNTIME.open_from_native_button();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_status_timer_native_window_closed() {
+    STATUS_TIMER_NATIVE_RUNTIME.clear_active();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_gold_eater_native_spin_clicked() {
     GOLD_EATER_NATIVE_RUNTIME.spin_from_native_button();
 }
@@ -4800,6 +5255,7 @@ pub extern "C" fn arcane_sync_companion_skill_bar_layout_now() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+    STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
     unsafe {
         arcane_sync_minimap_selector_layout_now();
@@ -4817,6 +5273,7 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+    STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
     unsafe {
         arcane_sync_minimap_selector_layout_now();
@@ -4824,6 +5281,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
 
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
+    let is_status_timer_state = received_header.is_some_and(|header| header == b"arc_tmr");
     let is_gold_eater_state = received_header
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let is_map_boss_widget_state =
@@ -4848,6 +5306,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
         if !should_capture
             && !is_community_quest_state
+            && !is_status_timer_state
             && !is_gold_eater_state
             && !is_map_boss_widget_state
             && !is_ftpt_state
@@ -4861,6 +5320,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_community_quest_state {
             COMMUNITY_QUEST_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_status_timer_state {
+            STATUS_TIMER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_gold_eater_state {
             GOLD_EATER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
@@ -5064,6 +5526,161 @@ preferred_base_address = 0x00400000
             !bridge_source
                 .contains("arcane_community_quest_pack_shortcut_custom_button_rect(rect);"),
             "community quest button placement must keep the BP-relative rect instead of replacing it with fixed shortcut-bar coordinates",
+        );
+    }
+
+    #[test]
+    fn status_timer_packet_decodes_first_slice_and_ignores_deferred_timers() {
+        let received_at = Instant::now();
+        let snapshot = decode_status_timer_packet(
+            "arc_tmr 180 20 80 Hatus 900 1500 600 720 300 45",
+            received_at,
+        )
+        .expect("arc_tmr packet should decode");
+
+        let rows = status_timer_render_rows(&snapshot, received_at + Duration::from_secs(60));
+
+        assert_eq!(
+            rows,
+            [
+                StatusTimerRenderRow {
+                    title: "Instant Combat",
+                    value: "Starts in 2m 00s".to_string(),
+                },
+                StatusTimerRenderRow {
+                    title: "Act 4",
+                    value: "Angel 20% / Demon 80% - Hatus ends in 14m 00s".to_string(),
+                },
+                StatusTimerRenderRow {
+                    title: "A6 Time Space",
+                    value: "Ends in 24m 00s".to_string(),
+                },
+            ],
+        );
+        assert!(
+            rows.iter()
+                .all(|row| !matches!(row.title, "Amarok" | "Asgobas IC" | "Clol")),
+            "first slice must not render deferred event timers",
+        );
+    }
+
+    #[test]
+    fn status_timer_packet_formats_missing_timers_without_raid_element() {
+        let received_at = Instant::now();
+        let snapshot = decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 -1 -1", received_at)
+            .expect("arc_tmr packet should decode");
+
+        let rows = status_timer_render_rows(&snapshot, received_at);
+
+        assert_eq!(rows[0].value, "Not running");
+        assert_eq!(rows[1].value, "Angel 100% / Demon 0% - no active raid");
+        assert_eq!(rows[2].value, "Not running");
+    }
+
+    #[test]
+    fn status_timer_bridge_adds_left_of_shop_button_window_and_packet_route() {
+        let bridge = include_str!("../native/bridge.c");
+        let source = include_str!("lib.rs");
+
+        for expected in [
+            "arcane_status_timer_calculate_button_rect",
+            "button_left = anchor_left - button_size - 2;",
+            "button_top = anchor_top + anchor_height + 2;",
+            "arcane_status_timer_button_click_handler",
+            "arcane_set_status_timer_window_visible",
+            "arcane_handle_status_timer_window_key_message",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "status timer bridge should contain {expected}",
+            );
+        }
+        assert!(source.contains("gateway.send(\"arc_timers\")"));
+        assert!(source.contains("header == b\"arc_tmr\""));
+    }
+
+    #[test]
+    fn status_timer_window_is_non_modal_and_keeps_gold_eater_modal() {
+        let bridge = include_str!("../native/bridge.c");
+        let status_window = bridge
+            .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_hide_existing_status_timer_window")
+                    .next()
+            })
+            .expect("status timer window section should exist");
+        let gold_eater_window = bridge
+            .split("__declspec(dllexport) int arcane_set_gold_eater_window_visible")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_hide_existing_gold_eater_window")
+                    .next()
+            })
+            .expect("gold eater window section should exist");
+
+        assert!(
+            !status_window.contains("arcane_gold_eater_show_native_modal_cover"),
+            "status timer window must not install a modal cover because players still need movement and normal UI input",
+        );
+        assert!(
+            gold_eater_window.contains("arcane_gold_eater_show_native_modal_cover"),
+            "existing modal gold eater flow should stay modal",
+        );
+    }
+
+    #[test]
+    fn status_timer_button_uses_dedicated_nstpu_sheet_without_atlas_overflow() {
+        let bridge = include_str!("../native/bridge.c");
+        let patch_script = include_str!("../../../scripts/modding/patch_status_timer_icon.py");
+        let status_button = bridge
+            .split("static uintptr_t arcane_create_status_timer_button")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split(
+                        "__declspec(dllexport) int arcane_set_status_timer_button_creation_enabled",
+                    )
+                    .next()
+            })
+            .expect("status timer button section should exist");
+
+        assert!(
+            bridge.contains("ARCANE_STATUS_TIMER_BUTTON_IMAGE_SHEET 0x5F00013Cu")
+                && patch_script.contains("TARGET_ENTRY_ID = 0x5F00013C"),
+            "status timer button needs its own NStpu sheet; the community atlas is only 512 px wide and the old 490/520/550 slots overflowed",
+        );
+        assert!(
+            bridge.contains("{0, 0, 30, 30}")
+                && bridge.contains("{30, 0, 30, 30}")
+                && bridge.contains("{60, 0, 30, 30}")
+                && !bridge.contains("{490, 454, 30, 30}")
+                && !bridge.contains("{520, 454, 30, 30}")
+                && !bridge.contains("{550, 454, 30, 30}"),
+            "status timer button descriptors must point inside the 90x30 dedicated status icon sheet",
+        );
+        assert!(
+            patch_script.contains("TARGET_RECTS")
+                && patch_script.contains("SHEET_SIZE = (90, 30)")
+                && patch_script.contains("(60, 0, 30, 30)")
+                && patch_script.contains("atlas.paste")
+                && patch_script.contains("NStpuData*00.NOS")
+                && !patch_script.contains("NSipData.NOS"),
+            "status timer patcher should replace a dedicated UI NStpu sheet, preserving hover/pressed alpha instead of blending over old atlas pixels",
+        );
+        assert!(
+            status_button.contains("ARCANE_STATUS_TIMER_BUTTON_IMAGE_SHEET")
+                && status_button.contains("g_status_timer_button_descriptors")
+                && !status_button.contains("set_image_size_fn"),
+            "status timer button should mirror the community quest button atlas descriptor path",
+        );
+        assert!(
+            !bridge.contains("g_status_timer_button_overlay_label")
+                && !bridge.contains("arcane_status_timer_sync_button_overlay")
+                && !bridge.contains("\"00\""),
+            "status timer button must use the provided icon asset, not the temporary text overlay",
         );
     }
 

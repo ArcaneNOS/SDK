@@ -409,6 +409,12 @@ deref_depth = 0
 ghidra_func = "FUN_006e99a0"
 offset_in_func = 13970
 
+[symbols.SelfServerVisibilityLabelBranch]
+resolved_va = 0x006ED333
+deref_depth = 0
+ghidra_func = "FUN_006eccac"
+offset_in_func = 1671
+
 [symbols.PacketCoreSend]
 resolved_va = 0x004EAE68
 deref_depth = 0

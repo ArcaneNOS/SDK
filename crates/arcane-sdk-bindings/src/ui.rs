@@ -122,6 +122,10 @@ const SYMBOL_FTPT_VISIBLE_B0_VALUE_SOURCE_PATCH: &[u8] = &[
     0xD0, 0x9D, 0xBC, 0x5B, 0x54, 0x0C, 0x0B, 0x32, 0xDC, 0xFD, 0x91, 0x95, 0x1A, 0x5B, 0x01, 0x2F,
     0xD3, 0xDC, 0xCF, 0x90, 0xA7, 0x47, 0x6B, 0x0E, 0x1E, 0xC0, 0xF0, 0x84, 0x92,
 ];
+const SYMBOL_SELF_SERVER_VISIBILITY_LABEL_BRANCH: &[u8] = &[
+    0xC5, 0x8C, 0xA0, 0x49, 0x51, 0x00, 0x0A, 0x2D, 0xDB, 0xE3, 0xA2, 0xBE, 0x59, 0x64, 0x02, 0x2A,
+    0xCA, 0xD0, 0xE8, 0x86, 0x9E, 0x54, 0x6A, 0x0E, 0x22, 0xE3, 0xF6, 0x86, 0x94, 0xBE, 0x58,
+];
 const FTPT_TYPE2_PUSH_ZERO_BYTES: [u8; 2] = [0x6A, 0x00];
 const FTPT_TYPE2_PUSH_MAX_ARG_BYTES: [u8; 2] = [0x57, 0x90];
 const FTPT_TYPE2_SCAN_PATCH_OFFSET: usize = 5;
@@ -163,6 +167,10 @@ const FTPT_VISIBLE_B0_PACKET_MAX_BYTES: [u8; 5] = [0x8B, 0x55, 0xF8, 0x90, 0x90]
 const FTPT_VISIBLE_PERCENT_VALUE_BYTES: [u8; 2] = [0x8B, 0xD7];
 const FTPT_VISIBLE_C0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD3];
 const FTPT_VISIBLE_B0_PACKET_VALUE_BYTES: [u8; 2] = [0x8B, 0xD6];
+const SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES: [u8; 6] =
+    [0x0F, 0x85, 0xCE, 0x00, 0x00, 0x00];
+const SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES: [u8; 6] =
+    [0xE9, 0xCF, 0x00, 0x00, 0x00, 0x90];
 const FTPT_HOLY_STYLE_SCAN_PATCH_OFFSET: usize = 0;
 const FTPT_VISIBLE_SCAN_PATCH_OFFSET: usize = 19;
 const ITEM_BUFF_SLOT_LIMIT_EXPECTED_BYTES: [u8; 3] = [0x83, 0xFE, 0x05];
@@ -339,6 +347,12 @@ pub struct UpgradeGuriBarDurationPatchResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FtptGaugePatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelfServerVisibilityLabelPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
 }
@@ -2351,6 +2365,49 @@ impl FtptGaugeBindings {
             current.push(self.client.try_read_value::<u8>(address + index)?);
         }
         Some(current)
+    }
+}
+
+#[derive(Clone)]
+pub struct SelfServerVisibilityLabelBindings {
+    client: Arc<VerifiedClient>,
+}
+
+impl SelfServerVisibilityLabelBindings {
+    pub fn new(client: Arc<VerifiedClient>) -> Self {
+        Self { client }
+    }
+
+    pub fn patch_bottom_label_clear_branch(&self) -> Option<SelfServerVisibilityLabelPatchResult> {
+        let address = self
+            .client
+            .resolve_symbol_location_encoded(SYMBOL_SELF_SERVER_VISIBILITY_LABEL_BRANCH)?;
+        let mut current = [0u8; SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES.len()];
+        for (index, slot) in current.iter_mut().enumerate() {
+            *slot = self.client.try_read_value::<u8>(address + index)?;
+        }
+
+        match classify_exact_byte_patch(
+            &current,
+            &SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES,
+            &SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES,
+        )? {
+            ExactBytePatchState::Patch => {
+                if !unsafe {
+                    patch_memory(address, &SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES)
+                } {
+                    return None;
+                }
+                Some(SelfServerVisibilityLabelPatchResult {
+                    patched_count: 1,
+                    already_patched_count: 0,
+                })
+            }
+            ExactBytePatchState::AlreadyPatched => Some(SelfServerVisibilityLabelPatchResult {
+                patched_count: 0,
+                already_patched_count: 1,
+            }),
+        }
     }
 }
 
@@ -4905,6 +4962,31 @@ mod tests {
                 Some((expected_offset, ExactBytePatchState::AlreadyPatched))
             );
         }
+    }
+
+    #[test]
+    fn self_server_visibility_label_branch_patch_skips_bottom_label_block() {
+        assert_eq!(
+            classify_exact_byte_patch(
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES,
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES,
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            classify_exact_byte_patch(
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES,
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_EXPECTED_BYTES,
+                &SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES,
+            ),
+            Some(ExactBytePatchState::AlreadyPatched)
+        );
+        assert_eq!(
+            SELF_SERVER_VISIBILITY_LABEL_BRANCH_DESIRED_BYTES,
+            [0xE9, 0xCF, 0x00, 0x00, 0x00, 0x90],
+            "the stock long JNZ at 0x006ED333 must become an unconditional jump to the existing clear-label block"
+        );
     }
 
     #[test]

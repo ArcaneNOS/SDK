@@ -10,6 +10,8 @@ const STOCK_SPLASH_BMP_LEN: usize = 456_822;
 const STOCK_SPLASH_MARKER: &[u8] = b"Picture.Data\x0a\x82\xf8\x06\x00\x07TBitmapv\xf8\x06\x00";
 const COMMUNITY_QUEST_ICON_WIDTH: u32 = 36;
 const COMMUNITY_QUEST_ICON_HEIGHT: u32 = 36;
+const STATUS_TIMER_ICON_WIDTH: u32 = 36;
+const STATUS_TIMER_ICON_HEIGHT: u32 = 36;
 
 fn obfuscation_byte(index: usize) -> u8 {
     0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
@@ -70,15 +72,16 @@ fn patch_stock_splash_module(module_bytes: &mut [u8], splash_bitmap: &[u8]) -> R
     Ok(())
 }
 
-fn render_community_quest_icon(path: &Path) -> Result<Vec<u8>, String> {
+fn render_button_icon(
+    path: &Path,
+    width: u32,
+    height: u32,
+    label: &str,
+) -> Result<Vec<u8>, String> {
     let image = image::open(path)
-        .map_err(|error| format!("reading community quest icon {}: {error}", path.display()))?;
+        .map_err(|error| format!("reading {label} icon {}: {error}", path.display()))?;
     let resized = image
-        .resize_exact(
-            COMMUNITY_QUEST_ICON_WIDTH,
-            COMMUNITY_QUEST_ICON_HEIGHT,
-            FilterType::Lanczos3,
-        )
+        .resize_exact(width, height, FilterType::Lanczos3)
         .to_rgba8();
 
     Ok(resized.into_raw())
@@ -89,6 +92,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     let splash_png = manifest_dir.join("../../config/splash.png");
     let community_quest_icon = manifest_dir.join("../../config/community_quest_icon.png");
+    let status_timer_icon = manifest_dir.join("../../config/status_timer_icon.png");
     let embedded_sdk_config = manifest_dir.join("../../config/arcane-sdk.toml");
     let embedded_manifest = manifest_dir.join("../../manifests/client.toml");
     let stock_ewsf = manifest_dir.join("../../vendor/stock/EWSF.EWS");
@@ -96,6 +100,7 @@ fn main() {
     let obfuscated_sdk_config = out_dir.join("embedded_sdk_config.bin");
     let obfuscated_manifest = out_dir.join("embedded_manifest.bin");
     let community_quest_icon_rgba = out_dir.join("community_quest_icon.rgba");
+    let status_timer_icon_rgba = out_dir.join("status_timer_icon.rgba");
 
     write_obfuscated_blob(&embedded_sdk_config, &obfuscated_sdk_config)
         .expect("building obfuscated embedded sdk config blob");
@@ -104,10 +109,24 @@ fn main() {
 
     let splash_bitmap = render_stock_splash_bitmap(&splash_png)
         .expect("building patched stock splash bitmap from config/splash.png");
-    let community_icon = render_community_quest_icon(&community_quest_icon)
-        .expect("building community quest icon from config/community_quest_icon.png");
+    let community_icon = render_button_icon(
+        &community_quest_icon,
+        COMMUNITY_QUEST_ICON_WIDTH,
+        COMMUNITY_QUEST_ICON_HEIGHT,
+        "community quest",
+    )
+    .expect("building community quest icon from config/community_quest_icon.png");
     fs::write(&community_quest_icon_rgba, community_icon)
         .expect("writing community quest icon RGBA payload");
+    let status_icon = render_button_icon(
+        &status_timer_icon,
+        STATUS_TIMER_ICON_WIDTH,
+        STATUS_TIMER_ICON_HEIGHT,
+        "status timer",
+    )
+    .expect("building status timer icon from config/status_timer_icon.png");
+    fs::write(&status_timer_icon_rgba, status_icon)
+        .expect("writing status timer icon RGBA payload");
 
     let mut stock_bytes =
         fs::read(&stock_ewsf).expect("reading vendored stock EWSF.EWS for splash embedding");
@@ -133,5 +152,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", embedded_manifest.display());
     println!("cargo:rerun-if-changed={}", splash_png.display());
     println!("cargo:rerun-if-changed={}", community_quest_icon.display());
+    println!("cargo:rerun-if-changed={}", status_timer_icon.display());
     println!("cargo:rerun-if-changed={}", stock_ewsf.display());
 }
