@@ -14,10 +14,8 @@ DEFAULT_ROOTS = (
     Path(r"C:\Arcane\NostaleData"),
     Path(r"C:\Users\Erwann\Documents\client-files"),
 )
-DEFAULT_ICON = Path(r"C:\Users\Erwann\Downloads\icon")
-TEMPLATE_ENTRY_ID = 0x5F000108
-TARGET_ENTRY_ID = 0x5F00013C
-SHEET_SIZE = (90, 30)
+DEFAULT_ICON = Path(__file__).resolve().parents[2] / "config" / "status_timer_icon.png"
+TARGET_ENTRY_ID = 0x5F000108
 TARGET_RECTS = (
     (0, 0, 30, 30),
     (30, 0, 30, 30),
@@ -45,32 +43,27 @@ def build_state_icons(icon_path: Path) -> list[Image.Image]:
     return [base, hover, pressed]
 
 
-def build_status_timer_sheet(state_icons: list[Image.Image]) -> Image.Image:
-    atlas = Image.new("RGBA", SHEET_SIZE, (0, 0, 0, 0))
-    for icon, (x, y, width, height) in zip(state_icons, TARGET_RECTS, strict=True):
-        atlas.paste(icon.resize((width, height), Image.Resampling.LANCZOS), (x, y))
-    return atlas
-
-
 def patch_archive(path: Path, state_icons: list[Image.Image], backup_root: Path | None, preview_root: Path | None) -> bool:
     archive = LoadedArchive(path)
-    if TEMPLATE_ENTRY_ID not in archive.all_entry_ids():
+    if TARGET_ENTRY_ID not in archive.all_entry_ids():
         return False
 
-    template = archive.get_loaded_record(TEMPLATE_ENTRY_ID)
-    atlas = build_status_timer_sheet(state_icons)
+    record = archive.get_loaded_record(TARGET_ENTRY_ID)
+    atlas = record.image.convert("RGBA")
+    for icon, (x, y, width, height) in zip(state_icons, TARGET_RECTS, strict=True):
+        atlas.paste(icon.resize((width, height), Image.Resampling.LANCZOS), (x, y))
 
     if backup_root is not None:
         backup_root.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, backup_root / path.name)
 
-    settings = template.meta.nstpu or NstpuSettings(pixel_format=2, mip_count=0)
+    settings = record.meta.nstpu or NstpuSettings(pixel_format=2, mip_count=0)
     archive.upsert_from_image(
         TARGET_ENTRY_ID,
         atlas,
-        meta_template=template.meta,
-        compression_flag=template.meta.compression_flag,
-        type_tag=template.meta.type_tag,
+        meta_template=record.meta,
+        compression_flag=record.meta.compression_flag,
+        type_tag=record.meta.type_tag,
         nstpu_settings=settings,
     )
     archive.save_as(path)
@@ -78,7 +71,7 @@ def patch_archive(path: Path, state_icons: list[Image.Image], backup_root: Path 
     if preview_root is not None:
         preview_root.mkdir(parents=True, exist_ok=True)
         verify = LoadedArchive(path).get_loaded_record(TARGET_ENTRY_ID).image.convert("RGBA")
-        verify.save(preview_root / f"{path.stem}_status_timer_slots.png")
+        verify.crop((0, 0, 90, 30)).save(preview_root / f"{path.stem}_status_timer_slots.png")
 
     return True
 
@@ -125,7 +118,7 @@ def main() -> int:
             print(f"  {path.name}")
 
     if not total:
-        raise SystemExit("No NStpuData*00.NOS archives containing 0x5F000108 template sheets were patched.")
+        raise SystemExit("No NStpuData*00.NOS archives containing 0x5F000108 were patched.")
     if backup_parent is not None:
         print(f"Backup: {backup_parent}")
     return 0
