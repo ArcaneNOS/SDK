@@ -45,9 +45,14 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HMODULE, SysAllocStringLen, SysFreeString};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE, SysAllocStringLen, SysFreeString,
+};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
-use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationW,
+    OPEN_EXISTING,
+};
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -180,6 +185,8 @@ const CLASS_TNT_CONST_STRING_LIST: &[u8] = &[
 ];
 
 static HOST: Lazy<ArcaneHost> = Lazy::new(ArcaneHost::default);
+static CLIENT_LIFETIME_PIPE_HANDLE: Lazy<ParkingMutex<Option<OwnedWin32Handle>>> =
+    Lazy::new(|| ParkingMutex::new(None));
 static ROLE_DISPLAY_RUNTIME: Lazy<RoleDisplayRuntimeState> =
     Lazy::new(RoleDisplayRuntimeState::default);
 static BATTLE_PASS_RUNTIME: Lazy<BattlePassRuntimeState> =
@@ -213,6 +220,24 @@ static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
 #[cfg(debug_assertions)]
 static BOOTSTRAP_LOG_TIMERS: Lazy<ParkingMutex<BTreeMap<PathBuf, Instant>>> =
     Lazy::new(|| ParkingMutex::new(BTreeMap::new()));
+
+const ARCANE_CLIENT_LIFETIME_PIPE_ENV: &str = "ARCANE_CLIENT_LIFETIME_PIPE_NAME";
+const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
+const GENERIC_WRITE_ACCESS: u32 = 0x4000_0000;
+
+struct OwnedWin32Handle(HANDLE);
+
+unsafe impl Send for OwnedWin32Handle {}
+
+impl Drop for OwnedWin32Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 #[cfg(debug_assertions)]
 macro_rules! bootstrap_log {
@@ -3006,11 +3031,18 @@ impl ArcaneHost {
         let module_dir = module_directory(module_handle)?;
         let bootstrap_log_path = module_dir.join("arcane-sdk.bootstrap.log");
         bootstrap_log!(&bootstrap_log_path, "show phase begin");
+        connect_client_lifetime_pipe_from_env(&bootstrap_log_path);
 
         bootstrap_log!(&bootstrap_log_path, "loading embedded sdk config");
         let mut embedded_sdk_config = decode_embedded_utf8_blob(EMBEDDED_SDK_CONFIG)?;
         let mut config = SdkConfig::from_toml_str(&embedded_sdk_config)?;
         embedded_sdk_config.zeroize();
+        if let Ok(executable_name) = std::env::var("ARCANE_CLIENT_EXECUTABLE_NAME") {
+            let executable_name = executable_name.trim();
+            if !executable_name.is_empty() {
+                config.client.expected_executable_name = executable_name.to_owned();
+            }
+        }
         config.logging.path = resolve_module_relative_path(&module_dir, &config.logging.path);
         logging::init(&config.logging.path, &config.logging.level)?;
         bootstrap_log!(
@@ -3771,6 +3803,73 @@ fn current_command_line() -> String {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn client_lifetime_pipe_path(pipe_name: &str) -> Option<String> {
+    let pipe_name = pipe_name.trim();
+    if pipe_name.is_empty() || pipe_name.len() > 240 {
+        return None;
+    }
+
+    if pipe_name
+        .chars()
+        .any(|character| character == '\\' || character == '/' || character == '\0')
+    {
+        return None;
+    }
+
+    Some(format!(r"\\.\pipe\{pipe_name}"))
+}
+
+fn connect_client_lifetime_pipe_from_env(bootstrap_log_path: &Path) {
+    let Ok(pipe_name) = std::env::var(ARCANE_CLIENT_LIFETIME_PIPE_ENV) else {
+        return;
+    };
+    let Some(pipe_path) = client_lifetime_pipe_path(&pipe_name) else {
+        bootstrap_log!(
+            bootstrap_log_path,
+            "client lifetime pipe env ignored: invalid name"
+        );
+        return;
+    };
+
+    let mut guard = CLIENT_LIFETIME_PIPE_HANDLE.lock();
+    if guard.is_some() {
+        return;
+    }
+
+    let wide_pipe_path = wide_null(&pipe_path);
+    for attempt in 0..50 {
+        let handle = unsafe {
+            CreateFileW(
+                wide_pipe_path.as_ptr(),
+                GENERIC_READ_ACCESS | GENERIC_WRITE_ACCESS,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+
+        if handle != INVALID_HANDLE_VALUE {
+            *guard = Some(OwnedWin32Handle(handle));
+            bootstrap_log!(
+                bootstrap_log_path,
+                &format!("client lifetime pipe connected: {pipe_name}"),
+            );
+            return;
+        }
+
+        if attempt < 49 {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    bootstrap_log!(
+        bootstrap_log_path,
+        &format!("client lifetime pipe connection failed: {pipe_name}"),
+    );
 }
 
 fn should_enable_runtime_for_current_process() -> bool {
@@ -5451,6 +5550,20 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn client_lifetime_pipe_path_uses_windows_named_pipe_namespace() {
+        let path = client_lifetime_pipe_path("ArcaneClientLifetime-account-123")
+            .expect("valid pipe name should build a path");
+
+        assert_eq!(path, r"\\.\pipe\ArcaneClientLifetime-account-123");
+    }
+
+    #[test]
+    fn client_lifetime_pipe_path_rejects_path_separator_in_pipe_name() {
+        assert!(client_lifetime_pipe_path(r"Arcane\bad").is_none());
+        assert!(client_lifetime_pipe_path("../bad").is_none());
+    }
+
+    #[test]
     fn nos0577_attestation_proof_matches_server_format() {
         let client_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let packet = format!(
@@ -5632,6 +5745,84 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_window_preserves_dragged_position_after_close() {
+        let bridge = include_str!("../native/bridge.c");
+        let create_window = bridge
+            .split("static uintptr_t arcane_create_status_timer_window")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+                    .next()
+            })
+            .expect("status timer creation section should exist");
+        let show_window = bridge
+            .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_hide_existing_status_timer_window")
+                    .next()
+            })
+            .expect("status timer show section should exist");
+
+        assert!(
+            create_window.contains("arcane_status_timer_center_window("),
+            "new status timer windows should still open centered the first time",
+        );
+        assert!(
+            !show_window.contains("arcane_status_timer_center_window("),
+            "reopening a hidden status timer window must keep its existing dragged position",
+        );
+    }
+
+    #[test]
+    fn status_timer_window_uses_stock_dark_readable_style() {
+        let bridge = include_str!("../native/bridge.c");
+        let status_window = bridge
+            .split("static uintptr_t arcane_create_status_timer_window")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+                    .next()
+            })
+            .expect("status timer window section should exist");
+
+        for expected in [
+            "ARCANE_STATUS_TIMER_WINDOW_WIDTH 500",
+            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 258",
+            "ARCANE_STATUS_TIMER_ROW_HEIGHT 58",
+            "ARCANE_STATUS_TIMER_ROW_GAP 8",
+            "ARCANE_STATUS_TIMER_TEXT_SCALE 2",
+            "ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFFFFFu",
+            "ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR 0xFFE5D7B7u",
+            "ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFF4EBD2u",
+            "arcane_status_timer_style_row_panel(row->panel);",
+            "arcane_status_timer_style_large_label_text(row->title_label);",
+            "arcane_status_timer_style_large_label_text(row->value_label);",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "status timer bridge is missing expected NosTale-style window marker: {expected}"
+            );
+        }
+
+        assert!(
+            status_window
+                .contains("8,\r\n        33,\r\n        ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8")
+                || status_window
+                    .contains("8,\n        33,\n        ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8"),
+            "status timer body should align with the stock form body inset instead of floating lower in the frame",
+        );
+        assert!(
+            !bridge.contains("ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFC8F6B0u")
+                && !bridge.contains("ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFD46Au"),
+            "status timer window should not use the old green/yellow debug-looking palette",
+        );
+    }
+
+    #[test]
     fn status_timer_button_replaces_stock_crossed_sword_states_on_loaded_ui_atlas() {
         let bridge = include_str!("../native/bridge.c");
         let patch_script = include_str!("../../../scripts/modding/patch_status_timer_icon.py");
@@ -5682,6 +5873,34 @@ preferred_base_address = 0x00400000
                 && !bridge.contains("arcane_status_timer_sync_button_overlay")
                 && !bridge.contains("\"00\""),
             "status timer button must use the provided icon asset, not the temporary text overlay",
+        );
+    }
+
+    #[test]
+    fn community_quest_button_icon_patcher_replaces_all_state_slots_from_project_asset() {
+        let bridge = include_str!("../native/bridge.c");
+        let patch_script =
+            include_str!("../../../scripts/modding/patch_community_quest_button_icon.py");
+
+        assert!(
+            bridge.contains("ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET 0x5F000108u")
+                && patch_script.contains("TARGET_ENTRY_ID = 0x5F000108"),
+            "community quest button should stay on the known-loaded NStpu UI atlas",
+        );
+        assert!(
+            bridge.contains("{400, 454, 30, 30}")
+                && bridge.contains("{430, 454, 30, 30}")
+                && bridge.contains("{460, 454, 30, 30}"),
+            "community quest button should draw the three patched normal/hover/pressed slots",
+        );
+        assert!(
+            patch_script.contains(
+                "DEFAULT_ICON = Path(__file__).resolve().parents[2] / \"config\" / \"community_quest_icon.png\""
+            ) && patch_script.contains("atlas.paste")
+                && patch_script.contains("(460, 454, 30, 30)")
+                && patch_script.contains("NStpuData*00.NOS")
+                && !patch_script.contains("NSipData.NOS"),
+            "community quest icon patcher should replace all state pixels from the project source PNG",
         );
     }
 

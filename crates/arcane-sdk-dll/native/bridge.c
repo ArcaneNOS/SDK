@@ -187,14 +187,19 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
-#define ARCANE_STATUS_TIMER_WINDOW_WIDTH 430
-#define ARCANE_STATUS_TIMER_WINDOW_HEIGHT 219
+#define ARCANE_STATUS_TIMER_WINDOW_WIDTH 500
+#define ARCANE_STATUS_TIMER_WINDOW_HEIGHT 258
 #define ARCANE_STATUS_TIMER_WINDOW_DRAG_HEIGHT 28
 #define ARCANE_STATUS_TIMER_ROW_COUNT 3u
-#define ARCANE_STATUS_TIMER_ROW_HEIGHT 44
-#define ARCANE_STATUS_TIMER_ROW_GAP 7
-#define ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFD46Au
-#define ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFC8F6B0u
+#define ARCANE_STATUS_TIMER_ROW_HEIGHT 58
+#define ARCANE_STATUS_TIMER_ROW_GAP 8
+#define ARCANE_STATUS_TIMER_TEXT_SCALE 2
+#define ARCANE_STATUS_TIMER_TEXT_FONT 4
+#define ARCANE_STATUS_TIMER_TEXT_SHADOW_MODE 3
+#define ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFFFFFu
+#define ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR 0xFFE5D7B7u
+#define ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFF4EBD2u
+#define ARCANE_STATUS_TIMER_ROW_PANEL_TINT 0xFFFFFFFFu
 #define ARCANE_STATUS_TIMER_BUTTON_TINT 0xFFFFFFFFu
 #define ARCANE_MINIMAP_WIDGET_GLOBAL_RVA 0x0051DF14u
 #define ARCANE_MINIMAP_SELECTOR_REFRESH_CALLSITE_RVA 0x002F10F2u
@@ -4334,6 +4339,32 @@ static void arcane_status_timer_configure_close_button(uintptr_t button)
     *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_status_timer_window_close_handler;
 }
 
+static void arcane_status_timer_style_row_panel(uintptr_t panel)
+{
+    if (panel == 0)
+    {
+        return;
+    }
+
+    *(uint32_t*)(panel + 0x41) = ARCANE_STATUS_TIMER_ROW_PANEL_TINT;
+    arcane_native_set_widget_interactive(panel, 0);
+}
+
+static void arcane_status_timer_style_large_label_text(uintptr_t label)
+{
+    uint8_t* style;
+
+    if (label == 0)
+    {
+        return;
+    }
+
+    style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
+    style[0] = ARCANE_STATUS_TIMER_TEXT_SCALE;
+    style[1] = ARCANE_STATUS_TIMER_TEXT_FONT;
+    style[10] = ARCANE_STATUS_TIMER_TEXT_SHADOW_MODE;
+}
+
 static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
 {
     uintptr_t exe_base;
@@ -4390,9 +4421,10 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
         12,
         5,
         ARCANE_STATUS_TIMER_WINDOW_WIDTH - 34,
-        24,
+        28,
         ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR,
-        "Status timers");
+        "Event timers");
+    arcane_status_timer_style_large_label_text(g_status_timer_window_title);
     arcane_native_set_widget_interactive(g_status_timer_window_title, 0);
 
     close_button = arcane_community_quest_construct_widget(
@@ -4416,9 +4448,9 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
     g_status_timer_window_body = arcane_community_quest_create_panel(
         g_status_timer_window,
         8,
-        34,
+        33,
         ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8,
-        ARCANE_STATUS_TIMER_WINDOW_HEIGHT - 10,
+        ARCANE_STATUS_TIMER_WINDOW_HEIGHT - 8,
         ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
         ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
     if (g_status_timer_window_body != 0)
@@ -4429,33 +4461,36 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
 
     for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_COUNT; ++row_index)
     {
-        int16_t row_top = (int16_t)(10 + row_index * (ARCANE_STATUS_TIMER_ROW_HEIGHT + ARCANE_STATUS_TIMER_ROW_GAP));
+        int16_t row_top = (int16_t)(12 + row_index * (ARCANE_STATUS_TIMER_ROW_HEIGHT + ARCANE_STATUS_TIMER_ROW_GAP));
         ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
         row->visible = 0;
         row->panel = arcane_community_quest_create_panel(
             g_status_timer_window_body != 0 ? g_status_timer_window_body : g_status_timer_window,
-            10,
+            11,
             row_top,
-            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 26,
+            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 27,
             (int16_t)(row_top + ARCANE_STATUS_TIMER_ROW_HEIGHT),
             ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
             ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+        arcane_status_timer_style_row_panel(row->panel);
         row->title_label = arcane_community_quest_create_label(
             row->panel,
             14,
-            5,
-            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 52,
-            21,
-            ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR,
+            6,
+            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 60,
+            28,
+            ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR,
             "");
+        arcane_status_timer_style_large_label_text(row->title_label);
         row->value_label = arcane_community_quest_create_label(
             row->panel,
             14,
-            24,
-            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 52,
-            42,
+            31,
+            ARCANE_STATUS_TIMER_WINDOW_WIDTH - 60,
+            55,
             ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR,
             "");
+        arcane_status_timer_style_large_label_text(row->value_label);
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
@@ -4467,12 +4502,6 @@ __declspec(dllexport) int arcane_set_status_timer_window_visible(int visible)
 {
     uintptr_t exe_base;
     uintptr_t root_widget;
-    uintptr_t parent_widget;
-    int status_timer_window_was_visible;
-    int16_t window_left;
-    int16_t window_top;
-    int16_t window_right;
-    int16_t window_bottom;
 
     __try
     {
@@ -4493,30 +4522,12 @@ __declspec(dllexport) int arcane_set_status_timer_window_visible(int visible)
             return 0;
         }
 
-        status_timer_window_was_visible =
-            g_status_timer_window != 0 && *(uint8_t*)(g_status_timer_window + 0x18) != 0 ? 1 : 0;
         if (visible == 0)
         {
             arcane_gold_eater_set_native_form_visible(g_status_timer_window, 0);
         }
         else
         {
-            parent_widget = *(uintptr_t*)(g_status_timer_window + 0x08);
-            if (!status_timer_window_was_visible && parent_widget != 0)
-            {
-                arcane_status_timer_center_window(
-                    parent_widget,
-                    &window_left,
-                    &window_top,
-                    &window_right,
-                    &window_bottom);
-                arcane_community_quest_set_bounds(
-                    g_status_timer_window,
-                    window_left,
-                    window_top,
-                    window_right,
-                    window_bottom);
-            }
             arcane_gold_eater_set_native_form_visible(g_status_timer_window, 1);
         }
         return 1;
