@@ -55,6 +55,7 @@ $output | Select-Object -Last 15
 $backendDll = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll'
 $distDir = Join-Path $repoRoot 'dist'
 $ewsf = Join-Path $distDir 'EWSF.EWS'
+$distBackendDll = Join-Path $distDir 'arcane_sdk_dll.dll'
 $distManifest = Join-Path $distDir 'manifests\client.toml'
 $distConfig = Join-Path $distDir 'config\arcane-sdk.toml'
 $minimumPayloadBytes = 1MB
@@ -63,18 +64,24 @@ if (Test-Path $backendDll) {
     if ($exitCode -eq 0) {
         New-Item -ItemType Directory -Path $distDir -Force | Out-Null
         Copy-Item -LiteralPath $backendDll -Destination $ewsf -Force
+        Copy-Item -LiteralPath $backendDll -Destination $distBackendDll -Force
 
         $backendInfo = Get-Item -LiteralPath $backendDll
         $ewsfInfo = Get-Item -LiteralPath $ewsf
+        $distBackendInfo = Get-Item -LiteralPath $distBackendDll
         if ($backendInfo.Length -lt $minimumPayloadBytes) {
             throw "Built payload is unexpectedly small: $($backendInfo.Length) bytes at $backendDll"
         }
         if ($ewsfInfo.Length -ne $backendInfo.Length) {
             throw "Packaged payload size mismatch: backend=$($backendInfo.Length) dist=$($ewsfInfo.Length)"
         }
+        if ($distBackendInfo.Length -ne $backendInfo.Length) {
+            throw "Packaged backend size mismatch: backend=$($backendInfo.Length) distBackend=$($distBackendInfo.Length)"
+        }
 
-        Write-Host "Built single-module DLL $backendDll ($($backendInfo.Length) bytes)"
-        Write-Host "Copied single-module payload to $ewsf"
+        Write-Host "Built dual-client SDK DLL $backendDll ($($backendInfo.Length) bytes)"
+        Write-Host "Copied loader payload to $ewsf"
+        Write-Host "Copied backend payload to $distBackendDll"
 
         foreach ($embeddedOnlyArtifact in @($distManifest, $distConfig)) {
             if (Test-Path -LiteralPath $embeddedOnlyArtifact) {

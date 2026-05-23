@@ -10,11 +10,14 @@ $copies = @(
     @{
         Source = $resolvedSource
         Target = 'C:\Arcane\EWSF.EWS'
+    },
+    @{
+        Source = $resolvedSource
+        Target = 'C:\Arcane\arcane_sdk_dll.dll'
     }
 )
 
 $legacyArtifacts = @(
-    'C:\Arcane\arcane_sdk_dll.dll',
     'C:\Arcane\arcane_sdk_dll.pdb',
     'C:\Arcane\arcane_splash_helper.exe',
     'C:\Arcane\manifests\client.toml',
@@ -66,11 +69,7 @@ while (Get-Process localhost -ErrorAction SilentlyContinue) {
 Start-Sleep -Milliseconds 500
 
 foreach ($item in $copies) {
-    $sourceInfo = if ($item.Target -like '*.EWS') {
-        Assert-ValidPayload -Path $item.Source
-    } else {
-        Assert-ExistingFile -Path $item.Source
-    }
+    $sourceInfo = Assert-ValidPayload -Path $item.Source
     $targetDirectory = Split-Path -Parent $item.Target
     if (-not (Test-Path -LiteralPath $targetDirectory)) {
         New-Item -ItemType Directory -Path $targetDirectory -Force | Out-Null

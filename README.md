@@ -2,7 +2,7 @@
 
 Arcane SDK is a Rust workspace for building a Windows `i686-pc-windows-msvc` payload that keeps the legacy `EWSF.EWS` DLL contract (`ShowNostaleSplash`, `FreeNostaleSplash`) while moving runtime orchestration, manifest validation, feature logic, and most hook management into Rust.
 
-The workspace verifies the target client against a generated manifest, installs native hooks, and runs an event-driven runtime for first-party features and addons. The default build output is `dist/EWSF.EWS`, which is a packaged copy of `arcane_sdk_dll.dll`.
+The workspace verifies the target client against a generated manifest, installs native hooks, and runs an event-driven runtime for first-party features and addons. The default build outputs are `dist\EWSF.EWS` and `dist\arcane_sdk_dll.dll`; the first keeps the legacy client entry contract, and the second stays loaded as the per-process SDK runtime.
 
 ## Workspace Layout
 
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy-arcane-sdk-when-client-exits.ps1
 ```
 
-After a successful build, the main artifact is `dist\EWSF.EWS`. The deployment script copies that payload plus `manifests\client.toml` into `C:\Arcane\`.
+After a successful build, the main artifacts are `dist\EWSF.EWS` and `dist\arcane_sdk_dll.dll`. The deployment script copies both payloads into `C:\Arcane\`.
 
 ## Build
 
@@ -89,7 +89,7 @@ That script:
 - locates `VsDevCmd.bat` with `vswhere`
 - builds `arcane-sdk-dll` for `i686-pc-windows-msvc`
 - verifies the produced DLL is large enough to be a valid payload
-- copies `target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll` to `dist\EWSF.EWS`
+- copies `target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll` to `dist\EWSF.EWS` and `dist\arcane_sdk_dll.dll`
 
 If you prefer invoking Cargo directly, run it inside an MSVC developer shell:
 
@@ -169,7 +169,7 @@ The manifest generator is stdlib-only Python and consumes:
 
 - `ARCANE_SKIP_TRANSPORT=1` disables the Rust transport crypto hook installation.
 - `ARCANE_ENABLE_CONSOLE=1` enables the native shim console output.
-- [`scripts/deploy-ewsf-when-client-exits.ps1`](scripts/deploy-ewsf-when-client-exits.ps1) is available if you only want to wait for the client to exit and then replace `EWSF.EWS` plus the manifest.
+- [`scripts/deploy-ewsf-when-client-exits.ps1`](scripts/deploy-ewsf-when-client-exits.ps1) is available if you only want to wait for the client to exit and then replace `EWSF.EWS` plus the backend runtime DLL.
 - The stock splash shown during startup is loaded from a temporary module built from `vendor/stock/EWSF.EWS` with [`config/splash.png`](config/splash.png) patched into it at build time.
 
 ## License

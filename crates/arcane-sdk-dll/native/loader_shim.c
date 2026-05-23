@@ -9,15 +9,19 @@
 
 typedef void (__cdecl *arcane_process_attach_fn)(void* module_handle);
 typedef void (__cdecl *arcane_lifecycle_fn)(void* module_handle);
+typedef void (__cdecl *arcane_stock_splash_fn)(void);
 typedef unsigned long (__cdecl *arcane_run_main_thread_fn)(void* module_handle);
+typedef DWORD (WINAPI *arcane_backend_thread_proc_fn)(LPVOID param);
 
 static HMODULE g_shim_module = NULL;
-static HMODULE g_pinned_shim_module = NULL;
 static HMODULE g_backend_module = NULL;
 static arcane_process_attach_fn g_backend_process_attach = NULL;
 static arcane_lifecycle_fn g_backend_on_show = NULL;
 static arcane_lifecycle_fn g_backend_on_free = NULL;
+static arcane_stock_splash_fn g_backend_show_stock_splash = NULL;
+static arcane_stock_splash_fn g_backend_free_stock_splash = NULL;
 static arcane_run_main_thread_fn g_backend_run_main_thread = NULL;
+static arcane_backend_thread_proc_fn g_backend_thread_proc = NULL;
 static LONG g_worker_started = 0;
 static LONG g_show_seen = 0;
 static LONG g_show_forwarded = 0;
@@ -399,13 +403,27 @@ static int arcane_load_backend(void)
         (arcane_lifecycle_fn)GetProcAddress(g_backend_module, "arcane_on_show_nostale_splash");
     g_backend_on_free =
         (arcane_lifecycle_fn)GetProcAddress(g_backend_module, "arcane_on_free_nostale_splash");
+    g_backend_show_stock_splash =
+        (arcane_stock_splash_fn)GetProcAddress(g_backend_module, "arcane_show_stock_splash");
+    g_backend_free_stock_splash =
+        (arcane_stock_splash_fn)GetProcAddress(g_backend_module, "arcane_free_stock_splash");
     g_backend_run_main_thread =
         (arcane_run_main_thread_fn)GetProcAddress(g_backend_module, "arcane_run_main_thread");
+    g_backend_thread_proc =
+        (arcane_backend_thread_proc_fn)GetProcAddress(g_backend_module, "arcane_backend_thread_proc");
+    if (g_backend_thread_proc == NULL)
+    {
+        g_backend_thread_proc =
+            (arcane_backend_thread_proc_fn)GetProcAddress(g_backend_module, "_arcane_backend_thread_proc@4");
+    }
 
     if (g_backend_process_attach == NULL ||
         g_backend_on_show == NULL ||
         g_backend_on_free == NULL ||
-        g_backend_run_main_thread == NULL)
+        g_backend_show_stock_splash == NULL ||
+        g_backend_free_stock_splash == NULL ||
+        g_backend_run_main_thread == NULL ||
+        g_backend_thread_proc == NULL)
     {
         arcane_console_log("loader_shim: backend exports are incomplete");
         FreeLibrary(g_backend_module);
@@ -413,7 +431,10 @@ static int arcane_load_backend(void)
         g_backend_process_attach = NULL;
         g_backend_on_show = NULL;
         g_backend_on_free = NULL;
+        g_backend_show_stock_splash = NULL;
+        g_backend_free_stock_splash = NULL;
         g_backend_run_main_thread = NULL;
+        g_backend_thread_proc = NULL;
         return 0;
     }
 
@@ -421,24 +442,39 @@ static int arcane_load_backend(void)
     return 1;
 }
 
-static DWORD WINAPI arcane_thread_proc(LPVOID param)
+__declspec(dllexport) DWORD WINAPI arcane_backend_thread_proc(LPVOID param)
 {
-    DWORD code = 0;
     HMODULE backend_module = (HMODULE)param;
+    arcane_run_main_thread_fn run_main_thread = NULL;
+    DWORD code = 0;
 
     arcane_initialize_console();
-    arcane_console_log("loader_shim: backend worker thread started");
-
-    if (g_backend_run_main_thread != NULL)
+    if (backend_module == NULL &&
+        !GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            (LPCSTR)&arcane_backend_thread_proc,
+            &backend_module))
     {
+        return 0xE0000002;
+    }
+
+    run_main_thread =
+        (arcane_run_main_thread_fn)GetProcAddress(backend_module, "arcane_run_main_thread");
+    if (run_main_thread != NULL)
+    {
+        arcane_console_log("loader_shim: backend worker thread started");
         __try
         {
-            code = g_backend_run_main_thread(backend_module);
+            code = run_main_thread(backend_module);
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             code = GetExceptionCode();
         }
+    }
+    else
+    {
+        code = 0xE0000003;
     }
 
     if (code != 0)
@@ -450,13 +486,7 @@ static DWORD WINAPI arcane_thread_proc(LPVOID param)
 
     if (backend_module != NULL)
     {
-        FreeLibrary(backend_module);
-        g_backend_module = NULL;
-    }
-
-    if (g_pinned_shim_module != NULL)
-    {
-        FreeLibraryAndExitThread(g_pinned_shim_module, code);
+        FreeLibraryAndExitThread(backend_module, code);
     }
 
     return code;
@@ -469,19 +499,20 @@ static void arcane_show_impl(void)
         return;
     }
 
-    arcane_start_splash_helper();
     InterlockedExchange(&g_show_seen, 1);
     if (arcane_load_backend())
     {
         arcane_console_log("loader_shim: forwarding ShowNostaleSplash to backend");
         InterlockedExchange(&g_show_forwarded, 1);
         g_backend_on_show(g_backend_module);
+        g_backend_show_stock_splash();
     }
 }
 
 static void arcane_free_impl(void)
 {
     HANDLE thread_handle = NULL;
+    HMODULE pinned_backend_module = NULL;
 
     if (arcane_load_backend())
     {
@@ -492,26 +523,44 @@ static void arcane_free_impl(void)
             /* Fallback for cases where the backend was not yet available during Show. */
             InterlockedExchange(&g_show_forwarded, 1);
             g_backend_on_show(g_backend_module);
+            g_backend_show_stock_splash();
         }
         g_backend_on_free(g_backend_module);
+        g_backend_free_stock_splash();
 
         if (InterlockedCompareExchange(&g_worker_started, 1, 0) == 0)
         {
             if (GetModuleHandleExA(
                     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                    (LPCSTR)&FreeNostaleSplash,
-                    &g_pinned_shim_module))
+                    (LPCSTR)g_backend_thread_proc,
+                    &pinned_backend_module))
             {
-                thread_handle = CreateThread(NULL, 0, arcane_thread_proc, g_backend_module, 0, NULL);
+                thread_handle = CreateThread(NULL, 0, g_backend_thread_proc, pinned_backend_module, 0, NULL);
                 if (thread_handle != NULL)
                 {
                     arcane_console_log("loader_shim: backend worker thread created");
                     CloseHandle(thread_handle);
+                    FreeLibrary(g_backend_module);
+                    g_backend_module = NULL;
+                    g_backend_process_attach = NULL;
+                    g_backend_on_show = NULL;
+                    g_backend_on_free = NULL;
+                    g_backend_show_stock_splash = NULL;
+                    g_backend_free_stock_splash = NULL;
+                    g_backend_run_main_thread = NULL;
+                    g_backend_thread_proc = NULL;
                 }
                 else
                 {
                     arcane_console_log("loader_shim: failed creating backend worker thread");
+                    FreeLibrary(pinned_backend_module);
+                    InterlockedExchange(&g_worker_started, 0);
                 }
+            }
+            else
+            {
+                arcane_console_log("loader_shim: failed pinning backend module");
+                InterlockedExchange(&g_worker_started, 0);
             }
         }
     }

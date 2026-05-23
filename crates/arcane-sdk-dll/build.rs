@@ -137,7 +137,7 @@ fn main() {
     cc::Build::new()
         .file("native/bridge.c")
         .file("native/trampoline.c")
-        .file("native/shim.c")
+        .file("native/loader_shim.c")
         .compile("arcane_sdk_native");
 
     println!("cargo:rustc-link-arg-cdylib=/WHOLEARCHIVE:arcane_sdk_native.lib");
@@ -147,7 +147,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=native/bridge.c");
     println!("cargo:rerun-if-changed=native/trampoline.c");
-    println!("cargo:rerun-if-changed=native/shim.c");
+    println!("cargo:rerun-if-changed=native/loader_shim.c");
     println!("cargo:rerun-if-changed={}", embedded_sdk_config.display());
     println!("cargo:rerun-if-changed={}", embedded_manifest.display());
     println!("cargo:rerun-if-changed={}", splash_png.display());

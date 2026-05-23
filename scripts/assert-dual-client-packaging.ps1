@@ -1,0 +1,51 @@
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+
+$buildRs = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\build.rs')
+$buildPs1 = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\build.ps1')
+$deployArcane = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-arcane-sdk-when-client-exits.ps1')
+$deployEwsf = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-ewsf-when-client-exits.ps1')
+$loader = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\native\loader_shim.c')
+
+if ($buildRs -notmatch 'native/loader_shim\.c') {
+    throw 'build.rs must compile loader_shim.c so EWSF.EWS can unload after startup.'
+}
+
+if ($buildPs1 -notmatch '\$distBackendDll' -or $buildPs1 -notmatch 'arcane_sdk_dll\.dll') {
+    throw 'build.ps1 must package dist\arcane_sdk_dll.dll beside dist\EWSF.EWS.'
+}
+
+if ($deployArcane -notmatch "Target = 'C:\\Arcane\\arcane_sdk_dll\.dll'") {
+    throw 'deploy-arcane-sdk-when-client-exits.ps1 must deploy C:\Arcane\arcane_sdk_dll.dll.'
+}
+
+if ($deployEwsf -notmatch "C:\\Arcane\\arcane_sdk_dll\.dll") {
+    throw 'deploy-ewsf-when-client-exits.ps1 must deploy C:\Arcane\arcane_sdk_dll.dll.'
+}
+
+if ($deployArcane -match "'C:\\Arcane\\arcane_sdk_dll\.dll',") {
+    throw 'arcane_sdk_dll.dll must not be removed as a legacy artifact.'
+}
+
+if ($loader -notmatch 'arcane_backend_thread_proc') {
+    throw 'loader_shim.c must export/use arcane_backend_thread_proc from the backend DLL.'
+}
+
+if ($loader -notmatch '_arcane_backend_thread_proc@4') {
+    throw 'loader_shim.c must resolve the 32-bit stdcall-decorated backend thread export.'
+}
+
+if ($loader -notmatch 'arcane_show_stock_splash' -or $loader -notmatch 'arcane_free_stock_splash') {
+    throw 'loader_shim.c must keep stock splash handling inside the backend DLL.'
+}
+
+if ($loader -match 'arcane_start_splash_helper\(\);') {
+    throw 'loader_shim.c must not depend on the removed external splash helper.'
+}
+
+if ($loader -match 'g_pinned_shim_module') {
+    throw 'loader_shim.c must not pin EWSF.EWS as the long-lived runtime module.'
+}
+
+Write-Host 'Dual-client SDK packaging checks passed.'
