@@ -5777,6 +5777,42 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_window_disables_native_resize_border() {
+        let bridge = include_str!("../native/bridge.c");
+        let status_header = bridge
+            .split("static void arcane_status_timer_configure_native_form_header")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static void arcane_gold_eater_show_native_modal_cover")
+                    .next()
+            })
+            .expect("status timer form header section should exist");
+        let gold_eater_header = bridge
+            .split("static void arcane_gold_eater_configure_native_form_header")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static void arcane_status_timer_style_native_caption_bar")
+                    .next()
+            })
+            .expect("gold eater form header section should exist");
+
+        assert!(
+            status_header.contains("*(uint8_t*)(form + 0xB6) = 0;"),
+            "status timer form should disable native resize handles",
+        );
+        assert!(
+            !status_header.contains("*(uint8_t*)(form + 0xB6) = 7;"),
+            "status timer form must not keep the resizable border from the modal form",
+        );
+        assert!(
+            gold_eater_header.contains("*(uint8_t*)(form + 0xB6) = 7;"),
+            "gold eater modal should keep its existing native form behavior",
+        );
+    }
+
+    #[test]
     fn status_timer_window_uses_stock_dark_readable_style() {
         let bridge = include_str!("../native/bridge.c");
         let status_window = bridge

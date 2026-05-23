@@ -2853,7 +2853,7 @@ static void arcane_status_timer_configure_native_form_header(uintptr_t form)
         call enable_move_fn
     }
 
-    *(uint8_t*)(form + 0xB6) = 7;
+    *(uint8_t*)(form + 0xB6) = 0;
     *(uint8_t*)(form + 0xC8) = 0;
     caption_bar = *(uintptr_t*)(form + 0xB0);
     arcane_status_timer_style_native_caption_bar(caption_bar);
