@@ -1837,7 +1837,7 @@ static int arcane_community_quest_qnaml_prompt_visible(uintptr_t exe_base)
     return 0;
 }
 
-static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
+static void arcane_community_quest_position_qnaml_prompts_above_status_timer_button(
     uintptr_t exe_base,
     uintptr_t battle_pass_button)
 {
@@ -1846,6 +1846,7 @@ static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
     uintptr_t prompt_button;
     uintptr_t prompt_parent;
     uintptr_t battle_pass_parent;
+    uintptr_t anchor_button;
     int32_t prompt_left;
     int32_t prompt_top;
     int32_t prompt_right;
@@ -1854,8 +1855,8 @@ static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
     int16_t button_top;
     int16_t button_right;
     int16_t button_bottom;
-    int16_t battle_pass_left;
-    int16_t battle_pass_top;
+    int16_t anchor_left;
+    int16_t anchor_top;
     int16_t next_left;
     int16_t next_top;
     uint32_t button_index;
@@ -1894,8 +1895,16 @@ static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
         return;
     }
 
-    battle_pass_left = *(int16_t*)(battle_pass_button + 0x10);
-    battle_pass_top = *(int16_t*)(battle_pass_button + 0x12);
+    anchor_button = g_status_timer_button;
+    if (!arcane_widget_pointer_looks_valid(exe_base, anchor_button) ||
+        *(uint8_t*)(anchor_button + 0x18) == 0 ||
+        *(uintptr_t*)(anchor_button + 0x08) != battle_pass_parent)
+    {
+        anchor_button = battle_pass_button;
+    }
+
+    anchor_left = *(int16_t*)(anchor_button + 0x10);
+    anchor_top = *(int16_t*)(anchor_button + 0x12);
     for (button_index = 0; button_index < ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT; ++button_index)
     {
         prompt_button = *(uintptr_t*)(
@@ -1915,8 +1924,8 @@ static void arcane_community_quest_position_qnaml_prompts_above_battle_pass(
             return;
         }
 
-        next_left = (int16_t)(battle_pass_left - button_left);
-        next_top = (int16_t)(battle_pass_top - (button_bottom - button_top + 2) - button_top);
+        next_left = (int16_t)(anchor_left - button_left);
+        next_top = (int16_t)(anchor_top - (button_bottom - button_top + 2) - button_top);
         if (prompt_left == next_left && prompt_top == next_top)
         {
             return;
@@ -1943,7 +1952,7 @@ static int arcane_community_quest_button_should_be_visible(
 
     if (arcane_community_quest_qnaml_prompt_visible(exe_base) != 0)
     {
-        arcane_community_quest_position_qnaml_prompts_above_battle_pass(exe_base, battle_pass_button);
+        arcane_community_quest_position_qnaml_prompts_above_status_timer_button(exe_base, battle_pass_button);
     }
 
     return 1;

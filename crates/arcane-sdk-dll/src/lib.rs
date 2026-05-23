@@ -5975,8 +5975,17 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn qnaml_prompt_icons_are_repositioned_above_battle_pass_row() {
+    fn qnaml_prompt_icons_are_repositioned_above_event_timer_when_it_exists() {
         let bridge_source = include_str!("../native/bridge.c");
+        let prompt_positioning = bridge_source
+            .split("static void arcane_community_quest_position_qnaml_prompts_above_status_timer_button")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static int arcane_community_quest_button_should_be_visible")
+                    .next()
+            })
+            .expect("qnaml prompt positioning helper should exist");
 
         assert!(
             bridge_source
@@ -5985,13 +5994,29 @@ preferred_base_address = 0x00400000
         );
         assert!(
             bridge_source
-                .contains("arcane_community_quest_position_qnaml_prompts_above_battle_pass"),
-            "qnaml prompt strip must be moved above the BP/community button row instead of occupying it",
+                .contains("arcane_community_quest_position_qnaml_prompts_above_status_timer_button(exe_base, battle_pass_button);"),
+            "qnaml prompt strip must be moved when the stock instant/rainbow prompt icons appear",
         );
         assert!(
-            bridge_source
-                .contains("battle_pass_top - (button_bottom - button_top + 2) - button_top"),
-            "qnaml prompt strip must place its first visible icon one icon row above BP",
+            prompt_positioning.contains("anchor_button = g_status_timer_button;")
+                && prompt_positioning.contains("*(uint8_t*)(anchor_button + 0x18) == 0")
+                && prompt_positioning
+                    .contains("*(uintptr_t*)(anchor_button + 0x08) != battle_pass_parent")
+                && prompt_positioning.contains("anchor_button = battle_pass_button;"),
+            "qnaml prompt strip should anchor above the event timer button when available and fall back to BP otherwise",
+        );
+        assert!(
+            prompt_positioning.contains("next_left = (int16_t)(anchor_left - button_left);")
+                && prompt_positioning
+                    .contains("next_top = (int16_t)(anchor_top - (button_bottom - button_top + 2) - button_top);"),
+            "qnaml prompt strip must place its first visible stock icon one icon row above the chosen anchor",
+        );
+        assert!(
+            !bridge_source.contains("g_instant_battle_button_descriptors")
+                && !bridge_source.contains("g_rainbow_battle_button_descriptors")
+                && !bridge_source.contains("instant_battle_icon.png")
+                && !bridge_source.contains("rainbow_battle_icon.png"),
+            "native code must reposition the existing stock icons, not replace their artwork or create extra buttons",
         );
     }
 
