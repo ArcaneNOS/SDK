@@ -205,6 +205,8 @@ static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
+static ANCELLOAN_SKILL_BAR_HIDE_RUNTIME: Lazy<AncelloanSkillBarHideRuntimeState> =
+    Lazy::new(AncelloanSkillBarHideRuntimeState::default);
 static FTPT_GAUGE_TEXT_RUNTIME: Lazy<FtptGaugeTextNativeRuntimeState> =
     Lazy::new(FtptGaugeTextNativeRuntimeState::default);
 static FTPT_TYPE2_MAX_LITERAL: FtptType2MaxLiteral = FtptType2MaxLiteral::new();
@@ -2021,6 +2023,100 @@ impl CompanionSkillBarLayoutRuntimeState {
     }
 }
 
+#[derive(Default)]
+struct AncelloanSkillBarHideRuntimeState {
+    client: RuntimeSnapshotCell<VerifiedClient>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    active: AtomicBool,
+    worker_running: AtomicBool,
+    sync_in_progress: AtomicBool,
+}
+
+impl AncelloanSkillBarHideRuntimeState {
+    fn replace(&self, client: VerifiedClient, player_state: Option<PlayerCharacterState>) {
+        self.client.replace(client);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        self.active.store(true, Ordering::Release);
+        self.start_worker();
+        self.sync();
+    }
+
+    fn clear(&self) {
+        self.active.store(false, Ordering::Release);
+        self.client.clear();
+        self.player_state.clear();
+    }
+
+    fn start_worker(&self) {
+        if self.worker_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        if thread::Builder::new()
+            .name("arcane-ancelloan-skillbar-hide".to_owned())
+            .spawn(|| {
+                while ANCELLOAN_SKILL_BAR_HIDE_RUNTIME
+                    .active
+                    .load(Ordering::Acquire)
+                {
+                    ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.sync();
+                    thread::sleep(Duration::from_millis(250));
+                }
+                ANCELLOAN_SKILL_BAR_HIDE_RUNTIME
+                    .worker_running
+                    .store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            self.worker_running.store(false, Ordering::Release);
+        }
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn sync(&self) -> bool {
+        if self.sync_in_progress.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let result = self.sync_inner();
+        self.sync_in_progress.store(false, Ordering::Release);
+        result
+    }
+
+    fn sync_inner(&self) -> bool {
+        if !self.player_is_in_world() {
+            return false;
+        }
+
+        let Some(client) = self.client.get() else {
+            return false;
+        };
+
+        let bindings = CompanionSkillBarBindings::new(Arc::new(client.clone()));
+        if let Some(result) = bindings.hide_ancelloan_skill_bar() {
+            log::debug!(
+                "Ancelloan skill bar hidden root=0x{:08X} widgets={}",
+                result.root_widget,
+                result.hidden_widget_count
+            );
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn is_companion_skill_bar_state_packet(header: &[u8]) -> bool {
     matches!(
         header,
@@ -3460,6 +3556,14 @@ impl ArcaneHost {
         } else {
             COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
         }
+        if bootstrap.config.features.ui.enabled {
+            ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.replace(
+                bootstrap.verified_client.as_ref().clone(),
+                player_character_state.clone(),
+            );
+        } else {
+            ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.clear();
+        }
         if let Some(motion_client) = motion_client.as_ref() {
             MOTION_RUNTIME.replace(bootstrap.verified_client.clone(), motion_client.clone());
         } else {
@@ -3757,6 +3861,7 @@ impl ArcaneHost {
         BATTLE_PASS_RUNTIME.clear();
         WING_DISPLAY_RUNTIME.clear();
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
+        ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.clear();
         MOTION_RUNTIME.clear();
         EVENT_RUNTIME.clear();
         PACKET_CAPTURE_RUNTIME.clear();
@@ -6554,6 +6659,47 @@ preferred_base_address = 0x00400000
                 .ui
                 .companion_skill_bar_merge_enabled,
             "the merged companion skill bar layout should be enabled by default"
+        );
+    }
+
+    #[test]
+    fn ancelloan_skill_bar_hide_uses_live_widget_without_native_callsite_hooks() {
+        let production_source = include_str!("lib.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("test module split should exist");
+        let bindings_source = include_str!("../../arcane-sdk-bindings/src/ui.rs");
+        let native_bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        for expected in [
+            "[symbols.AncelloanSkillBarWidget]",
+            "resolved_va = 0x0078D11C",
+            "deref_depth = 2",
+            "ghidra_func = \"FUN_00628618\"",
+        ] {
+            assert!(
+                manifest.contains(expected),
+                "Ancelloan bar hiding needs the Ghidra-confirmed live widget symbol: {expected}"
+            );
+        }
+
+        assert!(
+            bindings_source.contains("pub fn hide_ancelloan_skill_bar")
+                && bindings_source.contains("AncelloanSkillBarWidget")
+                && bindings_source.contains("ANCELLOAN_SKILL_BAR_HIDDEN_BORDER")
+                && bindings_source.contains("self.set_handling_click_if_changed(widget, false)?;"),
+            "the fix must keep the live Ancelloan widget tree off-screen and non-clickable",
+        );
+        assert!(
+            production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME")
+                && production_source.contains("arcane-ancelloan-skillbar-hide"),
+            "the hide must be a runtime live-widget sync so stock layout reflows are corrected after startup",
+        );
+        assert!(
+            !native_bridge.contains("ancelloan")
+                && !production_source.contains("install_ancelloan_skill_bar"),
+            "do not install a native callsite hook for the Ancelloan bar; the previous hook path could break wider SDK startup",
         );
     }
 

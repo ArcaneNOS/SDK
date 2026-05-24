@@ -255,6 +255,12 @@ deref_depth = 0
 resolved_va = 0x007589BD
 deref_depth = 0
 
+[symbols.AncelloanSkillBarWidget]
+resolved_va = 0x0078D11C
+deref_depth = 2
+ghidra_func = "FUN_00628618"
+offset_in_func = 0
+
 [symbols.MainSkillBarWidget]
 resolved_va = 0x0078EBB4
 deref_depth = 2

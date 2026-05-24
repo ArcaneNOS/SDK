@@ -27,6 +27,13 @@ const MAIN_SKILL_GRID_FIRST_SLOT_LEFT: i16 = 2;
 const MAIN_SKILL_GRID_FIRST_SLOT_TOP: i16 = 29;
 const COMPANION_SKILL_COLUMNS: i16 = 2;
 const COMPANION_SKILL_SLOT_COUNT: usize = 3;
+const ANCELLOAN_SKILL_BAR_HIDE_MAX_DEPTH: usize = 4;
+const ANCELLOAN_SKILL_BAR_HIDDEN_BORDER: WidgetBorder = WidgetBorder {
+    top_left_x: -30_000,
+    top_left_y: -30_000,
+    bot_right_x: -29_999,
+    bot_right_y: -29_999,
+};
 const COMPANION_SKILL_SLOT_WIDGETS_OFFSET: usize = 0xCC;
 const TNT_QUICK_SLOT_ITEM_COPY_OFFSET: usize = 0xB0;
 const TNT_QUICK_SLOT_ITEM_COPY_DWORDS: usize = 8;
@@ -379,6 +386,12 @@ pub struct CompanionSkillBarLayoutResult {
     pub partner_after: WidgetBorder,
     pub pet_before: WidgetBorder,
     pub pet_after: WidgetBorder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AncelloanSkillBarHideResult {
+    pub root_widget: usize,
+    pub hidden_widget_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1006,6 +1019,22 @@ impl CompanionSkillBarBindings {
         self.sync_merged_layout_with_slots(CompanionSkillSlotActivity::default())
     }
 
+    pub fn hide_ancelloan_skill_bar(&self) -> Option<AncelloanSkillBarHideResult> {
+        let root_widget = self.resolve_live_widget("AncelloanSkillBarWidget")?;
+        let mut visited = Vec::new();
+        let hidden_widget_count = self.hide_widget_tree(
+            root_widget,
+            0,
+            ANCELLOAN_SKILL_BAR_HIDE_MAX_DEPTH,
+            &mut visited,
+        )?;
+
+        Some(AncelloanSkillBarHideResult {
+            root_widget,
+            hidden_widget_count,
+        })
+    }
+
     pub fn sync_merged_layout_with_slots(
         &self,
         slot_activity: CompanionSkillSlotActivity,
@@ -1079,6 +1108,37 @@ impl CompanionSkillBarBindings {
     fn resolve_live_widget(&self, symbol: &str) -> Option<usize> {
         let widget = self.client.resolve_symbol(symbol)?;
         self.is_widget_like(widget).then_some(widget)
+    }
+
+    fn hide_widget_tree(
+        &self,
+        widget: usize,
+        depth: usize,
+        max_depth: usize,
+        visited: &mut Vec<usize>,
+    ) -> Option<usize> {
+        if widget == 0 || visited.contains(&widget) || !self.is_widget_like(widget) {
+            return Some(0);
+        }
+
+        visited.push(widget);
+        self.set_visible_if_changed(widget, false)?;
+        self.set_handling_click_if_changed(widget, false)?;
+        self.write_border_if_changed(widget, ANCELLOAN_SKILL_BAR_HIDDEN_BORDER)?;
+
+        if depth >= max_depth {
+            return Some(1);
+        }
+
+        let mut hidden_count = 1;
+        for child in self.child_slots(widget)? {
+            if child == 0 || self.read_parent(child) != Some(widget) {
+                continue;
+            }
+            hidden_count += self.hide_widget_tree(child, depth + 1, max_depth, visited)?;
+        }
+
+        Some(hidden_count)
     }
 
     fn is_widget_like(&self, widget: usize) -> bool {
@@ -2296,9 +2356,8 @@ mod companion_skill_bar_tests {
             "repairing only the copied quickslot record is visual-only; the stock click path checks the pointed action structure"
         );
         assert!(
-            slot_sync.contains(
-                "if label_mode == CompanionSkillLabelMode::CompositeTextLines && active"
-            ),
+            slot_sync
+                .contains("if label_mode == CompanionSkillLabelMode::CompositeTextLines && active"),
             "only active partner skill cells should get the no-SP partner action-kind repair"
         );
     }
