@@ -22,7 +22,7 @@ pub use ui::{
     CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, CompanionSkillBarBindings,
     CompanionSkillBarLayoutResult, CompanionSkillSlotActivity, FtptGaugeBindings,
     FtptGaugePatchResult, ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult,
-    LoginLayoutBindings, LoginLayoutPatchResult, SelfServerVisibilityLabelBindings,
+    SelfServerVisibilityLabelBindings,
     SelfServerVisibilityLabelPatchResult, StandardInfoBindings, StandardInfoPatchResult,
     UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings, WidgetBorder,
 };

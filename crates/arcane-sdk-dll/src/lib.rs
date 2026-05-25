@@ -6,7 +6,7 @@ use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
-    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, LoginLayoutBindings,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
     SelfServerVisibilityLabelBindings, StandardInfoBindings,
 };
 #[cfg(test)]
@@ -3343,14 +3343,6 @@ impl ArcaneHost {
             FTPT_GAUGE_TEXT_RUNTIME.clear();
         }
 
-        if config.features.ui.enabled && config.features.ui.login_layout_enabled {
-            self.apply_login_layout_patch_once(
-                &bootstrap_log_path,
-                verified_client.as_ref(),
-                "show phase",
-            );
-        }
-
         let mut standard_info_constructor_patch_applied = false;
         if config.features.ui.enabled && config.features.ui.standard_info_resize_enabled {
             let standard_info = StandardInfoBindings::new(verified_client.clone());
@@ -3701,14 +3693,6 @@ impl ArcaneHost {
             return;
         }
 
-        if bootstrap.config.features.ui.login_layout_enabled {
-            self.apply_login_layout_patch_once(
-                &bootstrap.bootstrap_log_path,
-                bootstrap.verified_client.as_ref(),
-                "free phase",
-            );
-        }
-
         if bootstrap.config.features.ui.standard_info_resize_enabled
             && !bootstrap.standard_info_constructor_patch_applied
         {
@@ -3723,39 +3707,6 @@ impl ArcaneHost {
                     "free phase standard info constructor layout patch pending manifest symbols",
                 );
             }
-        }
-    }
-
-    fn apply_login_layout_patch_once(
-        &self,
-        bootstrap_log_path: &Path,
-        verified_client: &VerifiedClient,
-        phase: &str,
-    ) {
-        let bindings = LoginLayoutBindings::new(Arc::new(verified_client.clone()));
-        if let Some(result) = bindings.patch_login_server_select_layout() {
-            let _message = format!(
-                "{phase} login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
-                result.widget_address,
-                result.removed_count,
-                result.centered_count,
-                result.delta_x,
-                result.target_center_x
-            );
-            bootstrap_log!(bootstrap_log_path, &_message);
-            log::info!(
-                "Login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
-                result.widget_address,
-                result.removed_count,
-                result.centered_count,
-                result.delta_x,
-                result.target_center_x
-            );
-        } else {
-            bootstrap_log!(
-                bootstrap_log_path,
-                &format!("{phase} login layout patch pending live widget tree"),
-            );
         }
     }
 

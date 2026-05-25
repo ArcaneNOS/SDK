@@ -269,8 +269,6 @@ pub struct UiFeatureConfig {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default = "default_enabled")]
-    pub login_layout_enabled: bool,
-    #[serde(default = "default_enabled")]
     pub standard_info_resize_enabled: bool,
     #[serde(default = "default_enabled")]
     pub upgrade_bar_timing_enabled: bool,
@@ -282,7 +280,6 @@ impl Default for UiFeatureConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            login_layout_enabled: true,
             standard_info_resize_enabled: true,
             upgrade_bar_timing_enabled: true,
             companion_skill_bar_merge_enabled: true,

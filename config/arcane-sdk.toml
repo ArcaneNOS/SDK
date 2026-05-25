@@ -1,5 +1,5 @@
 [client]
-expected_executable_name = "localhost.exe"
+expected_executable_name = "NostaleClientX.exe"
 
 [logging]
 path = "arcane-sdk.log"
@@ -38,7 +38,6 @@ enabled = true
 
 [features.ui]
 enabled = true
-login_layout_enabled = true
 standard_info_resize_enabled = true
 upgrade_bar_timing_enabled = true
 companion_skill_bar_merge_enabled = true
@@ -58,3 +57,7 @@ block_new_modules = true
 block_virtual_machine = true
 scan_interval_ms = 500
 module_baseline_warmup_ms = 15000
+# First-party client modules loaded on demand (not present at startup baseline).
+# ewss.ews is the screenshot module the client LoadLibrary/FreeLibrary's on every
+# PrintScreen; without this it trips block_new_modules and terminates the client.
+allowed_runtime_module_names = ["ewss.ews"]

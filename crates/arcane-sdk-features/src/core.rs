@@ -1,5 +1,5 @@
 use arcane_sdk_bindings::{
-    ItemBuffSlotLimitBindings, LoginLayoutBindings, LoginLayoutPatchResult, StandardInfoBindings,
+    ItemBuffSlotLimitBindings, StandardInfoBindings,
     StandardInfoPatchResult, UpgradeGuriBarTimingBindings, VerifiedClient,
 };
 use arcane_sdk_runtime::{
@@ -16,7 +16,6 @@ use zeroize::Zeroize;
 const CONNECTION_REFRESH_KEY: &str = "connection.refresh";
 const CHARACTER_REFRESH_KEY: &str = "character.refresh";
 const MAP_REFRESH_KEY: &str = "map.refresh";
-const LOGIN_LAYOUT_PATCH_KEY: &str = "ui.login_layout.patch";
 const STANDARD_INFO_PATCH_KEY: &str = "ui.standard_info.patch";
 const UPGRADE_GURI_BAR_TIMING_PATCH_KEY: &str = "ui.upgrade_guri_bar_timing.patch";
 const EMBEDDED_ROLE_COLOR_CONFIG: &[u8] =
@@ -43,10 +42,6 @@ fn connection_refresh_interval() -> Duration {
 
 fn map_refresh_interval() -> Duration {
     Duration::from_millis(1_000)
-}
-
-fn login_layout_patch_interval() -> Duration {
-    Duration::from_millis(10)
 }
 
 fn standard_info_patch_interval() -> Duration {
@@ -650,7 +645,6 @@ pub struct UiSnapshot {
     pub spy_group_active: bool,
     pub spy_type: SpyType,
     pub idle_active: bool,
-    pub login_layout_active: bool,
 }
 
 #[derive(Clone, Default)]
@@ -662,12 +656,6 @@ impl UiState {
     pub fn snapshot(&self) -> UiSnapshot {
         self.snapshot.read().clone()
     }
-}
-
-#[derive(Default)]
-struct LoginLayoutFeatureState {
-    bindings: Option<LoginLayoutBindings>,
-    last_widget_address: Option<usize>,
 }
 
 #[derive(Default)]
@@ -692,7 +680,6 @@ struct ItemBuffSlotLimitFeatureState {
 pub struct UiFeature {
     config: UiFeatureConfig,
     state: UiState,
-    login_layout: LoginLayoutFeatureState,
     standard_info: StandardInfoFeatureState,
     upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState,
     item_buff_slot_limit: ItemBuffSlotLimitFeatureState,
@@ -703,49 +690,10 @@ impl UiFeature {
         Self {
             config,
             state: UiState::default(),
-            login_layout: LoginLayoutFeatureState::default(),
             standard_info: StandardInfoFeatureState::default(),
             upgrade_guri_bar_timing: UpgradeGuriBarTimingFeatureState::default(),
             item_buff_slot_limit: ItemBuffSlotLimitFeatureState::default(),
         }
-    }
-
-    fn apply_login_layout_patch(&mut self) {
-        if !self.config.login_layout_enabled {
-            return;
-        }
-
-        let Some(bindings) = self.login_layout.bindings.clone() else {
-            return;
-        };
-
-        match bindings.patch_login_server_select_layout() {
-            Some(result) => self.record_login_layout_success(result),
-            None => self.record_login_layout_idle(),
-        }
-    }
-
-    fn record_login_layout_success(&mut self, result: LoginLayoutPatchResult) {
-        if self.login_layout.last_widget_address != Some(result.widget_address) {
-            log::info!(
-                "Login layout patched widget=0x{:08X} removed={} centered={} dx={} target_center_x={}",
-                result.widget_address,
-                result.removed_count,
-                result.centered_count,
-                result.delta_x,
-                result.target_center_x
-            );
-        }
-
-        self.login_layout.last_widget_address = Some(result.widget_address);
-        self.state.snapshot.write().login_layout_active = true;
-    }
-
-    fn record_login_layout_idle(&mut self) {
-        if self.login_layout.last_widget_address.take().is_some() {
-            log::debug!("Login layout target widget is no longer present");
-        }
-        self.state.snapshot.write().login_layout_active = false;
     }
 
     fn apply_standard_info_patch(&mut self) {
@@ -863,12 +811,6 @@ impl Feature for UiFeature {
             snapshot.spy_group_active = false;
             snapshot.spy_type = SpyType::Approximation;
             snapshot.idle_active = true;
-            snapshot.login_layout_active = self.config.login_layout_enabled;
-        }
-        if self.config.login_layout_enabled {
-            let bindings = LoginLayoutBindings::new(ctx.client().clone());
-            self.login_layout.bindings = Some(bindings);
-            ctx.schedule_in(LOGIN_LAYOUT_PATCH_KEY, Duration::ZERO)?;
         }
         if self.config.standard_info_resize_enabled {
             let bindings = StandardInfoBindings::new(ctx.client().clone());
@@ -892,19 +834,6 @@ impl Feature for UiFeature {
     }
 
     fn handle_event(&mut self, _ctx: &GameContext, event: &SdkEvent) -> anyhow::Result<()> {
-        if self.config.login_layout_enabled {
-            if matches!(
-                event,
-                SdkEvent::Lifecycle(LifecycleEvent::RuntimeStarted)
-                    | SdkEvent::Lifecycle(LifecycleEvent::RuntimeReady)
-                    | SdkEvent::Lifecycle(LifecycleEvent::FreeNostaleSplash)
-            ) {
-                self.apply_login_layout_patch();
-            }
-            if matches!(event, SdkEvent::Lifecycle(LifecycleEvent::RuntimeReady)) {
-                log::info!("UI feature armed with login layout patching");
-            }
-        }
         if self.config.standard_info_resize_enabled
             && matches!(
                 event,
@@ -934,11 +863,6 @@ impl Feature for UiFeature {
     }
 
     fn scheduled_work(&mut self, ctx: &GameContext, work: &ScheduledWork) -> anyhow::Result<()> {
-        if work.key == LOGIN_LAYOUT_PATCH_KEY && self.config.login_layout_enabled {
-            self.apply_login_layout_patch();
-            ctx.scheduler()
-                .schedule_in(work.clone(), login_layout_patch_interval())?;
-        }
         if work.key == STANDARD_INFO_PATCH_KEY && self.config.standard_info_resize_enabled {
             self.apply_standard_info_patch();
             ctx.scheduler()
