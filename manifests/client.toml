@@ -341,6 +341,18 @@ deref_depth = 0
 ghidra_func = "FUN_0077BE34"
 offset_in_func = 0
 
+[symbols.SpaceTargetCandidateFilter]
+resolved_va = 0x0055F090
+deref_depth = 0
+ghidra_func = "FUN_0055f090"
+offset_in_func = 0
+
+[symbols.TargetApply]
+resolved_va = 0x00571244
+deref_depth = 0
+ghidra_func = "FUN_00571244"
+offset_in_func = 0
+
 [symbols.MotionDispatchCallsite]
 resolved_va = 0x005E28AA
 deref_depth = 0

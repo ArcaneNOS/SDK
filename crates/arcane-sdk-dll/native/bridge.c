@@ -13,6 +13,8 @@ extern void arcane_capture_nscli_list(void* list);
 extern int arcane_handle_key_bind(unsigned short key_code, unsigned char modifier);
 extern int arcane_handle_motion_dispatch_from_ptr(void* item_wrapper);
 extern int arcane_handle_motion_skill_event_from_ptr(void* skill_struct);
+extern int arcane_is_space_target_blocked(int visual_type, int entity_id);
+extern int arcane_is_space_target_entity_blocked(int visual_type, int entity_id);
 extern void arcane_apply_battle_pass_row(uintptr_t widget_address, void* row, uintptr_t row_index);
 extern void arcane_post_create_standard_info_widget(void* widget);
 extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player_object);
@@ -259,6 +261,7 @@ typedef struct ArcaneIconDimensions
 static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
+static uintptr_t g_target_apply_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
 static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
@@ -7133,6 +7136,94 @@ __declspec(naked) void arcane_key_bind_release_hook(void)
     }
 }
 
+__declspec(naked) void arcane_space_target_candidate_filter_hook(void)
+{
+    __asm
+    {
+        push ebp
+        mov ebp, esp
+        push ebx
+        push esi
+
+        mov esi, eax
+        mov eax, 1
+        mov edx, dword ptr [ebp + 8]
+        mov ecx, dword ptr [edx - 4]
+        test ecx, ecx
+        jl arcane_space_target_candidate_reject
+
+        inc ecx
+        mov edx, dword ptr [edx - 8]
+        mov bl, byte ptr [esi + 4]
+
+    arcane_space_target_candidate_scan:
+        cmp bl, byte ptr [edx]
+        je arcane_space_target_candidate_type_match
+        inc edx
+        dec ecx
+        jnz arcane_space_target_candidate_scan
+
+    arcane_space_target_candidate_reject:
+        xor eax, eax
+        jmp arcane_space_target_candidate_done
+
+    arcane_space_target_candidate_type_match:
+        mov eax, dword ptr [esi + 8]
+        push eax
+        movzx eax, bl
+        push eax
+        call arcane_is_space_target_entity_blocked
+        add esp, 8
+        test eax, eax
+        jz arcane_space_target_candidate_accept
+        xor eax, eax
+        jmp arcane_space_target_candidate_done
+
+    arcane_space_target_candidate_accept:
+        mov eax, 1
+
+    arcane_space_target_candidate_done:
+        pop esi
+        pop ebx
+        pop ebp
+        ret
+    }
+}
+
+__declspec(naked) void arcane_target_apply_block_hook(void)
+{
+    __asm
+    {
+        push eax
+        push ecx
+        push edx
+
+        test edx, edx
+        jz allow_target
+        mov eax, dword ptr [edx + 0x8]
+        push eax
+        movzx eax, byte ptr [edx + 0x4]
+        push eax
+        call arcane_is_space_target_entity_blocked
+        add esp, 8
+        test eax, eax
+        jz allow_target
+
+        add esp, 12
+        xor eax, eax
+        ret 0x0C
+
+    allow_target:
+        pop edx
+        pop ecx
+        pop eax
+        push ebp
+        mov ebp, esp
+        add esp, -0x4C
+        jmp dword ptr [g_target_apply_continue]
+    }
+}
+
 __declspec(naked) void arcane_motion_dispatch_hook(void)
 {
     __asm
@@ -7743,6 +7834,46 @@ ArcaneJumpHookHandle* arcane_install_key_bind_hook(void* target)
     }
 
     return arcane_install_call_hook(callsite, arcane_key_bind_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_space_target_candidate_filter_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x55 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 2) != 0xEC ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x53 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0x56)
+    {
+        return NULL;
+    }
+
+    return arcane_install_jump_hook(target, arcane_space_target_candidate_filter_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_target_apply_block_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x55 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 2) != 0xEC ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0xC4 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0xB4)
+    {
+        return NULL;
+    }
+
+    g_target_apply_continue = (uintptr_t)target + 6;
+    return arcane_install_jump_hook(target, arcane_target_apply_block_hook, 6);
 }
 
 ArcaneJumpHookHandle* arcane_install_key_bind_release_hook(void* target, void* callsite_target)

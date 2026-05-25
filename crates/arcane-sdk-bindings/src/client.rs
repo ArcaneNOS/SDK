@@ -41,7 +41,7 @@ impl ClientBindings {
 
     pub fn verify_current_process(&self) -> Result<VerifiedClient, ClientVerificationError> {
         let executable = CurrentExecutable::detect()?;
-        self.verify_executable(executable)
+        self.verify_executable(executable, None)
     }
 
     pub fn verify_loaded_module(
@@ -52,16 +52,24 @@ impl ClientBindings {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(&self.manifest.fingerprint.executable_name);
         let executable = CurrentExecutable::detect_loaded_module(module_name)?;
-        self.verify_executable(executable)
+        self.verify_executable(executable, module_name_hint)
     }
 
     fn verify_executable(
         &self,
         executable: CurrentExecutable,
+        module_name_hint: Option<&str>,
     ) -> Result<VerifiedClient, ClientVerificationError> {
-        if executable.file_name != self.manifest.fingerprint.executable_name {
+        let manifest_executable_name = &self.manifest.fingerprint.executable_name;
+        let explicit_module_name_matches = module_name_hint
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| executable.file_name.eq_ignore_ascii_case(name))
+            .unwrap_or(false);
+
+        if !explicit_module_name_matches && executable.file_name != *manifest_executable_name {
             return Err(ClientVerificationError::ExecutableNameMismatch {
-                expected: self.manifest.fingerprint.executable_name.clone(),
+                expected: manifest_executable_name.clone(),
                 actual: executable.file_name.clone(),
                 path: executable.path.clone(),
             });
@@ -701,7 +709,8 @@ fn is_readable(address: usize, size: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::path_matches_module_name;
+    use super::{ClientBindings, CurrentExecutable, path_matches_module_name};
+    use crate::manifest::{ClientManifest, ExecutableFingerprint};
     use std::path::PathBuf;
 
     #[test]
@@ -709,5 +718,57 @@ mod tests {
         let path = PathBuf::from(r"C:\Arcane\NostaleClientX.exe");
         assert!(path_matches_module_name(&path, "nostaleclientx.exe"));
         assert!(!path_matches_module_name(&path, "localhost.exe"));
+    }
+
+    #[test]
+    fn explicit_module_name_alias_keeps_hash_verification() {
+        let bindings = ClientBindings::new(ClientManifest {
+            fingerprint: ExecutableFingerprint {
+                executable_name: "localhost.exe".to_owned(),
+                sha256: "ABCDEF".to_owned(),
+                disk_size: 4096,
+                ..ExecutableFingerprint::default()
+            },
+            ..ClientManifest::default()
+        });
+        let executable = CurrentExecutable {
+            path: PathBuf::from(r"C:\Arcane\localhost.arcane.2.exe"),
+            file_name: "localhost.arcane.2.exe".to_owned(),
+            sha256: "ABCDEF".to_owned(),
+            disk_size: 4096,
+            base_address: 0,
+            image_size: 0,
+        };
+
+        let verified = bindings
+            .verify_executable(executable, Some("localhost.arcane.2.exe"))
+            .expect("explicit module name should allow a same-binary launch copy");
+
+        assert_eq!(verified.executable().file_name, "localhost.arcane.2.exe");
+    }
+
+    #[test]
+    fn executable_name_mismatch_still_fails_without_alias() {
+        let bindings = ClientBindings::new(ClientManifest {
+            fingerprint: ExecutableFingerprint {
+                executable_name: "localhost.exe".to_owned(),
+                sha256: "ABCDEF".to_owned(),
+                disk_size: 4096,
+                ..ExecutableFingerprint::default()
+            },
+            ..ClientManifest::default()
+        });
+        let executable = CurrentExecutable {
+            path: PathBuf::from(r"C:\Arcane\localhost.arcane.2.exe"),
+            file_name: "localhost.arcane.2.exe".to_owned(),
+            sha256: "ABCDEF".to_owned(),
+            disk_size: 4096,
+            base_address: 0,
+            image_size: 0,
+        };
+
+        let result = bindings.verify_executable(executable, None);
+
+        assert!(result.is_err());
     }
 }

@@ -89,6 +89,7 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY: usize = 8;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
     FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY;
 const COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS: [u64; 5] = [1, 16, 33, 66, 120];
+const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
 const ROLE_NO_IMAGE_OVERRIDE: u16 = 0xFFFF;
@@ -216,6 +217,8 @@ static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::
 static EVENT_RUNTIME: Lazy<EventRuntimeState> = Lazy::new(EventRuntimeState::default);
 static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
     Lazy::new(PacketCaptureRuntimeState::default);
+static SPACE_TARGET_BLOCKS: Lazy<ParkingMutex<BTreeSet<(i32, i32)>>> =
+    Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
 static PENDING_STANDARD_INFO_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
@@ -2128,6 +2131,42 @@ fn is_companion_skill_bar_layout_refresh_packet(header: &[u8]) -> bool {
     matches!(header, b"at" | b"c_map" | b"mapclear")
 }
 
+fn parse_space_target_block_packet(packet: &str) -> Option<(i32, i32, bool)> {
+    let mut parts = packet.split_ascii_whitespace();
+    if parts.next()? != SPACE_TARGET_BLOCK_PACKET_HEADER {
+        return None;
+    }
+
+    let visual_type = parts.next()?.parse::<i32>().ok()?;
+    let entity_id = parts.next()?.parse::<i32>().ok()?;
+    let blocked = parts.next()?.parse::<i32>().ok()? != 0;
+    if visual_type <= 0 || entity_id <= 0 {
+        return None;
+    }
+
+    Some((visual_type, entity_id, blocked))
+}
+
+fn handle_space_target_block_packet(packet: &str) {
+    let Some((visual_type, entity_id, blocked)) = parse_space_target_block_packet(packet) else {
+        return;
+    };
+
+    let mut blocks = SPACE_TARGET_BLOCKS.lock();
+    if blocked {
+        blocks.insert((visual_type, entity_id));
+    } else {
+        blocks.remove(&(visual_type, entity_id));
+    }
+    log::warn!(
+        "Space target block updated visual_type={visual_type} entity_id={entity_id} blocked={blocked}"
+    );
+}
+
+fn clear_space_target_blocks() {
+    SPACE_TARGET_BLOCKS.lock().clear();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompanionSkillBarSlotUpdate {
     Pet([bool; 3]),
@@ -2394,6 +2433,10 @@ unsafe extern "C" {
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_nscli_capture_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_key_bind_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_space_target_candidate_filter_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_target_apply_block_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_quickslot_mount_inventory_gate_hook(
@@ -2528,6 +2571,21 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_space_target_candidate_filter(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_space_target_candidate_filter_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing space target candidate filter hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_target_apply_block(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_target_apply_block_hook(target) };
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("failed installing target apply block hook at {target:p}"))?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_motion_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_motion_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -2640,6 +2698,8 @@ struct NativeHooks {
     _nscli_capture: Option<InstalledJumpHook>,
     _key_bind: Option<InstalledJumpHook>,
     _key_bind_release: Option<InstalledJumpHook>,
+    _space_target_candidate_filter: Option<InstalledJumpHook>,
+    _target_apply_block: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
@@ -4303,6 +4363,45 @@ fn install_native_hooks(
         (None, None)
     };
 
+    let space_target_candidate_filter = match client.resolve_symbol("SpaceTargetCandidateFilter") {
+        Some(target) => match unsafe {
+            InstalledJumpHook::install_space_target_candidate_filter(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!(
+                    "Space target candidate filter hook unavailable at 0x{target:08X}: {error:#}"
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "Space target candidate filter hook unavailable: manifest is missing SpaceTargetCandidateFilter"
+            );
+            None
+        }
+    };
+
+    let target_apply_block = match client.resolve_symbol("TargetApply") {
+        Some(target) => {
+            match unsafe { InstalledJumpHook::install_target_apply_block(target as *mut c_void) } {
+                Ok(hook) => {
+                    log::warn!("Target apply block hook installed at 0x{target:08X}");
+                    Some(hook)
+                }
+                Err(error) => {
+                    log::warn!("Target apply block hook unavailable at 0x{target:08X}: {error:#}");
+                    None
+                }
+            }
+        }
+        None => {
+            log::warn!("Target apply block hook unavailable: manifest is missing TargetApply");
+            None
+        }
+    };
+
     let battle_pass_render = if install_battle_pass_render {
         let battle_pass_row_render = decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ROW_RENDER);
         let target = client
@@ -4673,6 +4772,8 @@ fn install_native_hooks(
         _nscli_capture: nscli_capture,
         _key_bind: key_bind,
         _key_bind_release: key_bind_release,
+        _space_target_candidate_filter: space_target_candidate_filter,
+        _target_apply_block: target_apply_block,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _motion_skill_event: motion_skill_event,
@@ -5457,6 +5558,36 @@ pub extern "C" fn arcane_sync_companion_skill_bar_layout_now() -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_is_space_target_blocked(visual_type: i32, entity_id: i32) -> i32 {
+    if visual_type <= 0 || entity_id <= 0 {
+        return 0;
+    }
+
+    i32::from(
+        SPACE_TARGET_BLOCKS
+            .lock()
+            .contains(&(visual_type, entity_id)),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_is_space_target_entity_blocked(
+    visual_type: i32,
+    entity_id: i32,
+) -> i32 {
+    if visual_type <= 0 || entity_id <= 0 {
+        return 0;
+    }
+
+    let blocks = SPACE_TARGET_BLOCKS.lock();
+    if blocks.contains(&(visual_type, entity_id)) {
+        return 1;
+    }
+
+    i32::from(blocks.iter().any(|(_, blocked_entity_id)| *blocked_entity_id == entity_id))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
     STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
@@ -5491,6 +5622,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_map_boss_widget_state =
         received_header.is_some_and(|header| header == b"ark_boss" || header == b"mapout");
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
+    let is_space_target_block_state = received_header.is_some_and(|header| header == b"arc_tblk");
+    let is_space_target_block_clear =
+        received_header.is_some_and(|header| header == b"c_map" || header == b"mapclear");
     let is_companion_skill_bar_state =
         received_header.is_some_and(is_companion_skill_bar_state_packet);
     let is_companion_skill_bar_layout_refresh =
@@ -5514,6 +5648,8 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_gold_eater_state
             && !is_map_boss_widget_state
             && !is_ftpt_state
+            && !is_space_target_block_state
+            && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
         {
@@ -5537,12 +5673,65 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         if is_ftpt_state {
             FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());
         }
+        if is_space_target_block_state {
+            handle_space_target_block_packet(packet.as_str());
+        }
+        if is_space_target_block_clear {
+            clear_space_target_blocks();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_target_block_packet_explicitly_toggles_candidate_filter() {
+        clear_space_target_blocks();
+
+        assert_eq!(arcane_is_space_target_blocked(3, 2000), 0);
+        handle_space_target_block_packet("arc_tblk 3 2000 1");
+        assert_eq!(arcane_is_space_target_blocked(3, 2000), 1);
+        assert_eq!(arcane_is_space_target_blocked(2, 2000), 0);
+        assert_eq!(arcane_is_space_target_blocked(3, 2001), 0);
+
+        handle_space_target_block_packet("arc_tblk 3 2000 0");
+        assert_eq!(arcane_is_space_target_blocked(3, 2000), 0);
+
+        handle_space_target_block_packet("arc_tblk 3 2000 1");
+        assert_eq!(arcane_is_space_target_blocked(3, 2000), 1);
+        clear_space_target_blocks();
+        assert_eq!(arcane_is_space_target_blocked(3, 2000), 0);
+    }
+
+    #[test]
+    fn space_target_native_hook_blocks_by_entity_id_after_packet_toggle() {
+        clear_space_target_blocks();
+
+        handle_space_target_block_packet("arc_tblk 3 2000 1");
+
+        assert_eq!(arcane_is_space_target_entity_blocked(3, 2000), 1);
+        assert_eq!(arcane_is_space_target_entity_blocked(2, 2000), 1);
+        assert_eq!(arcane_is_space_target_entity_blocked(3, 2001), 0);
+        assert_eq!(arcane_is_space_target_entity_blocked(0, 2000), 0);
+        assert_eq!(arcane_is_space_target_entity_blocked(3, 0), 0);
+    }
+
+    #[test]
+    fn space_target_native_hooks_use_entity_id_fallback() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains("extern int arcane_is_space_target_entity_blocked")
+                && bridge.contains("call arcane_is_space_target_entity_blocked"),
+            "native target hooks must use the entity-id fallback checker"
+        );
+        assert!(
+            !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
+            "TargetApply must not skip blocked entities just because the client visual type is not 3"
+        );
+    }
 
     fn minimal_manifest(sha256: &str) -> String {
         format!(
