@@ -19,7 +19,7 @@ SDK manifest must be regenerated afterwards. The client has DYNAMICBASE off and
 always loads at 0x00400000, so the cave's absolute addresses are stable.
 
 Usage:
-    python scripts/patch_login_language_exe.py [--exe C:\\Arcane\\localhost.exe]
+    python scripts/patch_login_language_exe.py [--exe C:\\Arcane\\NostaleClientX.exe]
                                                [--no-backup] [--revert]
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ import struct
 import sys
 from pathlib import Path
 
-DEFAULT_EXE = Path(r"C:\Arcane\localhost.exe")
+DEFAULT_EXE = Path(r"C:\Arcane\NostaleClientX.exe")
 
 # SHA-256 of the known-good UNPATCHED client (matches manifests/client.toml).
 SHA256_UNPATCHED = "A013F47A0FC77CB422EC1448304E19B643309DB89D5CF9ACB35484B622D56A9F"
