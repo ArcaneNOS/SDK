@@ -131,6 +131,12 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_ROOT_WIDGET_OFFSET 0xE8u
 #define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET 0xC0u
 #define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT 0x10u
+/* Quest-guide ("target" packet) button widget. Client handler 0x726ad4 resolves it as
+   widget = *( *( *(0x0078F97C) ) + 0x44 ); the SDK uses the exe-base-relative RVA. It is a
+   standard widget (vtable + bounds @ +0x10..+0x16, visible @ +0x18, parent @ +0x08), so it can be
+   repositioned the same way as the qnaml prompt strip. We anchor it above the community-quest icon. */
+#define ARCANE_QUEST_GUIDE_OWNER_GLOBAL_RVA 0x0038F97Cu
+#define ARCANE_QUEST_GUIDE_MANAGER_OFFSET 0x44u
 #define ARCANE_COMMUNITY_QUEST_BUTTON_LEFT 32
 #define ARCANE_COMMUNITY_QUEST_BUTTON_TOP 1
 #define ARCANE_COMMUNITY_QUEST_BUTTON_SIZE 30
@@ -1947,6 +1953,94 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
     }
 }
 
+/* Move the stock quest-guide button (shown by the server 'target' packet when the next quest is
+   takeable from an NPC) so it stops hiding under the custom BP/Shop icons. We anchor it one row
+   above the community-quest icon (g_community_quest_button), mirroring the qnaml reposition. The
+   deref chain to the widget is guarded by SEH; if the guide is not in the same parent layer as the
+   community-quest button we skip rather than mis-place it. */
+static void arcane_position_quest_guide_above_community_quest(uintptr_t exe_base)
+{
+    uintptr_t anchor;
+    uintptr_t singleton;
+    uintptr_t holder;
+    uintptr_t guide;
+    int32_t guide_left;
+    int32_t guide_top;
+    int32_t guide_right;
+    int32_t guide_bottom;
+    int16_t anchor_left;
+    int16_t anchor_top;
+    int16_t next_left;
+    int16_t next_top;
+
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    anchor = g_community_quest_button;
+    if (!arcane_widget_pointer_looks_valid(exe_base, anchor) || *(uint8_t*)(anchor + 0x18) == 0)
+    {
+        return;
+    }
+
+    guide = 0;
+    __try
+    {
+        singleton = *(uintptr_t*)(exe_base + ARCANE_QUEST_GUIDE_OWNER_GLOBAL_RVA);
+        if (singleton != 0)
+        {
+            holder = *(uintptr_t*)singleton;
+            if (holder != 0)
+            {
+                guide = *(uintptr_t*)(holder + ARCANE_QUEST_GUIDE_MANAGER_OFFSET);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        guide = 0;
+    }
+
+    if (!arcane_widget_pointer_looks_valid(exe_base, guide) || *(uint8_t*)(guide + 0x18) == 0)
+    {
+        return;
+    }
+
+    /* Same parent layer as the community-quest icon, otherwise the parent-relative bounds below
+       are not comparable and we must not move it. */
+    if (*(uintptr_t*)(guide + 0x08) != *(uintptr_t*)(anchor + 0x08))
+    {
+        return;
+    }
+
+    if (!arcane_community_quest_read_widget_local_rect(
+            guide, &guide_left, &guide_top, &guide_right, &guide_bottom))
+    {
+        return;
+    }
+    if (guide_right <= guide_left || guide_bottom <= guide_top)
+    {
+        return;
+    }
+
+    anchor_left = *(int16_t*)(anchor + 0x10);
+    anchor_top = *(int16_t*)(anchor + 0x12);
+    next_left = anchor_left;
+    next_top = (int16_t)(anchor_top - (int16_t)(guide_bottom - guide_top) - 2);
+    if ((int16_t)guide_left == next_left && (int16_t)guide_top == next_top)
+    {
+        return;
+    }
+
+    arcane_community_quest_set_bounds(
+        guide,
+        next_left,
+        next_top,
+        (int16_t)(next_left + (guide_right - guide_left)),
+        (int16_t)(next_top + (guide_bottom - guide_top)));
+}
+
 static int arcane_community_quest_button_should_be_visible(
     uintptr_t exe_base,
     uintptr_t battle_pass_button)
@@ -1960,6 +2054,8 @@ static int arcane_community_quest_button_should_be_visible(
     {
         arcane_community_quest_position_qnaml_prompts_above_status_timer_button(exe_base, battle_pass_button);
     }
+
+    arcane_position_quest_guide_above_community_quest(exe_base);
 
     return 1;
 }
