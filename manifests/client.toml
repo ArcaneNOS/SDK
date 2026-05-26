@@ -1,7 +1,7 @@
 [metadata]
 sdk_name = "Arcane SDK"
 generator = "scripts/generate_client_manifest.py"
-generated_at_utc = "2026-05-25T23:36:18.018494+00:00"
+generated_at_utc = "2026-05-06T16:43:01.115947+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
@@ -46,6 +46,12 @@ resolved_va = 0x005E0B00
 deref_depth = 0
 ghidra_func = "FUN_005dfa14"
 offset_in_func = 4332
+
+[symbols.CommunityQuestButtonCreateHook]
+resolved_va = 0x005DBF65
+deref_depth = 0
+ghidra_func = "FUN_005dbf54"
+offset_in_func = 17
 
 [symbols.CharCreateCtorLevel80Literal]
 resolved_va = 0x00770E24
@@ -93,12 +99,6 @@ deref_depth = 2
 ghidra_func = "FUN_00543330"
 offset_in_func = 429
 
-[symbols.CommunityQuestButtonCreateHook]
-resolved_va = 0x005DBF65
-deref_depth = 0
-ghidra_func = "FUN_005dbf54"
-offset_in_func = 17
-
 [symbols.CtrlZ]
 resolved_va = 0x007782E4
 deref_depth = 0
@@ -117,6 +117,212 @@ deref_depth = 0
 ghidra_func = "FUN_00565e58"
 offset_in_func = 0
 
+[symbols.FtptGaugeSetMax]
+resolved_va = 0x004A7260
+deref_depth = 0
+ghidra_func = "FUN_004a7260"
+offset_in_func = 0
+
+[symbols.FtptGaugeSetValue]
+resolved_va = 0x004A7424
+deref_depth = 0
+ghidra_func = "FUN_004a7424"
+offset_in_func = 0
+
+[symbols.FtptHolyStyleMaxSourcePatch]
+resolved_va = 0x00624176
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 466
+
+[symbols.FtptType2MainMaxSourcePatch]
+resolved_va = 0x00624617
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1651
+
+[symbols.FtptType2PushMaxArgPatch]
+resolved_va = 0x006F28BF
+deref_depth = 0
+ghidra_func = "LAB_006f2804"
+offset_in_func = 187
+
+[symbols.FtptType2TextMaxLiteralConcatPatch]
+resolved_va = 0x006246AF
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1803
+
+[symbols.FtptType2TextMaxLiteralPushPatch]
+resolved_va = 0x0062465D
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 1721
+
+[symbols.FtptVisibleB0MaxSourcePatch]
+resolved_va = 0x006F2B36
+deref_depth = 0
+ghidra_func = "FUN_006f2a14"
+offset_in_func = 290
+
+[symbols.FtptVisibleB0ValueSourcePatch]
+resolved_va = 0x006F2B53
+deref_depth = 0
+ghidra_func = "FUN_006f2a14"
+offset_in_func = 319
+
+[symbols.FtptVisibleC0MaxSourcePatch]
+resolved_va = 0x006F26D3
+deref_depth = 0
+ghidra_func = "FUN_006f2644"
+offset_in_func = 143
+
+[symbols.FtptVisibleC0ValueSourcePatch]
+resolved_va = 0x006F26F0
+deref_depth = 0
+ghidra_func = "FUN_006f2644"
+offset_in_func = 172
+
+[symbols.FtptVisibleWidgetRoot]
+resolved_va = 0x0078EA88
+deref_depth = 0
+ghidra_func = "LAB_006f26c0"
+offset_in_func = 45
+
+[symbols.FtptWidgetRoot]
+resolved_va = 0x0078EBB4
+deref_depth = 0
+ghidra_func = "FUN_00623fa4"
+offset_in_func = 45
+
+[symbols.ItemBuffSlotLimitParserCmp]
+resolved_va = 0x004D25C2
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp1]
+resolved_va = 0x0074FA7E
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp2]
+resolved_va = 0x0074FADC
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp3]
+resolved_va = 0x007510C6
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp4]
+resolved_va = 0x00751127
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp5]
+resolved_va = 0x00751B49
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp6]
+resolved_va = 0x00751BAA
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp7]
+resolved_va = 0x00752E77
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp8]
+resolved_va = 0x00753A82
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp9]
+resolved_va = 0x0075451A
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp10]
+resolved_va = 0x00754C61
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp11]
+resolved_va = 0x0075606C
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp12]
+resolved_va = 0x00756587
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp13]
+resolved_va = 0x007586A2
+deref_depth = 0
+
+[symbols.ItemBuffSlotLimitInfoCmp14]
+resolved_va = 0x007589BD
+deref_depth = 0
+
+[symbols.AncelloanSkillBarWidget]
+resolved_va = 0x0078D11C
+deref_depth = 2
+ghidra_func = "FUN_00628618"
+offset_in_func = 0
+
+[symbols.MainSkillBarWidget]
+resolved_va = 0x0078EBB4
+deref_depth = 2
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 392
+
+[symbols.PartnerSkillBarWidget]
+resolved_va = 0x0078EF7C
+deref_depth = 2
+ghidra_func = "FUN_0062762C"
+offset_in_func = 0
+
+[symbols.PetSkillBarWidget]
+resolved_va = 0x0078F694
+deref_depth = 2
+ghidra_func = "FUN_00629308"
+offset_in_func = 0
+
+[symbols.PartnerSkillBarPositionCallsiteCreate]
+resolved_va = 0x005756EA
+deref_depth = 0
+ghidra_func = "FUN_005751E0"
+offset_in_func = 1290
+
+[symbols.PartnerSkillBarPositionCallsiteMainLayout]
+resolved_va = 0x0062523F
+deref_depth = 0
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 1251
+
+[symbols.PartnerSkillBarPositionCallsiteResize]
+resolved_va = 0x00673CF3
+deref_depth = 0
+ghidra_func = "FUN_00673BC8"
+offset_in_func = 299
+
+[symbols.PartnerSkillBarPositionCallsiteFallback]
+resolved_va = 0x00672242
+deref_depth = 0
+
+[symbols.PetSkillBarPositionCallsiteCreate]
+resolved_va = 0x005756DE
+deref_depth = 0
+ghidra_func = "FUN_005751E0"
+offset_in_func = 1278
+
+[symbols.PetSkillBarPositionCallsiteMainLayout]
+resolved_va = 0x0062524D
+deref_depth = 0
+ghidra_func = "FUN_00624D5C"
+offset_in_func = 1265
+
+[symbols.PetSkillBarPositionCallsiteResize]
+resolved_va = 0x00673D01
+deref_depth = 0
+ghidra_func = "FUN_00673BC8"
+offset_in_func = 313
+
+[symbols.PetSkillBarPositionCallsiteFallback]
+resolved_va = 0x00672250
+deref_depth = 0
+
 [symbols.KeyBind]
 resolved_va = 0x0077D210
 deref_depth = 0
@@ -133,6 +339,18 @@ offset_in_func = 51
 resolved_va = 0x0077BE34
 deref_depth = 0
 ghidra_func = "FUN_0077BE34"
+offset_in_func = 0
+
+[symbols.SpaceTargetCandidateFilter]
+resolved_va = 0x0055F090
+deref_depth = 0
+ghidra_func = "FUN_0055f090"
+offset_in_func = 0
+
+[symbols.TargetApply]
+resolved_va = 0x00571244
+deref_depth = 0
+ghidra_func = "FUN_00571244"
 offset_in_func = 0
 
 [symbols.MotionDispatchCallsite]
@@ -191,23 +409,29 @@ deref_depth = 0
 ghidra_func = "FUN_004eb990"
 offset_in_func = 1017
 
-[symbols.NoS0577PacketSendBase]
-resolved_va = 0x004EBE77
-deref_depth = 0
-ghidra_func = "FUN_004eb990"
-offset_in_func = 1255
-
 [symbols.NoS0577PacketSendExtra]
 resolved_va = 0x004EBE67
 deref_depth = 0
 ghidra_func = "FUN_004eb990"
 offset_in_func = 1239
 
+[symbols.NoS0577PacketSendBase]
+resolved_va = 0x004EBE77
+deref_depth = 0
+ghidra_func = "FUN_004eb990"
+offset_in_func = 1255
+
 [symbols.NpcTalkDefaultRange]
 resolved_va = 0x006ED032
 deref_depth = 0
 ghidra_func = "FUN_006e99a0"
 offset_in_func = 13970
+
+[symbols.SelfServerVisibilityLabelBranch]
+resolved_va = 0x006ED333
+deref_depth = 0
+ghidra_func = "FUN_006eccac"
+offset_in_func = 1671
 
 [symbols.PacketCoreSend]
 resolved_va = 0x004EAE68
@@ -254,6 +478,18 @@ resolved_va = 0x0072BD01
 deref_depth = 0
 ghidra_func = "FUN_0072bcb8"
 offset_in_func = 73
+
+[symbols.SpPerfectionLimitedCardAcceptGate]
+resolved_va = 0x006BE8F4
+deref_depth = 0
+ghidra_func = "FUN_006be89c"
+offset_in_func = 88
+
+[symbols.SpPerfectionStoneResolver]
+resolved_va = 0x006BE780
+deref_depth = 0
+ghidra_func = "FUN_006be780"
+offset_in_func = 0
 
 [symbols.RarityResetTextStyle]
 resolved_va = 0x00744CBD
@@ -438,20 +674,20 @@ size = 52
 source_file = "metadata/layouts.json"
 
 [layouts.BattlePassMissionRow.offsets]
-auxIconValue = 24
-auxIconVariant = 28
-auxItemCount = 36
-auxItemExtra = 40
-auxItemVnum = 32
-currentValue = 12
-missionGroup = 4
 missionSelectId = 0
 missionType = 2
-parameterText = 48
-parameterValue = 20
-rawStatusValue = 44
+missionGroup = 4
 rowState = 10
+currentValue = 12
 targetValue = 16
+parameterValue = 20
+auxIconValue = 24
+auxIconVariant = 28
+auxItemVnum = 32
+auxItemCount = 36
+auxItemExtra = 40
+rawStatusValue = 44
+parameterText = 48
 
 [layouts.IconProperties]
 size = 72
