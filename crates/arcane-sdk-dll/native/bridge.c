@@ -232,6 +232,9 @@ typedef struct ArcaneIconDimensions
    the clock). Drop the boss widget this far past the minimap-image top so it clears the channel
    line instead of sitting on it. */
 #define ARCANE_MAP_BOSS_WIDGET_CLOCK_CLEARANCE 24
+/* Gutter between the clock block's right edge and the minimap map image left edge. The widget's
+   right edge aligns with the clock's right edge = map-image-left minus this gutter. */
+#define ARCANE_MAP_BOSS_WIDGET_CLOCK_RIGHT_GUTTER 12
 #define ARCANE_MAP_BOSS_WIDGET_MIN_LEFT 4
 #define ARCANE_MAP_BOSS_LABEL_PADDING_X 7
 #define ARCANE_MAP_BOSS_LABEL_PADDING_Y 5
@@ -3438,7 +3441,7 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
                     minimap_image, &image_left, &image_top, &image_right, &image_bottom)
                 && image_right > image_left && image_top > 0)
             {
-                widget_right = (int16_t)(minimap_left + image_left);
+                widget_right = (int16_t)(minimap_left + image_left - ARCANE_MAP_BOSS_WIDGET_CLOCK_RIGHT_GUTTER);
                 top_inset = (int16_t)image_top;
             }
         }
