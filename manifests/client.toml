@@ -7,7 +7,7 @@ target_triple = "i686-pc-windows-msvc"
 [fingerprint]
 executable_name = "localhost.exe"
 file_version = "0.9.3.3252"
-sha256 = "EE2912B22219C23447DC7B413E113C2093C5FFD8259E4AC317146B448DABA64F"
+sha256 = "80448C72AC61BF9C982069C204752C165F96705F568F536FFBCDFA942595CE9C"
 disk_size = 4084080
 preferred_base_address = 0x00400000
 

@@ -1,33 +1,31 @@
 #!/usr/bin/env python3
 """Statically patch the NosTale client to hide hardcore-raid and Celestial Spire
-catacomb rows from the Family Missions window.
+catacomb rows from the Family Missions AND Family Achievements windows.
 
-The family-mission window's row builder is ``FUN_00648770``: it iterates the
-family mission list (``form+0x110``), reads each entry's mission vnum
-(``mov dx, word[entry]`` at VA 0x6487DB), and -- filtered by the selected tab --
-calls the single "add row" sink ``FUN_00649368``. Gating by vnum at this one
-loop removes the targeted rows on every tab regardless of how the list was
-filled. (Server-side these missions are already inert; this is the client-side
-display removal.)
+Both lists are built from the shared family catalog (vnums 9000-9199, sorted,
+looked up via FUN_004d551c). Each catalog defn has: vnum @[0], mission/achievement
+flag @[0xC] (0=mission, 1=achievement), category @[0xE], sub-type @[0x10],
+required level @[0x14]. Discriminators (verified from a live catalog dump):
+  * hardcore raid missions   : flag=0, e(0xE)=1, sub(0x10)=9  (+sub 10/11/12 boss)
+  * catacomb missions        : flag=0, e=2                     (+e=1 sub 13/14)
+  * hardcore/catacomb achiev. : flag=1, e>=3 (client-only vnums 9115-9135,
+                                9147-9166, 9175-9182; server-legit are e<=2)
 
-This installs a small x86-32 detour into the zeroed CODE slack at VA 0x00576C88
-(94 bytes of unreferenced CODE slack) and redirects the
-``mov eax,[0x0078D924]`` at the loop body (VA 0x006487DE, exactly 5 bytes) into
-the cave. The cave range-checks the vnum in DX and jumps to the loop-continue
-(0x006488CB) for the targeted missions, otherwise runs the displaced instruction
-and returns to 0x006487E3.
+Two in-place x86 detours (file size unchanged), each into zeroed CODE slack:
 
-Targeted vnum ranges (from srcs/WingsAPI.Game/Families/FamilyMissionVnums.cs):
-  * hardcore raids   9092-9129 (0x2384-0x23A9) and 9146 (0x23BA)
-  * Celestial Spire catacombs 9167-9188 (0x23CF-0x23E4)
-Kept: Nezarun/Crusher Nezarun (9189/9190) and all normal raids/missions.
+  MISSIONS  -- gate the row builder FUN_00648770 by mission vnum. Hook the
+  `mov eax,[0x0078D924]` at VA 0x006487DE into a cave @ 0x00576C88 that skips
+  the loop body (-> 0x006488CB) when DX (vnum) is in the hardcore (9092-9129,
+  9146) or catacomb (9167-9188) ranges.
 
-The patch is in-place (file size unchanged); only the SHA-256 changes, so the
-SDK manifest must be regenerated afterwards (refresh-client-manifest.ps1 /
-generate_client_manifest.py) and the SDK rebuilt + redeployed. The client has
-DYNAMICBASE off and always loads at 0x00400000, so the cave's absolute addresses
-are stable. This patch touches a different region than the login-language patch
-(scripts/patch_login_language_exe.py) and composes with it in either order.
+  ACHIEVEMENTS -- gate the achievements population FUN_00649490. Hook the
+  `cmp word[ebx+0xC],1` at VA 0x006494B4 into a cave @ 0x0077C372 that keeps the
+  entry only when flag==1 AND category(e) < 3, else jumps to the loop-continue
+  (-> 0x00649512), dropping every hardcore/catacomb achievement.
+
+The client has DYNAMICBASE off (base 0x00400000), so addresses are stable. Only
+the SHA-256 changes -> regenerate the SDK manifest FINGERPRINT (do NOT regenerate
+symbols) and rebuild + redeploy. Composes with the login-language patch.
 
 Usage:
     python scripts/patch_family_missions_exe.py [--exe C:\\Arcane\\NostaleClientX.exe]
@@ -40,26 +38,50 @@ import hashlib
 import shutil
 import struct
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_EXE = Path(r"C:\Arcane\NostaleClientX.exe")
 
-# Detour site: the `mov eax,[0x0078D924]` at the family-mission loop body (VA 0x006487DE).
-HOOK_VA = 0x006487DE
-HOOK_ORIG = bytes.fromhex("a124d97800")        # mov eax,[0x0078d924]
-HOOK_PATCHED = bytes.fromhex("e9a5e4f2ff")     # jmp 0x00576c88 (the cave)
 
-# Code cave: VA 0x00576C88 == file offset 0x00176088 (in 94 bytes of unreferenced CODE slack).
-CAVE_VA = 0x00576C88
-CAVE_FILE_OFF = 0x00176088
-# cmp dx,9092; jb keep; cmp dx,9129; jbe skip; cmp dx,9146; je skip;
-# cmp dx,9167; jb keep; cmp dx,9188; jbe skip;
-# keep: mov eax,[0x0078d924]; jmp 0x006487e3 ; skip: jmp 0x006488cb (loop-continue)
-CAVE_BLOB = bytes.fromhex(
-    "6681fa8423721c6681faa923761f6681faba2374186681facf2372076681fae4"
-    "23760aa124d97800e92e1b0d00e9111c0d00"
-)
-assert len(CAVE_BLOB) == 0x32, len(CAVE_BLOB)
+@dataclass(frozen=True)
+class Detour:
+    name: str
+    hook_va: int
+    hook_orig: bytes
+    hook_patched: bytes
+    cave_va: int
+    cave_file_off: int
+    cave_blob: bytes
+
+
+DETOURS = [
+    # MISSIONS: FUN_00648770 row builder, vnum gate.
+    Detour(
+        name="missions",
+        hook_va=0x006487DE,
+        hook_orig=bytes.fromhex("a124d97800"),       # mov eax,[0x0078d924]
+        hook_patched=bytes.fromhex("e9a5e4f2ff"),    # jmp 0x00576c88
+        cave_va=0x00576C88,
+        cave_file_off=0x00176088,
+        cave_blob=bytes.fromhex(
+            "6681fa8423721c6681faa923761f6681faba2374186681facf2372076681fae4"
+            "23760aa124d97800e92e1b0d00e9111c0d00"
+        ),
+    ),
+    # ACHIEVEMENTS: FUN_00649490 population, flag==1 && e<3 gate.
+    Detour(
+        name="achievements",
+        hook_va=0x006494B4,
+        hook_orig=bytes.fromhex("66837b0c01"),        # cmp word[ebx+0xc],1
+        hook_patched=bytes.fromhex("e9b92e1300"),     # jmp 0x0077c372
+        cave_va=0x0077C372,
+        cave_file_off=0x0037B772,
+        cave_blob=bytes.fromhex(
+            "66837b0c01750c66837b0e037d05e936d1ecffe988d1ecff"
+        ),
+    ),
+]
 
 
 def va_to_file_off(data: bytes, va: int) -> int:
@@ -82,21 +104,28 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().upper()
 
 
-def is_patched(data: bytes, hook_off: int) -> bool:
+def hook_off(data: bytes, d: Detour) -> int:
+    return va_to_file_off(data, d.hook_va)
+
+
+def is_applied(data: bytes, d: Detour) -> bool:
+    ho = hook_off(data, d)
     return (
-        data[hook_off:hook_off + 5] == HOOK_PATCHED
-        and data[CAVE_FILE_OFF:CAVE_FILE_OFF + len(CAVE_BLOB)] == CAVE_BLOB
+        data[ho:ho + len(d.hook_patched)] == d.hook_patched
+        and data[d.cave_file_off:d.cave_file_off + len(d.cave_blob)] == d.cave_blob
     )
 
 
-def apply_patch(data: bytearray, hook_off: int) -> None:
-    data[CAVE_FILE_OFF:CAVE_FILE_OFF + len(CAVE_BLOB)] = CAVE_BLOB
-    data[hook_off:hook_off + 5] = HOOK_PATCHED
+def apply_one(data: bytearray, d: Detour) -> None:
+    ho = hook_off(data, d)
+    data[d.cave_file_off:d.cave_file_off + len(d.cave_blob)] = d.cave_blob
+    data[ho:ho + len(d.hook_patched)] = d.hook_patched
 
 
-def revert_patch(data: bytearray, hook_off: int) -> None:
-    data[hook_off:hook_off + 5] = HOOK_ORIG
-    data[CAVE_FILE_OFF:CAVE_FILE_OFF + len(CAVE_BLOB)] = b"\x00" * len(CAVE_BLOB)
+def revert_one(data: bytearray, d: Detour) -> None:
+    ho = hook_off(data, d)
+    data[ho:ho + len(d.hook_orig)] = d.hook_orig
+    data[d.cave_file_off:d.cave_file_off + len(d.cave_blob)] = b"\x00" * len(d.cave_blob)
 
 
 def main() -> int:
@@ -112,34 +141,39 @@ def main() -> int:
         return 2
 
     data = bytearray(exe.read_bytes())
-    before = sha256_hex(data)
-    hook_off = va_to_file_off(data, HOOK_VA)
-    print(f"target      : {exe}")
-    print(f"size        : {len(data)} bytes")
-    print(f"sha256      : {before}")
-    print(f"hook offset : 0x{hook_off:08X}  bytes={data[hook_off:hook_off + 5].hex()}")
+    print(f"target : {exe}")
+    print(f"size   : {len(data)} bytes")
+    print(f"sha256 : {sha256_hex(data)}")
+    for d in DETOURS:
+        ho = hook_off(data, d)
+        print(f"  {d.name:12} hook @0x{ho:08X} = {data[ho:ho + len(d.hook_patched)].hex()}")
 
     if args.revert:
-        if not is_patched(data, hook_off):
+        changed = False
+        for d in DETOURS:
+            if is_applied(data, d):
+                revert_one(data, d); changed = True
+        if not changed:
             print("Not patched (or already reverted); nothing to do.")
             return 0
-        revert_patch(data, hook_off)
         exe.write_bytes(data)
         print(f"REVERTED. new sha256={sha256_hex(data)}")
         return 0
 
-    if is_patched(data, hook_off):
+    if all(is_applied(data, d) for d in DETOURS):
         print("Already patched; nothing to do (idempotent).")
         return 0
 
-    # Sanity-gate before mutating: detour site must be the untouched instruction
-    # and the cave must be empty slack (composable with the login-language patch).
+    # Sanity-gate before mutating each not-yet-applied detour.
     problems = []
-    if data[hook_off:hook_off + 5] != HOOK_ORIG:
-        problems.append(f"hook bytes != {HOOK_ORIG.hex()} (got {data[hook_off:hook_off + 5].hex()})")
-    slack = data[CAVE_FILE_OFF:CAVE_FILE_OFF + len(CAVE_BLOB)]
-    if any(slack):
-        problems.append("cave slack region is not zero")
+    for d in DETOURS:
+        if is_applied(data, d):
+            continue
+        ho = hook_off(data, d)
+        if data[ho:ho + len(d.hook_orig)] != d.hook_orig:
+            problems.append(f"{d.name}: hook bytes != {d.hook_orig.hex()} (got {data[ho:ho + len(d.hook_orig)].hex()})")
+        if any(data[d.cave_file_off:d.cave_file_off + len(d.cave_blob)]):
+            problems.append(f"{d.name}: cave slack region is not zero")
     if problems:
         print("ERROR: refusing to patch -- unexpected client:", file=sys.stderr)
         for p in problems:
@@ -149,21 +183,22 @@ def main() -> int:
     if not args.no_backup:
         bak = exe.with_suffix(exe.suffix + ".prefammissions.bak")
         if not bak.exists():
-            shutil.copy2(exe, bak)
-            print(f"backup      : {bak}")
+            shutil.copy2(exe, bak); print(f"backup : {bak}")
         else:
-            print(f"backup      : {bak} (already exists, kept)")
+            print(f"backup : {bak} (already exists, kept)")
 
-    apply_patch(data, hook_off)
-    if len(data) != len(exe.read_bytes()):
+    orig_len = len(data)
+    for d in DETOURS:
+        if not is_applied(data, d):
+            apply_one(data, d)
+    if len(data) != orig_len:
         print("ERROR: size changed unexpectedly", file=sys.stderr)
         return 4
     exe.write_bytes(data)
-    print("PATCHED.")
-    print(f"  cave @ file 0x{CAVE_FILE_OFF:08X} (VA 0x{CAVE_VA:08X}), {len(CAVE_BLOB)} bytes")
-    print(f"  hook @ file 0x{hook_off:08X}: {HOOK_ORIG.hex()} -> {HOOK_PATCHED.hex()}")
+    print("PATCHED (missions + achievements).")
     print(f"  new sha256 = {sha256_hex(data)}")
-    print("  NEXT: regenerate the SDK manifest for this exe, then rebuild + redeploy the SDK.")
+    print("  NEXT: update the SDK manifest [fingerprint].sha256 (do NOT regenerate symbols),")
+    print("        then rebuild + redeploy the SDK, and refresh manifest.json + LoginServer hash.")
     return 0
 
 

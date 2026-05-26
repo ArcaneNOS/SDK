@@ -106,3 +106,27 @@ callees, set the form/struct types) with live client testing — the GhidraMCP R
 GhidraMCP REST on http://localhost:8080 : `/strings`, `/get_function_by_address?address=`,
 `/disassemble_function?address=`, `/decompile_function?address=`, `/xrefs_to?address=`.
 (The SSE MCP on 8081 was intermittently down.)
+
+## UPDATE 2 — achievements hardcore/catacomb + level>20 (verified via live catalog dump)
+Family missions AND achievements are built from one shared catalog: a sorted TList
+at `[[0x78d924]]` (= [0x91d3f4] -> heap list obj, vtable 0x4cc544, FList, FCount~3436,
+items sorted by vnum). Lookup = FUN_004d551c -> FUN_004d550c (binary search) +
+FUN_0041ccf4 (FList[idx]). Defn struct: vnum @[0], flag @[0xC] (0=mission,1=achiev),
+category e @[0xE], sub @[0x10], required level @[0x14] (verified at the requirement
+render 0x648CB6: `MOVSX EAX, word[EDI+0x14]` -> "[Requirement: Family level %d or above]").
+
+Live dump (191 family defns, vnums 9000-9199) grouping by (flag,e,sub):
+  missions  e=1 sub=9  -> hardcore raids (9092-9112); sub 10/11/12 -> hardcore boss
+  missions  e=2        -> catacombs (9167-9174); e=1 sub 13/14 -> catacomb no-life
+  achiev.   e<=2 (9018-9074) -> LEGIT (level-unlocked, rainbow, act4/Berios) KEEP
+  achiev.   e>=3 -> client-only HARDCORE/CATACOMB: e=3 (9115-9135,21), e=4 (9147-9166,20),
+            e=5 (9175-9182,8) = 49 entries. No flag=0 entry has e>=3.
+  achiev.   e=0 vnum 9136-9145 -> kept (legit misc, NOT hardcore/catacomb).
+Max required level across all family defns = 20 -> "level>20" filter is a NO-OP.
+
+ACHIEVEMENTS patch (added to patch_family_missions_exe.py): hook FUN_00649490 at
+0x6494B4 (`cmp word[ebx+0xC],1`) -> cave @ 0x77C372: keep only if flag==1 && e(0xE)<3,
+else jmp loop-continue 0x649512. Removes the 49 hardcore/catacomb achievements.
+
+Full patched client SHA-256 (login-lang + missions + achievements) =
+80448C72AC61BF9C982069C204752C165F96705F568F536FFBCDFA942595CE9C.
