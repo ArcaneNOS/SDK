@@ -28,6 +28,7 @@ extern void arcane_status_timer_native_button_clicked(void);
 extern void arcane_status_timer_native_window_closed(void);
 extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
+extern void arcane_raid_box_drop_native_window_closed(void);
 extern int arcane_sync_companion_skill_bar_layout_now(void);
 
 void arcane_community_quest_button_click_handler(void);
@@ -40,6 +41,7 @@ void arcane_status_timer_button_noop_handler(void);
 void arcane_status_timer_window_close_handler(void);
 void arcane_gold_eater_window_close_handler(void);
 void arcane_gold_eater_spin_button_click_handler(void);
+void arcane_raid_box_drop_window_close_handler(void);
 void arcane_gold_eater_npc_interaction_gate_hook(void);
 void arcane_minimap_selector_refresh_call_hook(void);
 void arcane_companion_partner_position_call_hook(void);
@@ -51,6 +53,7 @@ static void __stdcall arcane_dispatch_status_timer_button_clicked(void);
 static void __stdcall arcane_dispatch_status_timer_window_closed(void);
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
+static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
 
 typedef struct ArcaneJumpHookHandle
 {
@@ -4676,6 +4679,549 @@ __declspec(dllexport) int arcane_handle_status_timer_window_key_message(
     }
 }
 
+/* ===================== Raid box drop-preview window =====================
+ * A native VCL form listing a raid box's drop table (item icon + name + drop %),
+ * mirroring the status-timer window (title/close/body + vertical rows) and the
+ * gold-eater reward slot (item icon resolved by vnum). Driven from Rust via the
+ * exports below. Trigger is wired separately (temp keybind for now). */
+#define ARCANE_RAID_BOX_DROP_WINDOW_WIDTH 360
+#define ARCANE_RAID_BOX_DROP_WINDOW_HEIGHT 420
+#define ARCANE_RAID_BOX_DROP_ROW_COUNT 8u
+#define ARCANE_RAID_BOX_DROP_ROW_HEIGHT 40
+#define ARCANE_RAID_BOX_DROP_ROW_GAP 4
+#define ARCANE_RAID_BOX_DROP_ROW_FIRST_TOP 8
+
+typedef struct ArcaneRaidBoxDropRowWidgets
+{
+    uintptr_t panel;
+    uintptr_t icon_slot;
+    uintptr_t name_label;
+    uintptr_t chance_label;
+    uint32_t item_vnum;
+    uint8_t visible;
+} ArcaneRaidBoxDropRowWidgets;
+
+static uintptr_t g_raid_box_drop_window = 0;
+static uintptr_t g_raid_box_drop_window_root = 0;
+static uintptr_t g_raid_box_drop_window_title = 0;
+static uintptr_t g_raid_box_drop_window_body = 0;
+static uintptr_t g_raid_box_drop_window_close_button = 0;
+static ArcaneRaidBoxDropRowWidgets g_raid_box_drop_rows[ARCANE_RAID_BOX_DROP_ROW_COUNT];
+
+static int __cdecl arcane_raid_box_drop_native_window_is_visible(void)
+{
+    int visible;
+
+    __try
+    {
+        visible = g_raid_box_drop_window != 0 && *(uint8_t*)(g_raid_box_drop_window + 0x18) != 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        visible = 0;
+    }
+
+    return visible;
+}
+
+static void arcane_raid_box_drop_center_window(
+    uintptr_t parent_widget,
+    int16_t* left,
+    int16_t* top,
+    int16_t* right,
+    int16_t* bottom)
+{
+    int16_t modal_width;
+    int16_t modal_height;
+    int32_t centered_left;
+    int32_t centered_top;
+
+    if (left == NULL || top == NULL || right == NULL || bottom == NULL)
+    {
+        return;
+    }
+
+    arcane_gold_eater_read_parent_area(parent_widget, &modal_width, &modal_height);
+    centered_left = ((int32_t)modal_width - ARCANE_RAID_BOX_DROP_WINDOW_WIDTH) / 2;
+    centered_top = ((int32_t)modal_height - ARCANE_RAID_BOX_DROP_WINDOW_HEIGHT) / 2;
+    if (centered_left < 0)
+    {
+        centered_left = 0;
+    }
+    if (centered_top < 0)
+    {
+        centered_top = 0;
+    }
+
+    *left = (int16_t)centered_left;
+    *top = (int16_t)centered_top;
+    *right = (int16_t)(centered_left + ARCANE_RAID_BOX_DROP_WINDOW_WIDTH);
+    *bottom = (int16_t)(centered_top + ARCANE_RAID_BOX_DROP_WINDOW_HEIGHT);
+}
+
+static void arcane_raid_box_drop_configure_close_button(uintptr_t button)
+{
+    if (button == 0)
+    {
+        return;
+    }
+
+    arcane_configure_close_button_visual_states(button);
+    *(uintptr_t*)(button + 0xBC) = g_raid_box_drop_window;
+    *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_raid_box_drop_window_close_handler;
+}
+
+/* Mirror of arcane_gold_eater_clear_reward_slot operating on a row's icon slot. */
+static void arcane_raid_box_drop_clear_row_icon(uintptr_t slot_widget)
+{
+    uintptr_t exe_base;
+    uintptr_t set_interactive_fn;
+    uintptr_t set_visible_fn;
+    uintptr_t slot_data;
+    uint8_t* slot;
+
+    if (slot_widget == 0)
+    {
+        return;
+    }
+
+    slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
+    slot_data = *(uintptr_t*)slot;
+    if (slot_data != 0)
+    {
+        arcane_community_quest_release_reward_slot(slot_data);
+    }
+
+    memset(slot, 0, 0x20);
+    *(uint8_t*)(slot_widget + 0xB4) = 0;
+    *(uint16_t*)(slot_widget + 0xB6) = 0;
+    *(uint16_t*)(slot_widget + 0xB8) = 0;
+    *(uint32_t*)(slot_widget + 0xC0) = 0;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base != 0)
+    {
+        set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+        __asm
+        {
+            xor edx, edx
+            mov eax, slot_widget
+            call set_interactive_fn
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
+    }
+
+    *(uint32_t*)(slot_widget + 0x41) = 0xFFFFFFFFu;
+    *(uint8_t*)(slot_widget + 0x8C) = 0;
+    *(uint8_t*)(slot_widget + 0xD0) = 0;
+    *(uint8_t*)(slot_widget + 0x19) = 0;
+}
+
+/* Mirror of arcane_gold_eater_configure_reward_slot operating on a row's icon slot. */
+static int arcane_raid_box_drop_set_row_icon(uintptr_t slot_widget, uint32_t item_vnum, uint32_t amount)
+{
+    uintptr_t exe_base;
+    uintptr_t item_data;
+    uintptr_t slot_context;
+    uintptr_t init_slot_fn;
+    uintptr_t set_interactive_fn;
+    uintptr_t set_visible_fn;
+    uintptr_t slot_data;
+    uint8_t* slot;
+    uint32_t slot_aux;
+    uint16_t display_amount;
+
+    if (slot_widget == 0)
+    {
+        return 0;
+    }
+
+    arcane_raid_box_drop_clear_row_icon(slot_widget);
+    if (item_vnum == 0)
+    {
+        return 1;
+    }
+
+    item_data = arcane_gold_eater_lookup_item(item_vnum);
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || item_data == 0)
+    {
+        return 0;
+    }
+
+    slot_context = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA);
+    if (slot_context == 0)
+    {
+        return 0;
+    }
+
+    slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
+    *(uint32_t*)(slot_widget + 0x60) = 0;
+    *(uint8_t*)(slot_widget + 0xB4) = ARCANE_GOLD_EATER_REWARD_SLOT_KIND;
+    *(uint16_t*)(slot_widget + 0xB6) = *(uint16_t*)(item_data + 0x5Cu);
+    *(uint16_t*)(slot_widget + 0xB8) = (uint16_t)item_vnum;
+
+    init_slot_fn = exe_base + ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA;
+    slot_aux = *(uint16_t*)(item_data + 0x4Au);
+    __asm
+    {
+        push slot_aux
+        mov edx, slot
+        mov ecx, item_data
+        mov eax, slot_context
+        call init_slot_fn
+    }
+
+    slot_data = *(uintptr_t*)slot;
+    if (slot_data == 0)
+    {
+        return 0;
+    }
+
+    display_amount = amount > 1u ? (amount > 65535u ? 65535u : (uint16_t)amount) : 0xFFFFu;
+    *(uint16_t*)(slot_data + 0x20) = display_amount;
+    *(uint8_t*)(slot_widget + 0xB4) = ARCANE_GOLD_EATER_REWARD_SLOT_KIND;
+    *(uint32_t*)(slot_widget + 0x41) = 0xFFFFFFFFu;
+    *(uint32_t*)(slot_widget + 0xC0) = *(uint32_t*)(slot_widget + 0xBC);
+
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    __asm
+    {
+        mov edx, 1
+        mov eax, slot_widget
+        call set_interactive_fn
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, slot_widget, 1);
+
+    *(uint8_t*)(slot_widget + 0x8C) = 1;
+    *(uint8_t*)(slot_widget + 0xD0) = 0;
+    *(uint8_t*)(slot_widget + 0x19) = 1;
+    return 1;
+}
+
+static uintptr_t arcane_create_raid_box_drop_window(uintptr_t root_widget)
+{
+    uintptr_t exe_base;
+    uintptr_t parent_widget;
+    uintptr_t set_visible_fn;
+    uintptr_t close_button;
+    uint32_t row_index;
+    int16_t window_left;
+    int16_t window_top;
+    int16_t window_right;
+    int16_t window_bottom;
+
+    if (root_widget == 0)
+    {
+        return 0;
+    }
+    if (g_raid_box_drop_window != 0 && g_raid_box_drop_window_root == root_widget)
+    {
+        return g_raid_box_drop_window;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    parent_widget = *(uintptr_t*)(root_widget + 0x08);
+    if (parent_widget == 0)
+    {
+        parent_widget = root_widget;
+    }
+
+    arcane_raid_box_drop_center_window(
+        parent_widget,
+        &window_left,
+        &window_top,
+        &window_right,
+        &window_bottom);
+    g_raid_box_drop_window = arcane_status_timer_create_native_form(
+        parent_widget,
+        window_left,
+        window_top,
+        window_right,
+        window_bottom);
+    if (g_raid_box_drop_window == 0)
+    {
+        return 0;
+    }
+    g_raid_box_drop_window_root = root_widget;
+
+    g_raid_box_drop_window_title = arcane_community_quest_create_label(
+        g_raid_box_drop_window,
+        12,
+        5,
+        ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 34,
+        24,
+        0xFFFFFFFFu,
+        "Box Drops");
+    arcane_native_set_widget_interactive(g_raid_box_drop_window_title, 0);
+
+    close_button = arcane_community_quest_construct_widget(
+        ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA,
+        ARCANE_TEW_GRAPHIC_BUTTON_CTOR_RVA,
+        g_raid_box_drop_window);
+    g_raid_box_drop_window_close_button = close_button;
+    if (close_button != 0)
+    {
+        arcane_community_quest_set_bounds(
+            close_button,
+            ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 24,
+            4,
+            ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 4,
+            24);
+        arcane_raid_box_drop_configure_close_button(close_button);
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, close_button, 1);
+    }
+
+    g_raid_box_drop_window_body = arcane_community_quest_create_panel(
+        g_raid_box_drop_window,
+        8,
+        31,
+        ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 8,
+        ARCANE_RAID_BOX_DROP_WINDOW_HEIGHT - 8,
+        ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+    if (g_raid_box_drop_window_body != 0)
+    {
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_raid_box_drop_window_body, 1);
+    }
+
+    for (row_index = 0; row_index < ARCANE_RAID_BOX_DROP_ROW_COUNT; ++row_index)
+    {
+        int16_t row_top = (int16_t)(ARCANE_RAID_BOX_DROP_ROW_FIRST_TOP
+            + row_index * (ARCANE_RAID_BOX_DROP_ROW_HEIGHT + ARCANE_RAID_BOX_DROP_ROW_GAP));
+        ArcaneRaidBoxDropRowWidgets* row = &g_raid_box_drop_rows[row_index];
+        uintptr_t row_parent = g_raid_box_drop_window_body != 0 ? g_raid_box_drop_window_body : g_raid_box_drop_window;
+
+        row->visible = 0;
+        row->item_vnum = 0;
+        row->panel = arcane_community_quest_create_panel(
+            row_parent,
+            11,
+            row_top,
+            ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 27,
+            (int16_t)(row_top + ARCANE_RAID_BOX_DROP_ROW_HEIGHT),
+            ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
+            ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+        if (row->panel == 0)
+        {
+            continue;
+        }
+        arcane_native_set_widget_interactive(row->panel, 0);
+
+        row->icon_slot = arcane_community_quest_create_reward_slot(
+            row->panel,
+            4,
+            3,
+            38,
+            37);
+        arcane_raid_box_drop_clear_row_icon(row->icon_slot);
+
+        row->name_label = arcane_community_quest_create_label(
+            row->panel,
+            46,
+            3,
+            ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 36,
+            21,
+            0xFFFFFFFFu,
+            "");
+        arcane_native_set_widget_interactive(row->name_label, 0);
+
+        row->chance_label = arcane_community_quest_create_label(
+            row->panel,
+            46,
+            21,
+            ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 36,
+            38,
+            0xFFFFD46Au,
+            "");
+        arcane_native_set_widget_interactive(row->chance_label, 0);
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+    }
+
+    arcane_gold_eater_set_native_form_visible(g_raid_box_drop_window, 0);
+    return g_raid_box_drop_window;
+}
+
+__declspec(dllexport) int arcane_set_raid_box_drop_window_visible(int visible)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0)
+        {
+            return 0;
+        }
+
+        root_widget = arcane_community_quest_live_root_widget(exe_base);
+        if (root_widget == 0)
+        {
+            return 0;
+        }
+
+        if (arcane_create_raid_box_drop_window(root_widget) == 0)
+        {
+            return 0;
+        }
+
+        arcane_gold_eater_set_native_form_visible(g_raid_box_drop_window, visible != 0 ? 1 : 0);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_hide_existing_raid_box_drop_window(void)
+{
+    __try
+    {
+        if (g_raid_box_drop_window != 0)
+        {
+            arcane_gold_eater_set_native_form_visible(g_raid_box_drop_window, 0);
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_clear_raid_box_drop_window_rows(void)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t row_index;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_raid_box_drop_window == 0)
+        {
+            return 0;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        for (row_index = 0; row_index < ARCANE_RAID_BOX_DROP_ROW_COUNT; ++row_index)
+        {
+            ArcaneRaidBoxDropRowWidgets* row = &g_raid_box_drop_rows[row_index];
+            arcane_raid_box_drop_clear_row_icon(row->icon_slot);
+            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->name_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 0);
+            row->visible = 0;
+            row->item_vnum = 0;
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_update_raid_box_drop_window_row(
+    uint32_t row_index,
+    uint32_t item_vnum,
+    uint32_t amount,
+    const char* name,
+    const char* chance,
+    int visible)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+    uintptr_t set_visible_fn;
+    ArcaneRaidBoxDropRowWidgets* row;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || row_index >= ARCANE_RAID_BOX_DROP_ROW_COUNT)
+        {
+            return 0;
+        }
+
+        root_widget = arcane_community_quest_live_root_widget(exe_base);
+        if (root_widget == 0)
+        {
+            return 0;
+        }
+        if (arcane_create_raid_box_drop_window(root_widget) == 0)
+        {
+            return 0;
+        }
+
+        row = &g_raid_box_drop_rows[row_index];
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        if (visible == 0)
+        {
+            arcane_raid_box_drop_clear_row_icon(row->icon_slot);
+            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->name_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 0);
+            row->visible = 0;
+            row->item_vnum = 0;
+            return 1;
+        }
+
+        arcane_raid_box_drop_set_row_icon(row->icon_slot, item_vnum, amount);
+        arcane_community_quest_assign_label_text(row->name_label, name);
+        arcane_community_quest_assign_label_text(row->chance_label, chance);
+        arcane_native_set_widget_visible(set_visible_fn, row->panel, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->name_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 1);
+        row->visible = 1;
+        row->item_vnum = item_vnum;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_handle_raid_box_drop_window_key_message(
+    uint32_t message,
+    uint32_t virtual_key)
+{
+    __try
+    {
+        if ((message != 0x0100u && message != 0x0104u) || virtual_key != 0x1Bu)
+        {
+            return 0;
+        }
+        if (!arcane_raid_box_drop_native_window_is_visible())
+        {
+            return 0;
+        }
+
+        arcane_set_raid_box_drop_window_visible(0);
+        arcane_dispatch_raid_box_drop_window_closed();
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
 __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
 {
     uintptr_t exe_base;
@@ -6664,6 +7210,17 @@ static void __stdcall arcane_dispatch_gold_eater_window_closed(void)
     }
 }
 
+static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void)
+{
+    __try
+    {
+        arcane_raid_box_drop_native_window_closed();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void)
 {
     __try
@@ -6939,6 +7496,20 @@ __declspec(naked) void arcane_gold_eater_window_close_handler(void)
         pushad
         pushfd
         call arcane_dispatch_gold_eater_window_closed
+        popfd
+        popad
+        mov eax, 1
+        ret
+    }
+}
+
+__declspec(naked) void arcane_raid_box_drop_window_close_handler(void)
+{
+    __asm
+    {
+        pushad
+        pushfd
+        call arcane_dispatch_raid_box_drop_window_closed
         popfd
         popad
         mov eax, 1

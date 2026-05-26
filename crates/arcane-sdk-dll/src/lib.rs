@@ -2426,6 +2426,18 @@ unsafe extern "C" {
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_status_timer_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
+    fn arcane_set_raid_box_drop_window_visible(visible: i32) -> i32;
+    fn arcane_hide_existing_raid_box_drop_window() -> i32;
+    fn arcane_clear_raid_box_drop_window_rows() -> i32;
+    fn arcane_update_raid_box_drop_window_row(
+        row_index: u32,
+        item_vnum: u32,
+        amount: u32,
+        name: *const c_char,
+        chance: *const c_char,
+        visible: i32,
+    ) -> i32;
+    fn arcane_handle_raid_box_drop_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
     fn arcane_install_nos0577_packet_send_call_hook(
         target: *mut c_void,
@@ -2924,6 +2936,21 @@ unsafe extern "system" fn arcane_thread_message_filter(
                             message.wParam as u32,
                         )
                     };
+                }
+                if handled == 0 {
+                    handled = unsafe {
+                        arcane_handle_raid_box_drop_window_key_message(
+                            message.message,
+                            message.wParam as u32,
+                        )
+                    };
+                }
+                // TEMP trigger (window-first iteration): F8 toggles the raid box drop
+                // window with the last received rbxdrop rows, or test rows if none yet.
+                // Replaced by the inventory right-click hook once that is RE'd.
+                if handled == 0 && message.wParam as u32 == 0x77 {
+                    RAID_BOX_DROP_NATIVE_RUNTIME.toggle_test();
+                    handled = 1;
                 }
                 if handled != 0 {
                     message.message = WM_NULL;
@@ -5442,6 +5469,134 @@ pub extern "C" fn arcane_gold_eater_native_window_closed() {
     GOLD_EATER_NATIVE_RUNTIME.clear_active();
 }
 
+// ===================== Raid box drop-preview window =====================
+// Drives the native VCL form built in bridge.c. Decodes the server `rbxdrop`
+// packet and pushes icon/name/chance rows. Trigger is temporary (F8 toggle)
+// until the inventory right-click hook is RE'd.
+const RAID_BOX_DROP_MAX_ROWS: usize = 8;
+
+struct RaidBoxDropDisplayRow {
+    item_vnum: u32,
+    amount: u32,
+    name: CString,
+    chance: CString,
+}
+
+#[derive(Default)]
+struct RaidBoxDropNativeRuntimeState {
+    rows: ParkingMutex<Vec<RaidBoxDropDisplayRow>>,
+    visible: std::sync::atomic::AtomicBool,
+}
+
+static RAID_BOX_DROP_NATIVE_RUNTIME: Lazy<RaidBoxDropNativeRuntimeState> =
+    Lazy::new(RaidBoxDropNativeRuntimeState::default);
+
+impl RaidBoxDropNativeRuntimeState {
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some(rows) = parse_raid_box_drop_packet(packet) else {
+            return;
+        };
+        *self.rows.lock() = rows;
+        let _ = self.render();
+    }
+
+    fn render(&self) -> bool {
+        unsafe {
+            if arcane_set_raid_box_drop_window_visible(1) == 0 {
+                return false;
+            }
+            let _ = arcane_clear_raid_box_drop_window_rows();
+        }
+        let rows = self.rows.lock();
+        for (index, row) in rows.iter().take(RAID_BOX_DROP_MAX_ROWS).enumerate() {
+            unsafe {
+                let _ = arcane_update_raid_box_drop_window_row(
+                    index as u32,
+                    row.item_vnum,
+                    row.amount,
+                    row.name.as_ptr(),
+                    row.chance.as_ptr(),
+                    1,
+                );
+            }
+        }
+        self.visible.store(true, Ordering::Release);
+        true
+    }
+
+    fn hide(&self) {
+        unsafe {
+            let _ = arcane_hide_existing_raid_box_drop_window();
+        }
+        self.visible.store(false, Ordering::Release);
+    }
+
+    fn toggle_test(&self) {
+        if self.visible.load(Ordering::Acquire) {
+            self.hide();
+            return;
+        }
+        if self.rows.lock().is_empty() {
+            *self.rows.lock() = raid_box_drop_test_rows();
+        }
+        let _ = self.render();
+    }
+
+    fn clear_active(&self) {
+        self.visible.store(false, Ordering::Release);
+    }
+}
+
+fn raid_box_drop_make_row(item_vnum: u32, amount: u32, chance_basis_points: i32) -> RaidBoxDropDisplayRow {
+    let name = if amount > 1 {
+        format!("#{item_vnum} x{amount}")
+    } else {
+        format!("#{item_vnum}")
+    };
+    let chance = format!("{:.2}%", chance_basis_points as f64 / 100.0);
+    RaidBoxDropDisplayRow {
+        item_vnum,
+        amount,
+        name: CString::new(name).unwrap_or_default(),
+        chance: CString::new(chance).unwrap_or_default(),
+    }
+}
+
+fn parse_raid_box_drop_packet(packet: &str) -> Option<Vec<RaidBoxDropDisplayRow>> {
+    let tokens: Vec<&str> = packet.split_whitespace().collect();
+    if tokens.len() < 5 || tokens[0] != "rbxdrop" {
+        return None;
+    }
+    let count: usize = tokens[4].parse().ok()?;
+    let mut rows = Vec::with_capacity(count);
+    for token in tokens.iter().skip(5).take(count) {
+        let mut fields = token.split('.');
+        let item_vnum: u32 = fields.next()?.parse().ok()?;
+        let amount: u32 = fields.next()?.parse().ok()?;
+        let _upgrade: i32 = fields.next()?.parse().ok()?;
+        let chance_basis_points: i32 = fields.next()?.parse().ok()?;
+        rows.push(raid_box_drop_make_row(item_vnum, amount, chance_basis_points));
+    }
+    Some(rows)
+}
+
+fn raid_box_drop_test_rows() -> Vec<RaidBoxDropDisplayRow> {
+    [
+        (1024u32, 1u32, 2500i32),
+        (4779, 1, 1500),
+        (2282, 10, 4000),
+        (1030, 5, 1000),
+    ]
+    .iter()
+    .map(|(vnum, amount, bp)| raid_box_drop_make_row(*vnum, *amount, *bp))
+    .collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_raid_box_drop_native_window_closed() {
+    RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_rewrite_sent_packet(packet: *mut c_char) -> i32 {
     if packet.is_null() {
@@ -5587,6 +5742,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let is_map_boss_widget_state =
         received_header.is_some_and(|header| header == b"ark_boss" || header == b"mapout");
+    let is_raid_box_drop_state = received_header.is_some_and(|header| header == b"rbxdrop");
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
     let is_space_target_block_state = received_header.is_some_and(|header| header == b"arc_tblk");
     let is_space_target_block_clear =
@@ -5617,6 +5773,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_status_timer_state
             && !is_gold_eater_state
             && !is_map_boss_widget_state
+            && !is_raid_box_drop_state
             && !is_ftpt_state
             && !is_space_target_block_state
             && !is_space_target_block_clear
@@ -5639,6 +5796,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_map_boss_widget_state {
             MAP_BOSS_WIDGET_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_raid_box_drop_state {
+            RAID_BOX_DROP_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_ftpt_state {
             FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());
