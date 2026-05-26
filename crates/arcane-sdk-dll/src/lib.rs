@@ -81,6 +81,11 @@ const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
 const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
     ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
+// The client's nameplate draw (FUN_0056b1e0) only treats +0x20C as a "role" when the visual
+// entity's type byte at +0x04 == 1 (player). Monsters (3) / NPCs (2) reach the same draw path
+// but their +0x20C is unrelated data, so the role override must be gated on this type byte.
+const ROLE_VISUAL_ENTITY_TYPE_OFFSET: usize = 0x04;
+const ROLE_VISUAL_ENTITY_PLAYER_TYPE: u8 = 0x01;
 const FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET: usize = 8;
 const FTPT_TYPE2_MAX_LITERAL_STORAGE_LEN: usize = FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + 16;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES: [usize; 3] =
@@ -7765,6 +7770,17 @@ pub extern "C" fn arcane_apply_battle_pass_row(
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_apply_role_name_override(frame_base: u32, player_object: u32) {
     if frame_base == 0 || player_object == 0 {
+        return;
+    }
+
+    // Only player entities have a role at +0x20C. The hooked nameplate draw runs for every
+    // visual entity (players, NPCs, monsters); for a monster the +0x20C bytes are unrelated and
+    // occasionally match a configured role, which previously made us rebuild its name from
+    // garbage, overwrite the draw BSTR and free the real one -> the mob's name flickered to
+    // random words. Bail out for any non-player entity (type byte at +0x04 != 1).
+    let entity_type =
+        unsafe { *((player_object as usize + ROLE_VISUAL_ENTITY_TYPE_OFFSET) as *const u8) };
+    if entity_type != ROLE_VISUAL_ENTITY_PLAYER_TYPE {
         return;
     }
 
