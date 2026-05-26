@@ -228,6 +228,10 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_MAP_BOSS_WIDGET_HEIGHT 32
 #define ARCANE_MAP_BOSS_WIDGET_GAP 6
 #define ARCANE_MAP_BOSS_WIDGET_TOP_INSET 3
+/* The minimap reserves a left strip at image-top level for the "Channel : N" readout (just below
+   the clock). Drop the boss widget this far past the minimap-image top so it clears the channel
+   line instead of sitting on it. */
+#define ARCANE_MAP_BOSS_WIDGET_CLOCK_CLEARANCE 24
 #define ARCANE_MAP_BOSS_WIDGET_MIN_LEFT 4
 #define ARCANE_MAP_BOSS_LABEL_PADDING_X 7
 #define ARCANE_MAP_BOSS_LABEL_PADDING_Y 5
@@ -3445,7 +3449,7 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
         }
     }
 
-    widget_top = (int16_t)(minimap_top + top_inset);
+    widget_top = (int16_t)(minimap_top + top_inset + ARCANE_MAP_BOSS_WIDGET_CLOCK_CLEARANCE);
     widget_bottom = (int16_t)(widget_top + ARCANE_MAP_BOSS_WIDGET_HEIGHT);
     arcane_community_quest_set_bounds(
         g_map_boss_widget,
