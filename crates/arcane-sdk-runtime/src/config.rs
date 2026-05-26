@@ -185,6 +185,8 @@ pub struct FeaturesConfig {
     #[serde(default)]
     pub raid_list: ToggleConfig,
     #[serde(default)]
+    pub raid_box_drop: ToggleConfig,
+    #[serde(default)]
     pub ui: UiFeatureConfig,
 }
 
@@ -200,6 +202,7 @@ impl Default for FeaturesConfig {
             community_quests: ToggleConfig::enabled(),
             packet: ToggleConfig::enabled(),
             raid_list: ToggleConfig::enabled(),
+            raid_box_drop: ToggleConfig::enabled(),
             ui: UiFeatureConfig::default(),
         }
     }
