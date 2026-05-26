@@ -5,7 +5,7 @@ generated_at_utc = "2026-05-06T16:43:01.115947+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
-executable_name = "localhost.exe"
+executable_name = "NostaleClientX.exe"
 file_version = "0.9.3.3252"
 sha256 = "6E1235EA9F7B2683FCC184DB1B2AAB3BD581F8866A904FD276241FF532484432"
 disk_size = 4084080
