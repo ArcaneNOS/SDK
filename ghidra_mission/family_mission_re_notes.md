@@ -130,3 +130,14 @@ else jmp loop-continue 0x649512. Removes the 49 hardcore/catacomb achievements.
 
 Full patched client SHA-256 (login-lang + missions + achievements) =
 80448C72AC61BF9C982069C204752C165F96705F568F536FFBCDFA942595CE9C.
+
+## UPDATE 3 — "Family Level 21-30 Unlocked" achievements (above level-20 cap)
+"things for family level above 20" meant these level-unlock achievements, NOT a
+required_level>20 filter. Level-unlock achievements are e=0 sub=0: legit levels 2-20
+= vnums 9018-9036; the above-cap ones (levels 21-30) = vnums 9136-9145 (their title id
+[0xa] is 13428-13437 vs 9618-9636 for the legit ones). Extended the achievements cave
+(@0x77C372, now 38 bytes) to also skip vnum in [9136,9145]:
+  cmp[ebx+0xc],1; jnz skip; cmp[ebx+0xe],3; jge skip;
+  cmp word[ebx],9136; jl add; cmp word[ebx],9145; jle skip; add: jmp 0x6494bb; skip: jmp 0x649512
+Full patched client SHA-256 (login-lang + missions + achievements incl level21-30) =
+6E1235EA9F7B2683FCC184DB1B2AAB3BD581F8866A904FD276241FF532484432.

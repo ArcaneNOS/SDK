@@ -69,7 +69,11 @@ DETOURS = [
             "23760aa124d97800e92e1b0d00e9111c0d00"
         ),
     ),
-    # ACHIEVEMENTS: FUN_00649490 population, flag==1 && e<3 gate.
+    # ACHIEVEMENTS: FUN_00649490 population. Keep an entry only if it is an
+    # achievement (flag==1) AND category e(0xE) < 3 (drop e>=3 = client-only
+    # hardcore/catacomb achievements 9115-9135/9147-9166/9175-9182) AND its vnum
+    # is NOT in 9136-9145 (the "Family Level 21-30 Unlocked" achievements, which
+    # are above the level-20 cap). Else jmp the loop-continue 0x649512.
     Detour(
         name="achievements",
         hook_va=0x006494B4,
@@ -77,8 +81,12 @@ DETOURS = [
         hook_patched=bytes.fromhex("e9b92e1300"),     # jmp 0x0077c372
         cave_va=0x0077C372,
         cave_file_off=0x0037B772,
+        # cmp[ebx+0xc],1; jnz skip; cmp[ebx+0xe],3; jge skip;
+        # cmp word[ebx],9136; jl add; cmp word[ebx],9145; jle skip;
+        # add: jmp 0x6494bb ; skip: jmp 0x649512
         cave_blob=bytes.fromhex(
-            "66837b0c01750c66837b0e037d05e936d1ecffe988d1ecff"
+            "66837b0c01751a66837b0e037d1366813bb0237c0766813bb9237e05"
+            "e928d1ecffe97ad1ecff"
         ),
     ),
 ]
