@@ -3419,18 +3419,12 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
         return 0;
     }
 
+    /* The minimap widget includes the clock + "Channel : N" strip on its left, with the map image
+       child offset past it. So the map image's local left marks where the clock block ends, and its
+       top marks where the clock/channel rows end. Align the boss widget's RIGHT edge with the map
+       image left (= the clock's right edge) and drop its TOP below the channel line. Falls back to
+       the container edge + stock insets if the image child can't be read. */
     widget_right = (int16_t)(minimap_left - ARCANE_MAP_BOSS_WIDGET_GAP);
-    widget_left = (int16_t)(widget_right - ARCANE_MAP_BOSS_WIDGET_WIDTH);
-    if (widget_left < ARCANE_MAP_BOSS_WIDGET_MIN_LEFT)
-    {
-        widget_left = ARCANE_MAP_BOSS_WIDGET_MIN_LEFT;
-        widget_right = (int16_t)(widget_left + ARCANE_MAP_BOSS_WIDGET_WIDTH);
-    }
-
-    /* The minimap container reserves its top strip for the clock + channel readout (the map image
-       only starts at MINIMAP_IMAGE_*_TOP within the container). Anchoring at the container top put
-       the boss widget on top of the clock, so align its top with the minimap image instead — that
-       drops it just below the clock and adapts to stock vs compact minimap automatically. */
     top_inset = ARCANE_MINIMAP_IMAGE_STOCK_TOP;
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
@@ -3442,11 +3436,19 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
             if (arcane_widget_pointer_looks_valid(exe_base, minimap_image)
                 && arcane_community_quest_read_widget_local_rect(
                     minimap_image, &image_left, &image_top, &image_right, &image_bottom)
-                && image_top > 0)
+                && image_right > image_left && image_top > 0)
             {
+                widget_right = (int16_t)(minimap_left + image_left);
                 top_inset = (int16_t)image_top;
             }
         }
+    }
+
+    widget_left = (int16_t)(widget_right - ARCANE_MAP_BOSS_WIDGET_WIDTH);
+    if (widget_left < ARCANE_MAP_BOSS_WIDGET_MIN_LEFT)
+    {
+        widget_left = ARCANE_MAP_BOSS_WIDGET_MIN_LEFT;
+        widget_right = (int16_t)(widget_left + ARCANE_MAP_BOSS_WIDGET_WIDTH);
     }
 
     widget_top = (int16_t)(minimap_top + top_inset + ARCANE_MAP_BOSS_WIDGET_CLOCK_CLEARANCE);
