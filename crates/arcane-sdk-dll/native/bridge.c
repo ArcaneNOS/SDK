@@ -3391,6 +3391,14 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
     int16_t widget_top;
     int16_t widget_right;
     int16_t widget_bottom;
+    int16_t top_inset;
+    uintptr_t exe_base;
+    uintptr_t minimap;
+    uintptr_t minimap_image;
+    int32_t image_left;
+    int32_t image_top;
+    int32_t image_right;
+    int32_t image_bottom;
 
     if (!arcane_map_boss_read_minimap_anchor(
             &parent_widget,
@@ -3415,7 +3423,29 @@ static uint8_t arcane_sync_map_boss_widget_bounds(void)
         widget_right = (int16_t)(widget_left + ARCANE_MAP_BOSS_WIDGET_WIDTH);
     }
 
-    widget_top = (int16_t)(minimap_top + ARCANE_MAP_BOSS_WIDGET_TOP_INSET);
+    /* The minimap container reserves its top strip for the clock + channel readout (the map image
+       only starts at MINIMAP_IMAGE_*_TOP within the container). Anchoring at the container top put
+       the boss widget on top of the clock, so align its top with the minimap image instead — that
+       drops it just below the clock and adapts to stock vs compact minimap automatically. */
+    top_inset = ARCANE_MINIMAP_IMAGE_STOCK_TOP;
+    exe_base = arcane_main_module_base();
+    if (exe_base != 0)
+    {
+        minimap = arcane_live_minimap_widget(exe_base);
+        if (arcane_widget_pointer_looks_valid(exe_base, minimap))
+        {
+            minimap_image = *(uintptr_t*)(minimap + ARCANE_MINIMAP_IMAGE_WIDGET_OFFSET);
+            if (arcane_widget_pointer_looks_valid(exe_base, minimap_image)
+                && arcane_community_quest_read_widget_local_rect(
+                    minimap_image, &image_left, &image_top, &image_right, &image_bottom)
+                && image_top > 0)
+            {
+                top_inset = (int16_t)image_top;
+            }
+        }
+    }
+
+    widget_top = (int16_t)(minimap_top + top_inset);
     widget_bottom = (int16_t)(widget_top + ARCANE_MAP_BOSS_WIDGET_HEIGHT);
     arcane_community_quest_set_bounds(
         g_map_boss_widget,
