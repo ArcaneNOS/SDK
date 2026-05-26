@@ -74,8 +74,8 @@ DETOURS = [
         cave_va=0x00576C88,
         cave_file_off=0x00176088,
         cave_blob=bytes.fromhex(
-            "6681fa2723742d6681fa8723721c6681faa923761f6681faba2374186681facf23"
-            "72076681faf623760aa124d97800e9271b0d00e90a1c0d00"
+            "6681fa2f23742d6681fa7723721c6681faa923761f6681faba2374186681facf23"
+            "72076681fae623760aa124d97800e9271b0d00e90a1c0d00"
         ),
     ),
     # ACHIEVEMENTS: FUN_00649490 population. Keep an entry only if it is an
