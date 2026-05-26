@@ -7,7 +7,7 @@ target_triple = "i686-pc-windows-msvc"
 [fingerprint]
 executable_name = "NostaleClientX.exe"
 file_version = "0.9.3.3252"
-sha256 = "6E1235EA9F7B2683FCC184DB1B2AAB3BD581F8866A904FD276241FF532484432"
+sha256 = "8742FA8F1E7D701CCC3383A0D9AF1D26A2CC4F70DDDD25832D558FCCE15B21FD"
 disk_size = 4084080
 preferred_base_address = 0x00400000
 

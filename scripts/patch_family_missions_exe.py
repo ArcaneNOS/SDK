@@ -56,7 +56,16 @@ class Detour:
 
 
 DETOURS = [
-    # MISSIONS: FUN_00648770 row builder, vnum gate.
+    # MISSIONS: FUN_00648770 row builder, vnum gate. Skips (hides) family-mission
+    # rows by vnum. Hidden set: 9007 (Chicken King), 9079-9129 (extra boss raids
+    # 9079-9091 + hardcore 9092-9129), 9146 (hardcore), 9167-9190 (catacomb
+    # 9167-9188 + Nezarun/Crusher Nezarun 9189-9190). Kept: Cuby/Ginseng/Castra/
+    # Giant Spider/Giant Slade/Robber Gang/Kertos/Valakus/Grenigas 9008-9016,
+    # plus rainbow/instant/act4 missions.
+    #   cmp dx,9007; je skip; cmp dx,9079; jb keep; cmp dx,9129; jbe skip;
+    #   cmp dx,9146; je skip; cmp dx,9167; jb keep; cmp dx,9190; jbe skip;
+    #   keep: mov eax,[0x78d924]; jmp 0x6487e3; skip: jmp 0x6488cb
+    #   (verified with capstone)
     Detour(
         name="missions",
         hook_va=0x006487DE,
@@ -65,8 +74,8 @@ DETOURS = [
         cave_va=0x00576C88,
         cave_file_off=0x00176088,
         cave_blob=bytes.fromhex(
-            "6681fa8423721c6681faa923761f6681faba2374186681facf2372076681fae4"
-            "23760aa124d97800e92e1b0d00e9111c0d00"
+            "6681fa2723742d6681fa8723721c6681faa923761f6681faba2374186681facf23"
+            "72076681faf623760aa124d97800e9271b0d00e90a1c0d00"
         ),
     ),
     # ACHIEVEMENTS: FUN_00649490 population. Keep an entry only if it is an
