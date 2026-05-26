@@ -88,7 +88,17 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_ADDRESSES: [usize; 3] =
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY: usize = 8;
 const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
     FTPT_TYPE2_MAX_LITERAL_DATA_OFFSET + FTPT_CLIENT_STATIC_MAX_SUFFIX_DATA_CAPACITY;
-const COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS: [u64; 5] = [1, 16, 33, 66, 120];
+// After a companion/layout packet the stock client can hide/rebuild the skill bars a few
+// frames later, so we re-merge over a short "settle window". The merge reparents live Delphi
+// VCL widgets, which is NOT thread-safe, so it must only ever run on the client main thread.
+// The window is serviced on the main thread by the packet-recv hook (`poll_settle_sync`) and
+// the companion-position hooks; the merge is coalesced (rate-limited) so the heavy reparenting
+// never runs on every hot-path packet. These windows replace the former off-thread sync bursts.
+const COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS: u64 = 120;
+const COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS: u64 = 250;
+const COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS: u64 = 15;
+// Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
+const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
@@ -206,6 +216,11 @@ static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
+// Monotonic millisecond clock used to time the main-thread skill-bar settle windows.
+static SDK_MONOTONIC_START: Lazy<Instant> = Lazy::new(Instant::now);
+fn sdk_monotonic_millis() -> u64 {
+    SDK_MONOTONIC_START.elapsed().as_millis() as u64
+}
 static ANCELLOAN_SKILL_BAR_HIDE_RUNTIME: Lazy<AncelloanSkillBarHideRuntimeState> =
     Lazy::new(AncelloanSkillBarHideRuntimeState::default);
 static FTPT_GAUGE_TEXT_RUNTIME: Lazy<FtptGaugeTextNativeRuntimeState> =
@@ -1879,8 +1894,10 @@ struct CompanionSkillBarLayoutRuntimeState {
     pet_slot_mask: AtomicU8,
     partner_slot_mask: AtomicU8,
     sync_in_progress: AtomicBool,
-    delayed_sync_pending: AtomicBool,
-    delayed_sync_burst_pending: AtomicBool,
+    // Monotonic-ms deadline until which the merged layout is re-synced on the main thread
+    // (0 == no settle window open), and the last main-thread sync time used to coalesce.
+    settle_deadline_ms: AtomicU64,
+    last_settle_sync_ms: AtomicU64,
 }
 
 impl CompanionSkillBarLayoutRuntimeState {
@@ -1947,55 +1964,60 @@ impl CompanionSkillBarLayoutRuntimeState {
         result
     }
 
+    // Companion state packets (pet/partner skill bars changed): open a short settle window.
+    // The widget merge runs later on the client main thread via `poll_settle_sync`/position
+    // hooks, never on a background thread (reparenting Delphi VCL widgets off-thread races the
+    // client's own UI rebuild and corrupts memory).
     fn request_state_settle_sync(&self) {
-        if self.delayed_sync_pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        self.extend_settle_window(COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS);
+    }
 
-        if thread::Builder::new()
-            .name("arcane-companion-skillbar-state-sync".to_owned())
-            .spawn(|| {
-                for delay_ms in COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS {
-                    thread::sleep(Duration::from_millis(delay_ms));
-                    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
-                }
-                COMPANION_SKILL_BAR_LAYOUT_RUNTIME
-                    .delayed_sync_pending
-                    .store(false, Ordering::Release);
-                COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
-            })
-            .is_err()
-        {
-            self.delayed_sync_pending.store(false, Ordering::Release);
+    // Map/layout refresh (map change, raid teardown): open a longer settle window.
+    fn request_delayed_sync_burst(&self) {
+        self.extend_settle_window(COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS);
+    }
+
+    fn extend_settle_window(&self, window_ms: u64) {
+        let deadline = sdk_monotonic_millis().saturating_add(window_ms);
+        let mut current = self.settle_deadline_ms.load(Ordering::Acquire);
+        while current < deadline {
+            match self.settle_deadline_ms.compare_exchange_weak(
+                current,
+                deadline,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
         }
     }
 
-    fn request_delayed_sync_burst(&self) {
-        if self.delayed_sync_burst_pending.swap(true, Ordering::AcqRel) {
+    // Must be called on the client main thread (packet-recv hook). While the settle window is
+    // open, re-merge the companion skill bars, rate-limited so the heavy widget reparenting
+    // never runs on every hot-path packet. A cheap atomic load short-circuits when no window is
+    // open, so this is free on the normal packet stream.
+    fn poll_settle_sync(&self) {
+        let deadline = self.settle_deadline_ms.load(Ordering::Acquire);
+        if deadline == 0 {
             return;
         }
 
-        if thread::Builder::new()
-            .name("arcane-companion-skillbar-map-sync".to_owned())
-            .spawn(|| {
-                for delay in [
-                    Duration::from_millis(25),
-                    Duration::from_millis(75),
-                    Duration::from_millis(150),
-                    Duration::from_millis(250),
-                ] {
-                    thread::sleep(delay);
-                    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.sync();
-                }
-                COMPANION_SKILL_BAR_LAYOUT_RUNTIME
-                    .delayed_sync_burst_pending
-                    .store(false, Ordering::Release);
-            })
-            .is_err()
-        {
-            self.delayed_sync_burst_pending
-                .store(false, Ordering::Release);
+        let now = sdk_monotonic_millis();
+        if now >= deadline {
+            // Window elapsed: perform one final main-thread sync and close it.
+            self.settle_deadline_ms.store(0, Ordering::Release);
+            self.last_settle_sync_ms.store(now, Ordering::Release);
+            self.sync();
+            return;
         }
+
+        let last = self.last_settle_sync_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS {
+            return;
+        }
+        self.last_settle_sync_ms.store(now, Ordering::Release);
+        self.sync();
     }
 
     fn sync_inner(&self) -> bool {
@@ -2031,7 +2053,8 @@ struct AncelloanSkillBarHideRuntimeState {
     client: RuntimeSnapshotCell<VerifiedClient>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     active: AtomicBool,
-    worker_running: AtomicBool,
+    // Last main-thread re-hide time (monotonic ms) used to coalesce; replaces the old worker.
+    last_sync_ms: AtomicU64,
     sync_in_progress: AtomicBool,
 }
 
@@ -2044,7 +2067,6 @@ impl AncelloanSkillBarHideRuntimeState {
             self.player_state.clear();
         }
         self.active.store(true, Ordering::Release);
-        self.start_worker();
         self.sync();
     }
 
@@ -2054,29 +2076,22 @@ impl AncelloanSkillBarHideRuntimeState {
         self.player_state.clear();
     }
 
-    fn start_worker(&self) {
-        if self.worker_running.swap(true, Ordering::AcqRel) {
+    // Must be called on the client main thread (packet-recv hook). While active, re-hide the
+    // Ancelloan widget tree so stock layout reflows are corrected, rate-limited to the former
+    // worker cadence. Runs entirely on the main thread; the previous 250 ms background worker
+    // mutated VCL widgets off-thread and could corrupt memory during UI rebuilds.
+    fn poll_sync(&self) {
+        if !self.active.load(Ordering::Acquire) {
             return;
         }
 
-        if thread::Builder::new()
-            .name("arcane-ancelloan-skillbar-hide".to_owned())
-            .spawn(|| {
-                while ANCELLOAN_SKILL_BAR_HIDE_RUNTIME
-                    .active
-                    .load(Ordering::Acquire)
-                {
-                    ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.sync();
-                    thread::sleep(Duration::from_millis(250));
-                }
-                ANCELLOAN_SKILL_BAR_HIDE_RUNTIME
-                    .worker_running
-                    .store(false, Ordering::Release);
-            })
-            .is_err()
-        {
-            self.worker_running.store(false, Ordering::Release);
+        let now = sdk_monotonic_millis();
+        let last = self.last_sync_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS {
+            return;
         }
+        self.last_sync_ms.store(now, Ordering::Release);
+        self.sync();
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -5590,6 +5605,10 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     if is_companion_skill_bar_layout_refresh {
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync_burst();
     }
+    // Drain any open settle window on the client main thread (this recv hook runs on it). These
+    // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
+    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
+    ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = packet_text {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
@@ -6833,8 +6852,12 @@ preferred_base_address = 0x00400000
         );
         assert!(
             production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME")
-                && production_source.contains("arcane-ancelloan-skillbar-hide"),
-            "the hide must be a runtime live-widget sync so stock layout reflows are corrected after startup",
+                && production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync()"),
+            "the hide must be a main-thread live-widget sync so stock layout reflows are corrected after startup",
+        );
+        assert!(
+            !production_source.contains("arcane-ancelloan-skillbar-hide"),
+            "the Ancelloan re-hide must run on the client main thread, never on a background worker; off-thread VCL widget mutation races the client UI rebuild and corrupts memory",
         );
         assert!(
             !native_bridge.contains("ancelloan")
@@ -6902,6 +6925,11 @@ preferred_base_address = 0x00400000
             production_source.contains("sync_in_progress: AtomicBool"),
             "native layout hook sync needs a reentry guard so concurrent callbacks cannot corrupt child lists",
         );
+        assert!(
+            !production_source.contains("arcane-companion-skillbar-state-sync")
+                && !production_source.contains("arcane-companion-skillbar-map-sync"),
+            "companion skillbar merges must run on the client main thread, never on a spawned worker thread: off-thread VCL widget reparenting races the client's own UI rebuild (on partner join / raid teardown) and corrupts memory",
+        );
     }
 
     #[test]
@@ -6964,12 +6992,16 @@ preferred_base_address = 0x00400000
             .expect("recv packet capture function should exist");
 
         assert!(
-            production_source.contains("COMPANION_SKILL_BAR_STATE_SYNC_DELAYS_MS"),
-            "pet/partner state changes need a short coalesced settle sync because the stock handler can hide/rebuild the bars after packet capture",
+            production_source.contains("COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS"),
+            "pet/partner state changes need a short coalesced settle window because the stock handler can hide/rebuild the bars after packet capture",
         );
         assert!(
             recv_capture.contains("request_state_settle_sync()"),
             "companion state packets must schedule the settle sync, not rely on a single delayed pass",
+        );
+        assert!(
+            recv_capture.contains("poll_settle_sync()"),
+            "the settle window must be drained on the client main thread from the recv hook",
         );
     }
 
