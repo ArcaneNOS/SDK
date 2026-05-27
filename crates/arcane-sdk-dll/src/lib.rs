@@ -104,6 +104,7 @@ const COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS: u64 = 250;
 const COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS: u64 = 15;
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
+const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
@@ -219,6 +220,8 @@ static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
+static PACKET_HOT_PATH_UI_SYNC_RUNTIME: Lazy<PacketHotPathUiSyncRuntimeState> =
+    Lazy::new(PacketHotPathUiSyncRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
 // Monotonic millisecond clock used to time the main-thread skill-bar settle windows.
@@ -1914,6 +1917,45 @@ impl MapBossWidgetNativeRuntimeState {
 
         unsafe {
             let _ = arcane_set_map_boss_widget_text(text.as_ptr(), 1);
+        }
+    }
+}
+
+#[derive(Default)]
+struct PacketHotPathUiSyncRuntimeState {
+    last_sync_ms: AtomicU64,
+}
+
+impl PacketHotPathUiSyncRuntimeState {
+    fn poll(&self) {
+        if !self.should_sync_at(sdk_monotonic_millis()) {
+            return;
+        }
+
+        COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
+        STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
+        MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
+        unsafe {
+            arcane_sync_minimap_selector_layout_now();
+        }
+    }
+
+    fn should_sync_at(&self, now_ms: u64) -> bool {
+        let mut last = self.last_sync_ms.load(Ordering::Acquire);
+        loop {
+            if last != 0 && now_ms.saturating_sub(last) < PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS {
+                return false;
+            }
+
+            match self.last_sync_ms.compare_exchange_weak(
+                last,
+                now_ms,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => last = observed,
+            }
         }
     }
 }
@@ -5785,12 +5827,7 @@ pub extern "C" fn arcane_is_space_target_entity_blocked(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
-    COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
-    STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
-    MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
-    unsafe {
-        arcane_sync_minimap_selector_layout_now();
-    }
+    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
     if let Some(packet) = c_string(packet) {
@@ -5803,12 +5840,7 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
-    COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
-    STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
-    MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
-    unsafe {
-        arcane_sync_minimap_selector_layout_now();
-    }
+    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
 
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
@@ -5890,6 +5922,15 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn production_lib_source() -> &'static str {
+        let source = include_str!("lib.rs");
+        source
+            .split_once("\n#[cfg(test)]\r\nmod tests")
+            .or_else(|| source.split_once("\n#[cfg(test)]\nmod tests"))
+            .map(|(production, _)| production)
+            .unwrap_or(source)
+    }
 
     #[test]
     fn space_target_block_packet_explicitly_toggles_candidate_filter() {
@@ -6043,7 +6084,10 @@ preferred_base_address = 0x00400000
         let loaded = load_manifest(&module_dir, None).expect("embedded manifest should load");
 
         assert!(loaded.path.is_none());
-        assert_eq!(loaded.manifest.fingerprint.executable_name, "localhost.exe");
+        assert_eq!(
+            loaded.manifest.fingerprint.executable_name,
+            "NostaleClientX.exe"
+        );
         #[cfg(debug_assertions)]
         assert_eq!(loaded.source, "<embedded>");
     }
@@ -6539,11 +6583,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn community_quest_button_sync_requires_in_world_player_state() {
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
 
         assert!(
             production_source.contains("fn player_is_in_world(&self) -> bool"),
@@ -6563,11 +6603,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn community_quest_native_button_debounces_duplicate_callbacks() {
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
 
         assert!(
             production_source.contains("COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS"),
@@ -6765,11 +6801,7 @@ preferred_base_address = 0x00400000
     #[test]
     fn minimap_expands_into_selector_gap_when_selector_is_hidden() {
         let bridge = include_str!("../native/bridge.c");
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(
@@ -6819,6 +6851,38 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn packet_hot_path_ui_sync_rate_limits_polling() {
+        let runtime = PacketHotPathUiSyncRuntimeState::default();
+
+        assert!(runtime.should_sync_at(1_000));
+        assert!(!runtime.should_sync_at(1_000 + PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS - 1));
+        assert!(runtime.should_sync_at(1_000 + PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS));
+    }
+
+    #[test]
+    fn packet_capture_hot_path_polls_rate_limited_ui_sync() {
+        let production_source = production_lib_source();
+        let sent_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_sent_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n#[unsafe(no_mangle)]").next())
+            .expect("sent packet capture function should exist");
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n#[cfg(test)]").next())
+            .expect("recv packet capture function should exist");
+
+        for capture in [sent_capture, recv_capture] {
+            assert!(capture.contains("PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();"));
+            assert!(!capture.contains("COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();"));
+            assert!(!capture.contains("STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();"));
+            assert!(!capture.contains("MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();"));
+            assert!(!capture.contains("arcane_sync_minimap_selector_layout_now();"));
+        }
+    }
+
+    #[test]
     fn gold_eater_bridge_does_not_use_stock_modal_ui_state() {
         let bridge = include_str!("../native/bridge.c");
 
@@ -6831,11 +6895,7 @@ preferred_base_address = 0x00400000
     #[test]
     fn gold_eater_bridge_uses_native_form_button_modal_input_and_draggable_game_header() {
         let bridge = include_str!("../native/bridge.c");
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
 
         for expected in [
             "ARCANE_TEW_CUSTOM_FORM_CLASS_RVA 0x0009EAA4u",
@@ -6878,11 +6938,7 @@ preferred_base_address = 0x00400000
     #[test]
     fn gold_eater_window_blocks_native_npc_interaction_without_key_filtering() {
         let bridge = include_str!("../native/bridge.c");
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(
@@ -6911,11 +6967,7 @@ preferred_base_address = 0x00400000
     #[test]
     fn gold_eater_escape_uses_native_close_callback_without_space_filtering() {
         let bridge = include_str!("../native/bridge.c");
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
 
         assert!(
             production_source.contains("arcane_handle_gold_eater_window_key_message"),
@@ -6959,10 +7011,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn motion_dispatch_hooks_do_not_replace_partner_or_pet_skill_button_callbacks() {
-        let production_source = include_str!("lib.rs")
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .expect("test module split should exist");
+        let production_source = production_lib_source();
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(
@@ -6987,10 +7036,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn companion_skill_bar_merge_uses_live_layout_without_replacing_skill_callbacks() {
-        let production_source = include_str!("lib.rs")
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .expect("test module split should exist");
+        let production_source = production_lib_source();
         let bindings_source = include_str!("../../arcane-sdk-bindings/src/ui.rs");
         let manifest = include_str!("../../../manifests/client.toml");
 
@@ -7058,10 +7104,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn ancelloan_skill_bar_hide_uses_live_widget_without_native_callsite_hooks() {
-        let production_source = include_str!("lib.rs")
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .expect("test module split should exist");
+        let production_source = production_lib_source();
         let bindings_source = include_str!("../../arcane-sdk-bindings/src/ui.rs");
         let native_bridge = include_str!("../native/bridge.c");
         let manifest = include_str!("../../../manifests/client.toml");
@@ -7103,11 +7146,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn companion_skill_bar_sync_requires_in_world_player_state() {
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
 
         assert!(
             production_source.contains("player_state: RuntimeSnapshotCell<PlayerCharacterState>"),
@@ -7132,11 +7171,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn companion_skill_bar_sync_stays_off_packet_capture_hot_path() {
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
         let sent_capture = production_source
             .split("pub extern \"C\" fn arcane_capture_sent_packet")
             .nth(1)
@@ -7215,11 +7250,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn companion_skill_bar_state_packets_use_short_settle_sync_after_stock_handler() {
-        let source = include_str!("lib.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_lib_source();
         let recv_capture = production_source
             .split("pub extern \"C\" fn arcane_capture_recv_packet")
             .nth(1)
@@ -7351,7 +7382,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn sp_perfection_limited_cards_have_manifest_backed_hooks() {
-        let production_source = include_str!("lib.rs");
+        let production_source = production_lib_source();
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(

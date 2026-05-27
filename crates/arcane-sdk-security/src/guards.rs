@@ -176,11 +176,21 @@ impl ProcessGuards {
             ensure_no_debugger(phase)?;
             ensure_no_thread_breakpoints(phase)?;
         }
+        let loaded_modules =
+            if self.config.block_suspicious_modules || self.config.block_new_modules {
+                Some(enumerate_loaded_modules()?)
+            } else {
+                None
+            };
         if self.config.block_suspicious_modules {
-            ensure_no_suspicious_modules(phase, &self.config.suspicious_module_names)?;
+            ensure_no_suspicious_modules(
+                phase,
+                loaded_modules.as_deref().unwrap_or(&[]),
+                &self.config.suspicious_module_names,
+            )?;
         }
         if self.config.block_new_modules {
-            self.ensure_no_new_modules(phase)?;
+            self.ensure_no_new_modules(phase, loaded_modules.as_deref().unwrap_or(&[]))?;
         }
         if self.config.block_virtual_machine {
             ensure_no_virtual_machine(phase, &self.config.allowed_hypervisor_vendors)?;
@@ -188,10 +198,13 @@ impl ProcessGuards {
         Ok(())
     }
 
-    fn ensure_no_new_modules(&mut self, phase: &str) -> anyhow::Result<()> {
-        let loaded_modules = enumerate_loaded_modules()?;
+    fn ensure_no_new_modules(
+        &mut self,
+        phase: &str,
+        loaded_modules: &[PathBuf],
+    ) -> anyhow::Result<()> {
         let observed_modules =
-            observed_module_identities(&loaded_modules, &self.config.allowed_runtime_module_names);
+            observed_module_identities(loaded_modules, &self.config.allowed_runtime_module_names);
         let now = Instant::now();
         let baseline = self.module_baseline.get_or_insert_with(|| {
             ModuleBaseline::capture(
@@ -274,8 +287,11 @@ fn ensure_no_thread_breakpoints(phase: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn ensure_no_suspicious_modules(phase: &str, blocked_modules: &[String]) -> anyhow::Result<()> {
-    let loaded_modules = enumerate_loaded_modules()?;
+fn ensure_no_suspicious_modules(
+    phase: &str,
+    loaded_modules: &[PathBuf],
+    blocked_modules: &[String],
+) -> anyhow::Result<()> {
     if let Some((path, rule)) = loaded_modules.iter().find_map(|path| {
         let module_name = path
             .file_name()
@@ -854,5 +870,29 @@ mod tests {
             }
             .is_active()
         );
+    }
+
+    #[test]
+    fn process_guard_uses_one_module_snapshot_per_enforce_scan() {
+        let source = include_str!("guards.rs");
+        let enforce_body = source
+            .split("fn enforce(&mut self, phase: &str) -> anyhow::Result<()> {")
+            .nth(1)
+            .and_then(|tail| tail.split("fn ensure_no_new_modules").next())
+            .expect("ProcessGuards::enforce should exist");
+
+        assert_eq!(
+            enforce_body.matches("enumerate_loaded_modules()?").count(),
+            1,
+            "runtime security scan should enumerate loaded modules once and share the snapshot between module checks",
+        );
+        assert!(
+            source.contains(
+                "fn ensure_no_suspicious_modules(phase: &str, loaded_modules: &[PathBuf],"
+            )
+        );
+        assert!(source.contains(
+            "fn ensure_no_new_modules(&mut self, phase: &str, loaded_modules: &[PathBuf])"
+        ));
     }
 }
