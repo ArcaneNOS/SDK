@@ -137,6 +137,14 @@ typedef struct ArcaneIconDimensions
    repositioned the same way as the qnaml prompt strip. We anchor it above the community-quest icon. */
 #define ARCANE_QUEST_GUIDE_OWNER_GLOBAL_RVA 0x0038F97Cu
 #define ARCANE_QUEST_GUIDE_MANAGER_OFFSET 0x44u
+/* The quest-NPC guide icon (shown by the server 'qnpc' packet) is the clickable "go to this NPC for
+   your next quest" coin. It lives in the stock bottom-icon cluster *(0x78EA88): the manager is at
+   owner+0xB4 and the visible icon widget at manager+0x190. That cluster is the bottom-right corner,
+   so the icon draws underneath the custom BP/Shop icons. Its parent differs from the community-quest
+   button's, so we reposition it with absolute (root-relative) coordinates. */
+#define ARCANE_QNPC_ICON_OWNER_GLOBAL_RVA 0x0038EA88u
+#define ARCANE_QNPC_ICON_MANAGER_OFFSET 0xB4u
+#define ARCANE_QNPC_ICON_WIDGET_OFFSET 0x190u
 #define ARCANE_COMMUNITY_QUEST_BUTTON_LEFT 32
 #define ARCANE_COMMUNITY_QUEST_BUTTON_TOP 1
 #define ARCANE_COMMUNITY_QUEST_BUTTON_SIZE 30
@@ -1960,25 +1968,68 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
     }
 }
 
-/* Move the stock quest-guide button (shown by the server 'target' packet when the next quest is
-   takeable from an NPC) so it stops hiding under the custom BP/Shop icons. We anchor it one row
-   above the community-quest icon (g_community_quest_button), mirroring the qnaml reposition. The
-   deref chain to the widget is guarded by SEH; if the guide is not in the same parent layer as the
-   community-quest button we skip rather than mis-place it. */
-static void arcane_position_quest_guide_above_community_quest(uintptr_t exe_base)
+/* Sum a widget's local bounds up its parent chain (+0x08) to get its absolute (root-relative)
+   top-left. SEH-guarded; returns 0 on any bad pointer. */
+static int arcane_widget_absolute_topleft(uintptr_t exe_base, uintptr_t widget, int* out_x, int* out_y)
+{
+    int x = 0;
+    int y = 0;
+    int depth = 0;
+    uintptr_t w = widget;
+
+    if (out_x == NULL || out_y == NULL)
+    {
+        return 0;
+    }
+
+    __try
+    {
+        while (w != 0 && depth < 16)
+        {
+            if (!arcane_widget_pointer_looks_valid(exe_base, w))
+            {
+                return 0;
+            }
+            x += *(int16_t*)(w + 0x10);
+            y += *(int16_t*)(w + 0x12);
+            w = *(uintptr_t*)(w + 0x08);
+            depth++;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    *out_x = x;
+    *out_y = y;
+    return 1;
+}
+
+/* Move the stock quest-NPC guide icon (shown by the server 'qnpc' packet) so it stops hiding under
+   the custom BP/Shop icons. It lives in the bottom-icon cluster *(0x78EA88) (manager +0xB4, icon
+   +0x190) — a DIFFERENT parent than the community-quest button — so we anchor it one row above the
+   community-quest icon using absolute screen coordinates rather than parent-relative copy. Only runs
+   while the icon is visible; re-applied every frame so it stays put after the qnpc handler shows it. */
+static void arcane_position_qnpc_icon_above_community_quest(uintptr_t exe_base)
 {
     uintptr_t anchor;
-    uintptr_t singleton;
-    uintptr_t holder;
-    uintptr_t guide;
-    int32_t guide_left;
-    int32_t guide_top;
-    int32_t guide_right;
-    int32_t guide_bottom;
-    int16_t anchor_left;
-    int16_t anchor_top;
-    int16_t next_left;
-    int16_t next_top;
+    uintptr_t owner;
+    uintptr_t manager;
+    uintptr_t icon;
+    uintptr_t icon_parent;
+    int32_t icon_left;
+    int32_t icon_top;
+    int32_t icon_right;
+    int32_t icon_bottom;
+    int anchor_abs_x;
+    int anchor_abs_y;
+    int parent_abs_x;
+    int parent_abs_y;
+    int width;
+    int height;
+    int target_local_x;
+    int target_local_y;
 
     if (exe_base == 0)
     {
@@ -1991,61 +2042,80 @@ static void arcane_position_quest_guide_above_community_quest(uintptr_t exe_base
         return;
     }
 
-    guide = 0;
+    icon = 0;
     __try
     {
-        singleton = *(uintptr_t*)(exe_base + ARCANE_QUEST_GUIDE_OWNER_GLOBAL_RVA);
-        if (singleton != 0)
+        owner = *(uintptr_t*)(exe_base + ARCANE_QNPC_ICON_OWNER_GLOBAL_RVA);
+        if (owner != 0)
         {
-            holder = *(uintptr_t*)singleton;
-            if (holder != 0)
+            manager = *(uintptr_t*)(owner + ARCANE_QNPC_ICON_MANAGER_OFFSET);
+            if (manager != 0)
             {
-                guide = *(uintptr_t*)(holder + ARCANE_QUEST_GUIDE_MANAGER_OFFSET);
+                icon = *(uintptr_t*)(manager + ARCANE_QNPC_ICON_WIDGET_OFFSET);
             }
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        guide = 0;
+        icon = 0;
     }
 
-    if (!arcane_widget_pointer_looks_valid(exe_base, guide) || *(uint8_t*)(guide + 0x18) == 0)
+    /* Not visible (no pending quest NPC) -> nothing to move. */
+    if (!arcane_widget_pointer_looks_valid(exe_base, icon) || *(uint8_t*)(icon + 0x18) == 0)
     {
         return;
     }
 
-    /* Same parent layer as the community-quest icon, otherwise the parent-relative bounds below
-       are not comparable and we must not move it. */
-    if (*(uintptr_t*)(guide + 0x08) != *(uintptr_t*)(anchor + 0x08))
+    if (!arcane_community_quest_read_widget_local_rect(icon, &icon_left, &icon_top, &icon_right, &icon_bottom))
+    {
+        return;
+    }
+    if (icon_right <= icon_left || icon_bottom <= icon_top)
     {
         return;
     }
 
-    if (!arcane_community_quest_read_widget_local_rect(
-            guide, &guide_left, &guide_top, &guide_right, &guide_bottom))
+    icon_parent = 0;
+    __try
     {
-        return;
+        icon_parent = *(uintptr_t*)(icon + 0x08);
     }
-    if (guide_right <= guide_left || guide_bottom <= guide_top)
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        icon_parent = 0;
+    }
+    if (!arcane_widget_pointer_looks_valid(exe_base, icon_parent))
     {
         return;
     }
 
-    anchor_left = *(int16_t*)(anchor + 0x10);
-    anchor_top = *(int16_t*)(anchor + 0x12);
-    next_left = anchor_left;
-    next_top = (int16_t)(anchor_top - (int16_t)(guide_bottom - guide_top) - 2);
-    if ((int16_t)guide_left == next_left && (int16_t)guide_top == next_top)
+    if (!arcane_widget_absolute_topleft(exe_base, anchor, &anchor_abs_x, &anchor_abs_y))
+    {
+        return;
+    }
+    if (!arcane_widget_absolute_topleft(exe_base, icon_parent, &parent_abs_x, &parent_abs_y))
+    {
+        return;
+    }
+
+    width = icon_right - icon_left;
+    height = icon_bottom - icon_top;
+
+    /* One row above the community-quest icon, left edges aligned, expressed in the icon's parent space. */
+    target_local_x = anchor_abs_x - parent_abs_x;
+    target_local_y = anchor_abs_y - parent_abs_y - height - 2;
+
+    if ((int16_t)icon_left == (int16_t)target_local_x && (int16_t)icon_top == (int16_t)target_local_y)
     {
         return;
     }
 
     arcane_community_quest_set_bounds(
-        guide,
-        next_left,
-        next_top,
-        (int16_t)(next_left + (guide_right - guide_left)),
-        (int16_t)(next_top + (guide_bottom - guide_top)));
+        icon,
+        (int16_t)target_local_x,
+        (int16_t)target_local_y,
+        (int16_t)(target_local_x + width),
+        (int16_t)(target_local_y + height));
 }
 
 static int arcane_community_quest_button_should_be_visible(
@@ -2062,7 +2132,7 @@ static int arcane_community_quest_button_should_be_visible(
         arcane_community_quest_position_qnaml_prompts_above_status_timer_button(exe_base, battle_pass_button);
     }
 
-    arcane_position_quest_guide_above_community_quest(exe_base);
+    arcane_position_qnpc_icon_above_community_quest(exe_base);
 
     return 1;
 }
