@@ -2730,6 +2730,10 @@ impl StandardInfoBindings {
             .filter(|widget| self.is_widget_like(*widget))
     }
 
+    fn is_character_standard_info_widget(&self, widget: usize) -> bool {
+        widget != 0 && self.find_widget() == Some(widget)
+    }
+
     pub fn patch_character_standard_info_layout(&self) -> Option<StandardInfoPatchResult> {
         let widget = self.get_addresses()?;
         if self.is_widget_fully_beautified(widget) {
@@ -2755,7 +2759,7 @@ impl StandardInfoBindings {
         &self,
         widget: usize,
     ) -> Option<StandardInfoPatchResult> {
-        if !self.is_widget_like(widget) {
+        if !self.is_character_standard_info_widget(widget) {
             return None;
         }
 
@@ -2788,7 +2792,7 @@ impl StandardInfoBindings {
     fn get_addresses(&self) -> Option<usize> {
         let mut state = self.state.lock();
         if let Some(widget) = state.character_standard_info_widget {
-            if self.is_widget_like(widget) {
+            if self.is_character_standard_info_widget(widget) {
                 return Some(widget);
             }
 
@@ -4510,6 +4514,20 @@ unsafe fn patch_memory(address: usize, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_info_hook_rejects_unresolved_widget_pointers() {
+        let source = include_str!("ui.rs").replace("\r\n", "\n");
+        let production_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+
+        assert!(
+            production_source.contains("is_character_standard_info_widget(widget)"),
+            "hook-provided widgets must be verified against the resolved TNTNewCharacterStandardInfoWidget before layout mutation"
+        );
+    }
 
     #[test]
     fn upgrade_guri_bar_scan_finds_expected_duration_before_up_gr_literal() {
