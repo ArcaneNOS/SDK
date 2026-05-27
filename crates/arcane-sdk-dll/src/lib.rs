@@ -6,8 +6,8 @@ use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
-    FtptGaugeBindings, InstalledTrampoline, LayoutValidator,
-    SelfServerVisibilityLabelBindings, StandardInfoBindings,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, SelfServerVisibilityLabelBindings,
+    StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -3344,9 +3344,8 @@ impl ArcaneHost {
                     .unwrap_or("<non-string panic payload>");
                 let thread = thread::current();
                 let thread_name = thread.name().unwrap_or("<unnamed>");
-                let line = format!(
-                    "[PANIC] thread '{thread_name}' panicked at {location}: {payload}\n"
-                );
+                let line =
+                    format!("[PANIC] thread '{thread_name}' panicked at {location}: {payload}\n");
                 if let Ok(mut file) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -5332,6 +5331,17 @@ fn packet_closes_native_windows(direction: PacketDirection, packet: &str) -> boo
     }
 }
 
+fn packet_clears_map_boss_widget(direction: PacketDirection, packet: &str) -> bool {
+    if !matches!(direction, PacketDirection::Received) {
+        return false;
+    }
+
+    packet_has_header(packet, "at")
+        || packet_has_header(packet, "c_map")
+        || packet_has_header(packet, "mapclear")
+        || packet_has_header(packet, "mapout")
+}
+
 fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
     if !packet_closes_native_windows(direction, packet) {
         return;
@@ -5664,7 +5674,11 @@ impl RaidBoxDropNativeRuntimeState {
     }
 }
 
-fn raid_box_drop_make_row(item_vnum: u32, amount: u32, chance_basis_points: i32) -> RaidBoxDropDisplayRow {
+fn raid_box_drop_make_row(
+    item_vnum: u32,
+    amount: u32,
+    chance_basis_points: i32,
+) -> RaidBoxDropDisplayRow {
     let name = if amount > 1 {
         format!("#{item_vnum} x{amount}")
     } else {
@@ -5692,7 +5706,11 @@ fn parse_raid_box_drop_packet(packet: &str) -> Option<Vec<RaidBoxDropDisplayRow>
         let amount: u32 = fields.next()?.parse().ok()?;
         let _upgrade: i32 = fields.next()?.parse().ok()?;
         let chance_basis_points: i32 = fields.next()?.parse().ok()?;
-        rows.push(raid_box_drop_make_row(item_vnum, amount, chance_basis_points));
+        rows.push(raid_box_drop_make_row(
+            item_vnum,
+            amount,
+            chance_basis_points,
+        ));
     }
     Some(rows)
 }
@@ -5809,10 +5827,7 @@ pub extern "C" fn arcane_is_space_target_blocked(visual_type: i32, entity_id: i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arcane_is_space_target_entity_blocked(
-    visual_type: i32,
-    entity_id: i32,
-) -> i32 {
+pub extern "C" fn arcane_is_space_target_entity_blocked(visual_type: i32, entity_id: i32) -> i32 {
     if visual_type <= 0 || entity_id <= 0 {
         return 0;
     }
@@ -5822,7 +5837,11 @@ pub extern "C" fn arcane_is_space_target_entity_blocked(
         return 1;
     }
 
-    i32::from(blocks.iter().any(|(_, blocked_entity_id)| *blocked_entity_id == entity_id))
+    i32::from(
+        blocks
+            .iter()
+            .any(|(_, blocked_entity_id)| *blocked_entity_id == entity_id),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -5840,8 +5859,6 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
-    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
-
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
     let is_status_timer_state = received_header.is_some_and(|header| header == b"arc_tmr");
@@ -5859,6 +5876,13 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
     let packet_text = c_string(packet);
+    if packet_text
+        .as_deref()
+        .is_some_and(|packet| packet_clears_map_boss_widget(PacketDirection::Received, packet))
+    {
+        MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+    }
+    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
     if is_companion_skill_bar_state {
         if let Some(packet) = packet_text.as_deref() {
             COMPANION_SKILL_BAR_LAYOUT_RUNTIME.update_slot_state_from_packet(packet);
@@ -6796,6 +6820,29 @@ preferred_base_address = 0x00400000
             MapBossWidgetPacket::decode("ark_boss hide").expect("boss widget packet should parse");
 
         assert_eq!(update, MapBossWidgetPacket::Hide);
+    }
+
+    #[test]
+    fn map_boss_widget_clears_on_map_transition_packets() {
+        for packet in ["at 1 2 3", "c_map 1 2 3", "mapclear", "mapout"] {
+            assert!(
+                packet_clears_map_boss_widget(PacketDirection::Received, packet),
+                "map boss widget must clear stale text on transition packet {packet}",
+            );
+        }
+
+        assert!(!packet_clears_map_boss_widget(
+            PacketDirection::Sent,
+            "at 1 2 3"
+        ));
+        assert!(!packet_clears_map_boss_widget(
+            PacketDirection::Received,
+            "ark_boss 3 60"
+        ));
+        assert!(!packet_clears_map_boss_widget(
+            PacketDirection::Received,
+            "walk 1 2"
+        ));
     }
 
     #[test]
