@@ -1834,9 +1834,27 @@ impl MapBossWidgetPacket {
 struct MapBossWidgetNativeRuntimeState {
     active: AtomicBool,
     text: ParkingMutex<String>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
 }
 
 impl MapBossWidgetNativeRuntimeState {
+    fn set_player_state(&self, player_state: Option<PlayerCharacterState>) {
+        match player_state {
+            Some(state) => self.player_state.replace(state),
+            None => self.player_state.clear(),
+        }
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        // Without a wired player-state service we cannot tell which screen we are on,
+        // so allow rendering to preserve the widget when the state is unavailable.
+        let Some(player_state) = self.player_state.get() else {
+            return true;
+        };
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
     fn handle_recv_packet(&self, packet: &str) {
         if packet_has_header(packet, "mapout") {
             self.clear();
@@ -1875,6 +1893,14 @@ impl MapBossWidgetNativeRuntimeState {
 
     fn sync(&self) {
         if !self.active.load(Ordering::Acquire) {
+            return;
+        }
+
+        // The boss counter is a gameplay-only widget. If we are no longer in the game
+        // world (e.g. back on the channel/character-select screen) drop it instead of
+        // re-asserting the stale text on every incoming packet.
+        if !self.player_is_in_world() {
+            self.clear();
             return;
         }
 
@@ -3253,6 +3279,46 @@ impl ArcaneHost {
             &format!("logger initialized at {}", config.logging.path.display()),
         );
 
+        // panic = "abort" + console_enabled=false means an unhandled panic in any hook
+        // kills the client with no WER dump and no log line (the default hook only writes
+        // stderr, which is discarded). Install a hook that records the panic location +
+        // payload so otherwise-silent random crashes name themselves. location() is
+        // embedded by the compiler and survives strip = "symbols". We write through a
+        // dedicated file handle (not the shared logger mutex, which may be held by the
+        // thread that is panicking) and flush before returning -> abort.
+        {
+            let panic_log_path = module_dir.join("arcane-sdk.panic.log");
+            let default_hook = panic::take_hook();
+            panic::set_hook(Box::new(move |info| {
+                let location = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "<unknown location>".to_owned());
+                let payload = info
+                    .payload()
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("<non-string panic payload>");
+                let thread = thread::current();
+                let thread_name = thread.name().unwrap_or("<unnamed>");
+                let line = format!(
+                    "[PANIC] thread '{thread_name}' panicked at {location}: {payload}\n"
+                );
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&panic_log_path)
+                {
+                    use std::io::Write as _;
+                    let _ = file.write_all(line.as_bytes());
+                    let _ = file.flush();
+                }
+                log::error!("{}", line.trim_end());
+                default_hook(info);
+            }));
+        }
+
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
         config.client.manifest_path = loaded_manifest.path.clone();
         bootstrap_log!(
@@ -3580,6 +3646,10 @@ impl ArcaneHost {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
         }
+
+        // Gate the map-boss counter on the in-world state so it never lingers on the
+        // channel/character-select screen.
+        MAP_BOSS_WIDGET_NATIVE_RUNTIME.set_player_state(player_character_state.clone());
 
         let mut native_hooks = install_native_hooks(
             bootstrap.verified_client.as_ref(),
