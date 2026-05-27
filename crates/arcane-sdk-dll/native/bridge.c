@@ -2015,6 +2015,7 @@ static void arcane_position_qnpc_icon_above_community_quest(uintptr_t exe_base)
 {
     uintptr_t anchor;
     uintptr_t owner;
+    uintptr_t cluster;
     uintptr_t manager;
     uintptr_t icon;
     uintptr_t icon_parent;
@@ -2045,13 +2046,21 @@ static void arcane_position_qnpc_icon_above_community_quest(uintptr_t exe_base)
     icon = 0;
     __try
     {
+        /* Resolve cluster = mem[mem[0x78ea88]]: the global at the RVA holds the ADDRESS of a
+           pointer variable, which in turn holds the heap cluster object. The qnpc handler at
+           0x726c34 does the same triple deref (MOV EAX,[0x78ea88]; MOV EAX,[EAX]; MOV EAX,[EAX+0xb4]).
+           The earlier code skipped the middle deref, landed on the wrong object, and always no-oped. */
         owner = *(uintptr_t*)(exe_base + ARCANE_QNPC_ICON_OWNER_GLOBAL_RVA);
         if (owner != 0)
         {
-            manager = *(uintptr_t*)(owner + ARCANE_QNPC_ICON_MANAGER_OFFSET);
-            if (manager != 0)
+            cluster = *(uintptr_t*)owner;
+            if (cluster != 0)
             {
-                icon = *(uintptr_t*)(manager + ARCANE_QNPC_ICON_WIDGET_OFFSET);
+                manager = *(uintptr_t*)(cluster + ARCANE_QNPC_ICON_MANAGER_OFFSET);
+                if (manager != 0)
+                {
+                    icon = *(uintptr_t*)(manager + ARCANE_QNPC_ICON_WIDGET_OFFSET);
+                }
             }
         }
     }
