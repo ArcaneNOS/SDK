@@ -1,13 +1,13 @@
 [metadata]
 sdk_name = "Arcane SDK"
 generator = "scripts/generate_client_manifest.py"
-generated_at_utc = "2026-05-06T16:43:01.115947+00:00"
+generated_at_utc = "2026-05-28T00:14:46.232279+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
 executable_name = "NostaleClientX.exe"
 file_version = "0.9.3.3252"
-sha256 = "74A0AB562B943F1F6112B6970A326E7CADF37C8217413E6C6C8187F90F332AD9"
+sha256 = "E705263EBFB7F623E64EDA107E1C2EC000BEAF030F2E28BD71F9B4E506D3A797"
 disk_size = 4084080
 preferred_base_address = 0x00400000
 
