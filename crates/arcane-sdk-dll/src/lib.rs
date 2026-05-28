@@ -867,6 +867,7 @@ struct StatusTimerNativeRuntimeState {
     snapshot: RuntimeSnapshotCell<StatusTimerSnapshot>,
     active: AtomicBool,
     tick_sequence: AtomicU64,
+    last_render_ms: AtomicU64,
     last_native_button_click_ms: AtomicU64,
 }
 
@@ -998,7 +999,7 @@ impl StatusTimerNativeRuntimeState {
             return;
         }
 
-        self.start_tick_thread();
+        self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
         if let Some(gateway) = self.gateway.get() {
             let _ = gateway.send("arc_timers");
         }
@@ -1040,6 +1041,7 @@ impl StatusTimerNativeRuntimeState {
         };
         self.snapshot.replace(snapshot);
         if self.active.load(Ordering::Acquire) {
+            self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
             let _ = self.render_current_snapshot();
         }
     }
@@ -1096,25 +1098,27 @@ impl StatusTimerNativeRuntimeState {
         true
     }
 
-    fn start_tick_thread(&self) {
-        let sequence = self
-            .tick_sequence
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        thread::spawn(move || {
-            loop {
-                thread::sleep(Duration::from_secs(1));
-                if !STATUS_TIMER_NATIVE_RUNTIME.is_tick_sequence_current(sequence) {
-                    return;
-                }
-                let _ = STATUS_TIMER_NATIVE_RUNTIME.render_current_snapshot();
-            }
-        });
-    }
-
-    fn is_tick_sequence_current(&self, sequence: u64) -> bool {
-        self.active.load(Ordering::Acquire)
-            && self.tick_sequence.load(Ordering::Acquire) == sequence
+    // Re-render the status-timer window from the client MAIN THREAD. Driven by the recv-packet
+    // hook (which runs on the main thread), rate-limited to one render per second. This replaces
+    // the former background tick thread, which called the client's live VCL widget routines off
+    // the main thread and raced the client's own widget rebuilds (map change / login / char
+    // select) -> heap/VCL corruption -> access violation at a random later time. Short-circuits
+    // on a single atomic load when the window is closed.
+    fn poll_render_tick(&self) {
+        const STATUS_TIMER_RENDER_INTERVAL_MS: u64 = 1000;
+        if !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        let now_ms = sdk_monotonic_millis();
+        let last_ms = self.last_render_ms.load(Ordering::Acquire);
+        if last_ms != 0 && now_ms.saturating_sub(last_ms) < STATUS_TIMER_RENDER_INTERVAL_MS {
+            return;
+        }
+        if self.snapshot.get().is_none() {
+            return;
+        }
+        self.last_render_ms.store(now_ms, Ordering::Release);
+        let _ = self.render_current_snapshot();
     }
 }
 
@@ -3358,6 +3362,22 @@ impl ArcaneHost {
                 log::error!("{}", line.trim_end());
                 default_hook(info);
             }));
+        }
+
+        // Vectored exception handler: record the faulting module + address of a hard fault
+        // (access violation, stack overflow, ...) to arcane-sdk.crash.log, even when the client's
+        // own exception filter swallows it and WER writes no dump. Observe-only -- it filters to
+        // fatal codes and returns EXCEPTION_CONTINUE_SEARCH, so the client's normal exception
+        // handling is unchanged. Complements the panic hook above, which only sees Rust panics.
+        {
+            let _ = CRASH_LOG_PATH.set(module_dir.join("arcane-sdk.crash.log"));
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
+                    1,
+                    Some(arcane_crash_vectored_handler),
+                );
+            }
+            bootstrap_log!(&bootstrap_log_path, "crash vectored exception handler installed");
         }
 
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
@@ -5871,6 +5891,121 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     }
 }
 
+// --- Crash breadcrumb -------------------------------------------------------------------------
+// A vectored exception handler that names the faulting module + offset for a hard fault (access
+// violation, stack overflow, ...) in arcane-sdk.crash.log, even when the client's own exception
+// filter swallows the fault and WER produces no dump. Distinct from the panic hook, which only
+// catches Rust panics. Observe-only: filters to fatal exception codes and returns
+// EXCEPTION_CONTINUE_SEARCH so the client's own exception handling is left unchanged.
+static CRASH_LOG_PATH: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
+static CRASH_VEH_IN_HANDLER: AtomicBool = AtomicBool::new(false);
+static CRASH_VEH_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
+
+fn crash_module_for_address(addr: usize) -> (Option<String>, Option<usize>) {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW,
+    };
+    unsafe {
+        let mut module: HMODULE = std::ptr::null_mut();
+        let resolved = GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            addr as *const u16,
+            &mut module,
+        );
+        if resolved == 0 || module.is_null() {
+            return (None, None);
+        }
+        let base = module as usize;
+        let mut buffer = [0u16; 260];
+        let len = GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) as usize;
+        let name = if len == 0 {
+            None
+        } else {
+            let full = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
+            Some(
+                full.rsplit(|c: char| c == '\\' || c == '/')
+                    .next()
+                    .unwrap_or(full.as_str())
+                    .to_string(),
+            )
+        };
+        (name, Some(base))
+    }
+}
+
+unsafe extern "system" fn arcane_crash_vectored_handler(
+    info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> i32 {
+    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+    if info.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let record = unsafe { (*info).ExceptionRecord };
+    if record.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let code = unsafe { (*record).ExceptionCode } as u32;
+    // Only fatal hardware faults. The client raises frequent first-chance Delphi/language
+    // exceptions (e.g. 0x0EEDFADE) as normal control flow; ignoring them keeps this off the hot
+    // path and stops the log filling with noise.
+    let is_fatal = matches!(
+        code,
+        0xC0000005 | 0xC0000409 | 0xC00000FD | 0xC000001D | 0xC0000094 | 0xC0000096
+    );
+    if !is_fatal {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // Cap the number of logged faults and guard against re-entry if our own logging faults.
+    if CRASH_VEH_LOG_COUNT.load(Ordering::Relaxed) >= 8
+        || CRASH_VEH_IN_HANDLER.swap(true, Ordering::AcqRel)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    let fault_addr = unsafe { (*record).ExceptionAddress } as usize;
+    let number_parameters = unsafe { (*record).NumberParameters };
+    let exception_information = unsafe { (*record).ExceptionInformation };
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let (module_name, module_base) = crash_module_for_address(fault_addr);
+    let offset = module_base.map(|base| fault_addr.wrapping_sub(base));
+
+    let mut detail = String::new();
+    if code == 0xC0000005 && number_parameters >= 2 {
+        let op = match exception_information[0] {
+            0 => "read".to_string(),
+            1 => "write".to_string(),
+            8 => "execute".to_string(),
+            other => format!("op{other}"),
+        };
+        let target = exception_information[1];
+        detail = format!(" access={op} target=0x{target:08X}");
+    }
+
+    let line = format!(
+        "[CRASH] code=0x{code:08X} thread={thread_id} fault=0x{fault_addr:08X} module={} base=0x{:08X} offset=0x{:X}{detail}\n",
+        module_name.as_deref().unwrap_or("<unknown>"),
+        module_base.unwrap_or(0),
+        offset.unwrap_or(0),
+    );
+
+    if let Some(path) = CRASH_LOG_PATH.get() {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+            let _ = file.flush();
+        }
+    }
+
+    CRASH_VEH_LOG_COUNT.fetch_add(1, Ordering::AcqRel);
+    CRASH_VEH_IN_HANDLER.store(false, Ordering::Release);
+    EXCEPTION_CONTINUE_SEARCH
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let received_header = unsafe { packet_header_bytes(packet) };
@@ -5910,6 +6045,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
     COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
     ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
+    // Re-render the status-timer window on the main thread (replaces the old off-thread 1s tick
+    // loop). Cheap: short-circuits on a single atomic load when the timer window isn't open.
+    STATUS_TIMER_NATIVE_RUNTIME.poll_render_tick();
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = packet_text {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());

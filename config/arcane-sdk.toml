@@ -53,7 +53,11 @@ enabled = true
 verify_on_start = true
 block_debugger = true
 block_suspicious_modules = true
-block_new_modules = true
+# Disabled 2026-05-28: this terminated legitimate players whenever an overlay/AV
+# (Discord, NVIDIA/Steam overlay, OBS game-capture, antivirus) injected a DLL after
+# the warmup window -> TerminateProcess with no dump, no folder, no panic log. The
+# check cannot distinguish a cheat DLL from a benign overlay, so it false-positives.
+block_new_modules = false
 block_virtual_machine = true
 scan_interval_ms = 500
 module_baseline_warmup_ms = 15000
