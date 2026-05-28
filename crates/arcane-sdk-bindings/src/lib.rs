@@ -19,12 +19,13 @@ pub use manifest::{
     SingletonEntry,
 };
 pub use ui::{
-    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings, CompanionSkillBarBindings,
+    CharacterCreationBadgeLiteralPatchResult, CharacterCreationBindings,
+    CharacterCreationRequirementPatchResult, CompanionSkillBarBindings,
     CompanionSkillBarLayoutResult, CompanionSkillSlotActivity, FtptGaugeBindings,
     FtptGaugePatchResult, ItemBuffSlotLimitBindings, ItemBuffSlotLimitPatchResult,
-    SelfServerVisibilityLabelBindings,
-    SelfServerVisibilityLabelPatchResult, StandardInfoBindings, StandardInfoPatchResult,
-    UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings, WidgetBorder,
+    SelfServerVisibilityLabelBindings, SelfServerVisibilityLabelPatchResult, StandardInfoBindings,
+    StandardInfoPatchResult, UpgradeGuriBarDurationPatchResult, UpgradeGuriBarTimingBindings,
+    WidgetBorder,
 };
 
 #[cfg(windows)]

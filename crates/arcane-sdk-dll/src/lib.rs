@@ -3456,6 +3456,20 @@ impl ArcaneHost {
                 );
             }
 
+            if let Some(result) = character_creation.patch_creation_requirements_to_56() {
+                let message = format!(
+                    "show phase character creation requirements forced to Lv.56 patched={} already_patched={}",
+                    result.patched_count, result.already_patched_count
+                );
+                bootstrap_log!(&bootstrap_log_path, &message);
+                log::info!("{message}");
+            } else {
+                bootstrap_log!(
+                    &bootstrap_log_path,
+                    "show phase character creation requirement patch pending signature mismatch",
+                );
+            }
+
             match character_creation.patch_martial_artist_delete_warning_bypass() {
                 Some(true) => {
                     let message = "show phase Martial Artist delete warning bypass patch applied";

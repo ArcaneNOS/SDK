@@ -72,6 +72,24 @@ const SYMBOL_MARTIAL_ARTIST_DELETE_WARNING_BRANCH: &[u8] = &[
     0xDB, 0x88, 0xBE, 0x5B, 0x6B, 0x04, 0x14, 0x1A, 0xCC, 0xE5, 0x9D, 0xA4, 0x5E, 0x49, 0x05, 0x2F,
     0xC3, 0xCD, 0xF9, 0xA8, 0xB3, 0x47, 0x66, 0x02, 0x20, 0xC6, 0xC6, 0x95, 0x9B, 0xB3, 0x53, 0x7B,
 ];
+const CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW: [u8; 24] = [
+    0x6A, 0x01, 0x6A, 0x00, 0x6A, 0x00, 0x8D, 0x45, 0xF8, 0x50, 0xC7, 0x45, 0xF0, 0x50, 0x00, 0x00,
+    0x00, 0xC6, 0x45, 0xF4, 0x00, 0x8D, 0x55, 0xF0,
+];
+const CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW: [u8; 24] = [
+    0x6A, 0x01, 0x6A, 0x00, 0x6A, 0x00, 0x8D, 0x45, 0xF8, 0x50, 0xC7, 0x45, 0xF0, 0x38, 0x00, 0x00,
+    0x00, 0xC6, 0x45, 0xF4, 0x00, 0x8D, 0x55, 0xF0,
+];
+const CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW: [u8; 38] = [
+    0xC7, 0x45, 0xFC, 0x38, 0x00, 0x00, 0x00, 0xC7, 0x45, 0xF8, 0x51, 0x00, 0x00, 0x00, 0xA1, 0x54,
+    0xD8, 0x78, 0x00, 0x83, 0x38, 0x01, 0x75, 0x0E, 0xC7, 0x45, 0xFC, 0x50, 0x00, 0x00, 0x00, 0xC7,
+    0x45, 0xF8, 0x50, 0x00, 0x00, 0x00,
+];
+const CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW: [u8; 38] = [
+    0xC7, 0x45, 0xFC, 0x38, 0x00, 0x00, 0x00, 0xC7, 0x45, 0xF8, 0x38, 0x00, 0x00, 0x00, 0xA1, 0x54,
+    0xD8, 0x78, 0x00, 0x83, 0x38, 0x01, 0x75, 0x0E, 0xC7, 0x45, 0xFC, 0x38, 0x00, 0x00, 0x00, 0xC7,
+    0x45, 0xF8, 0x38, 0x00, 0x00, 0x00,
+];
 const SYMBOL_CHAR_INFO_BASE_OFFSET: &[u8] = &[
     0xD5, 0x81, 0xAD, 0x5D, 0x4B, 0x0B, 0x1E, 0x34, 0xFC, 0xF0, 0x87, 0xB2, 0x65, 0x6B, 0x06, 0x30,
     0xC3, 0xCD,
@@ -329,6 +347,12 @@ pub struct CharacterCreationBadgeLiteralPatchResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterCreationRequirementPatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpgradeGuriBarDurationPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
@@ -521,6 +545,52 @@ impl CharacterCreationBindings {
         unsafe { patch_memory(address, &PATCHED) }.then_some(true)
     }
 
+    pub fn patch_creation_requirements_to_56(
+        &self,
+    ) -> Option<CharacterCreationRequirementPatchResult> {
+        const PATCHES: [ExactBytePatch; 2] = [
+            ExactBytePatch {
+                symbol: &[],
+                expected: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+                desired: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
+                scan_expected_window: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+                scan_desired_window: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
+                scan_patch_offset: 0,
+            },
+            ExactBytePatch {
+                symbol: &[],
+                expected: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+                desired: &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
+                scan_expected_window: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+                scan_desired_window: &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
+                scan_patch_offset: 0,
+            },
+        ];
+
+        let mut pending = Vec::with_capacity(PATCHES.len());
+        let mut already_patched_count = 0usize;
+        for patch in PATCHES {
+            let (address, state) = self.resolve_exact_patch_address(patch)?;
+            match state {
+                ExactBytePatchState::Patch => pending.push((address, patch.desired)),
+                ExactBytePatchState::AlreadyPatched => already_patched_count += 1,
+            }
+        }
+
+        let mut patched_count = 0usize;
+        for (address, desired) in pending {
+            if !unsafe { patch_memory(address, desired) } {
+                return None;
+            }
+            patched_count += 1;
+        }
+
+        Some(CharacterCreationRequirementPatchResult {
+            patched_count,
+            already_patched_count,
+        })
+    }
+
     fn patch_utf16_literal(
         &self,
         symbol: &[u8],
@@ -565,6 +635,39 @@ impl CharacterCreationBindings {
         text.encode_utf16()
             .chain(std::iter::once(0))
             .collect::<Vec<_>>()
+    }
+
+    fn resolve_exact_patch_address(
+        &self,
+        patch: ExactBytePatch,
+    ) -> Option<(usize, ExactBytePatchState)> {
+        if !patch.symbol.is_empty() {
+            if let Some(address) = self.client.resolve_symbol_location_encoded(patch.symbol) {
+                if let Some(current) = self.read_current_patch_bytes(address, patch.expected.len())
+                {
+                    if let Some(state) =
+                        classify_exact_byte_patch(&current, patch.expected, patch.desired)
+                    {
+                        return Some((address, state));
+                    }
+                }
+            }
+        }
+
+        let base_address = self.client.executable.base_address;
+        let image = self
+            .client
+            .image_slice(base_address, self.client.executable.image_size as usize)?;
+        let (offset, state) = find_exact_byte_patch_window(image, patch)?;
+        Some((base_address + offset, state))
+    }
+
+    fn read_current_patch_bytes(&self, address: usize, len: usize) -> Option<Vec<u8>> {
+        let mut current = Vec::with_capacity(len);
+        for index in 0..len {
+            current.push(self.client.try_read_value::<u8>(address + index)?);
+        }
+        Some(current)
     }
 }
 
@@ -4518,14 +4621,81 @@ mod tests {
     #[test]
     fn standard_info_hook_rejects_unresolved_widget_pointers() {
         let source = include_str!("ui.rs").replace("\r\n", "\n");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
+        let production_source = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
 
         assert!(
             production_source.contains("is_character_standard_info_widget(widget)"),
             "hook-provided widgets must be verified against the resolved TNTNewCharacterStandardInfoWidget before layout mutation"
+        );
+    }
+
+    #[test]
+    fn character_creation_requirement_patch_rewrites_ctor_martial_threshold_to_56() {
+        let patch = ExactBytePatch {
+            symbol: &[],
+            expected: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+            desired: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
+            scan_expected_window: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+            scan_desired_window: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
+            scan_patch_offset: 0,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len();
+        image.extend_from_slice(&CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW);
+
+        assert_eq!(
+            classify_exact_byte_patch(
+                &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+                &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
+                &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::Patch))
+        );
+
+        let mut image = vec![0x90; 16];
+        image.extend_from_slice(&CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW);
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::AlreadyPatched))
+        );
+    }
+
+    #[test]
+    fn character_creation_requirement_patch_rewrites_selection_thresholds_to_56() {
+        let patch = ExactBytePatch {
+            symbol: &[],
+            expected: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+            desired: &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
+            scan_expected_window: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+            scan_desired_window: &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
+            scan_patch_offset: 0,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len();
+        image.extend_from_slice(&CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW);
+
+        assert_eq!(
+            classify_exact_byte_patch(
+                &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+                &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
+                &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
+            ),
+            Some(ExactBytePatchState::Patch)
+        );
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::Patch))
+        );
+
+        let mut image = vec![0x90; 16];
+        image.extend_from_slice(&CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW);
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::AlreadyPatched))
         );
     }
 
