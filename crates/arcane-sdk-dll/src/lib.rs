@@ -1459,121 +1459,60 @@ impl GoldEaterNativeRuntimeState {
         })
     }
 
-    fn start_spin_animation(&self, snapshot: GoldEaterSnapshot) {
+    fn start_spin_animation(&self, mut snapshot: GoldEaterSnapshot) {
         let selected_index = snapshot.selected_index.unwrap_or(0).min(9);
-        let sequence = self
-            .spin_sequence
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        let snapshot_for_animation = snapshot.clone();
-
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         self.spinning.store(true, Ordering::Release);
+
+        // Reveal the reward on the client MAIN THREAD. handle_recv_packet (which calls this) runs
+        // on the recv hook = the client main thread. The previous version spawned a background
+        // thread that drove the wheel animation by calling the client's VCL widget routines and
+        // Delphi string assignment off-thread; that raced the client heap and corrupted block
+        // headers -> a random crash in the Delphi memory manager's FreeMem (the 0x00409673 AV).
+        // Everything here is now synchronous on the main thread: no background thread, no
+        // off-thread VCL/heap access.
         unsafe {
             let _ = arcane_set_gold_eater_window_visible(1);
             let _ = arcane_clear_gold_eater_rewards();
             let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
             let _ = arcane_set_gold_eater_action_mode(0);
         }
-        if let Ok(status) = CString::new("Revealing rewards...") {
+        for (index, reward) in snapshot
+            .rewards
+            .iter()
+            .take(GOLD_EATER_REWARD_COUNT)
+            .enumerate()
+        {
+            unsafe {
+                let _ = arcane_update_gold_eater_reward(
+                    index as u32,
+                    reward.item_vnum,
+                    reward.amount,
+                    reward.tier,
+                    0,
+                    1,
+                );
+            }
+        }
+        unsafe {
+            let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
+        }
+
+        snapshot.status = "Delivering reward...".to_string();
+        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
             unsafe {
                 let _ = arcane_set_gold_eater_status(status.as_ptr());
             }
         }
         self.snapshot.replace(snapshot);
 
-        thread::spawn(move || {
-            for (index, reward) in snapshot_for_animation
-                .rewards
-                .iter()
-                .take(GOLD_EATER_REWARD_COUNT)
-                .enumerate()
-            {
-                if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
-                    return;
-                }
-
-                unsafe {
-                    let _ = arcane_update_gold_eater_reward(
-                        index as u32,
-                        reward.item_vnum,
-                        reward.amount,
-                        reward.tier,
-                        0,
-                        1,
-                    );
-                }
+        if let Some(gateway) = self.gateway.get() {
+            if gateway.send("geclaim").is_err() {
+                self.spinning.store(false, Ordering::Release);
             }
-
-            if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
-                return;
-            }
-
-            if let Ok(status) = CString::new("Wheel spinning...") {
-                unsafe {
-                    let _ = arcane_set_gold_eater_status(status.as_ptr());
-                }
-            }
-
-            let total_steps = 30usize;
-            let start_index = (selected_index + GOLD_EATER_REWARD_COUNT
-                - ((total_steps - 1) % GOLD_EATER_REWARD_COUNT))
-                % GOLD_EATER_REWARD_COUNT;
-
-            for step in 0..total_steps {
-                if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
-                    return;
-                }
-
-                unsafe {
-                    let highlighted_index = (start_index + step) % GOLD_EATER_REWARD_COUNT;
-                    let _ = arcane_set_gold_eater_highlight_index(highlighted_index as u32);
-                }
-                let delay_ms = if step < 8 {
-                    58
-                } else if step < 18 {
-                    78
-                } else {
-                    78 + ((step - 17) as u64 * 10)
-                };
-                thread::sleep(Duration::from_millis(delay_ms));
-            }
-
-            if !GOLD_EATER_NATIVE_RUNTIME.is_spin_sequence_current(sequence) {
-                return;
-            }
-
-            unsafe {
-                let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
-            }
-
-            if let Some(mut snapshot) = GOLD_EATER_NATIVE_RUNTIME.snapshot.get().cloned() {
-                snapshot.status = "Delivering reward...".to_string();
-                if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
-                    unsafe {
-                        let _ = arcane_set_gold_eater_status(status.as_ptr());
-                    }
-                }
-                GOLD_EATER_NATIVE_RUNTIME.snapshot.replace(snapshot);
-            }
-
-            if let Some(gateway) = GOLD_EATER_NATIVE_RUNTIME.gateway.get() {
-                if gateway.send("geclaim").is_err() {
-                    GOLD_EATER_NATIVE_RUNTIME
-                        .spinning
-                        .store(false, Ordering::Release);
-                }
-            } else {
-                GOLD_EATER_NATIVE_RUNTIME
-                    .spinning
-                    .store(false, Ordering::Release);
-            }
-        });
-    }
-
-    fn is_spin_sequence_current(&self, sequence: u64) -> bool {
-        self.active.load(Ordering::Acquire)
-            && self.spinning.load(Ordering::Acquire)
-            && self.spin_sequence.load(Ordering::Acquire) == sequence
+        } else {
+            self.spinning.store(false, Ordering::Release);
+        }
     }
 
     fn render_snapshot(&self, snapshot: &GoldEaterSnapshot) {
