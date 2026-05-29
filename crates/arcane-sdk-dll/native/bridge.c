@@ -1625,6 +1625,12 @@ static void arcane_community_quest_assign_label_text(uintptr_t label, const char
         (void*)(exe_base + ARCANE_TEW_ANSI_ASSIGN_RVA),
         label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET,
         delphi_text);
+
+    /* The assign routine (WStrFromPCharLen) copies the bytes into a fresh
+       client-owned WideString and does not retain delphi_text, so this
+       CRT-malloc'd buffer must be freed here. Without this, every label
+       update (status-timer rows refresh ~1/s) leaked one block. */
+    arcane_free_delphi_string(delphi_text);
 }
 
 static int arcane_widget_pointer_looks_valid(uintptr_t exe_base, uintptr_t widget)
