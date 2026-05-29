@@ -141,7 +141,7 @@ const NOS0577_PROOF_HEX_LEN: usize = 32;
 const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
 const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
-const STATUS_TIMER_RENDER_ROW_COUNT: usize = 3;
+const STATUS_TIMER_RENDER_ROW_COUNT: usize = 4;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
     0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
@@ -861,7 +861,12 @@ struct StatusTimerSnapshot {
     act4_demon_percent: i32,
     act4_raid_element: String,
     act4_raid_seconds: i32,
-    act6_time_space_seconds: i32,
+    // Act6 PvP-timespace timers per faction (Angel = Zenas, Demon = Erenia). `state` is
+    // 0 = not running, 1 = opening (audience running, PvP opens after it), 2 = running (PvP live).
+    zenas_pvp_state: i32,
+    zenas_pvp_seconds: i32,
+    erenia_pvp_state: i32,
+    erenia_pvp_seconds: i32,
     received_at: Instant,
 }
 
@@ -1144,7 +1149,10 @@ fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<Stat
     let act4_demon_percent = parts.next()?.parse().ok()?;
     let act4_raid_element = parts.next()?.to_string();
     let act4_raid_seconds = parts.next()?.parse().ok()?;
-    let act6_time_space_seconds = parts.next()?.parse().ok()?;
+    let zenas_pvp_state = parts.next()?.parse().ok()?;
+    let zenas_pvp_seconds = parts.next()?.parse().ok()?;
+    let erenia_pvp_state = parts.next()?.parse().ok()?;
+    let erenia_pvp_seconds = parts.next()?.parse().ok()?;
     let _caligor_seconds = parts.next()?.parse::<i32>().ok()?;
 
     Some(StatusTimerSnapshot {
@@ -1153,7 +1161,10 @@ fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<Stat
         act4_demon_percent,
         act4_raid_element,
         act4_raid_seconds,
-        act6_time_space_seconds,
+        zenas_pvp_state,
+        zenas_pvp_seconds,
+        erenia_pvp_state,
+        erenia_pvp_seconds,
         received_at,
     })
 }
@@ -1179,17 +1190,43 @@ fn status_timer_render_rows(
             value: format_status_act4_row(snapshot, now),
         },
         StatusTimerRenderRow {
-            title: "A6 Time Space",
-            value: format_status_timer_event_state(
-                "Ends in",
-                status_remaining_seconds(
-                    snapshot.act6_time_space_seconds,
-                    snapshot.received_at,
-                    now,
-                ),
+            title: "Zenas Time Space",
+            value: format_act6_pvp_row(
+                snapshot.zenas_pvp_state,
+                status_remaining_seconds(snapshot.zenas_pvp_seconds, snapshot.received_at, now),
+            ),
+        },
+        StatusTimerRenderRow {
+            title: "Erenia Time Space",
+            value: format_act6_pvp_row(
+                snapshot.erenia_pvp_state,
+                status_remaining_seconds(snapshot.erenia_pvp_seconds, snapshot.received_at, now),
             ),
         },
     ]
+}
+
+// Renders an Act6 PvP-timespace row. `state` mirrors the server encoding:
+// 2 = PvP timespace live ("Ends in"), 1 = audience running so the PvP opens once it ends
+// ("Opens in"), anything else = inactive ("Not running").
+fn format_act6_pvp_row(state: i32, seconds: i32) -> String {
+    match state {
+        2 => {
+            if seconds <= 0 {
+                "Ending now".to_string()
+            } else {
+                format!("Ends in {}", format_status_timer_seconds(seconds))
+            }
+        }
+        1 => {
+            if seconds <= 0 {
+                "Opening now".to_string()
+            } else {
+                format!("Opens in {}", format_status_timer_seconds(seconds))
+            }
+        }
+        _ => "Not running".to_string(),
+    }
 }
 
 fn format_status_act4_row(snapshot: &StatusTimerSnapshot, now: Instant) -> String {
@@ -6568,7 +6605,7 @@ preferred_base_address = 0x00400000
     fn status_timer_packet_decodes_first_slice_and_ignores_deferred_timers() {
         let received_at = Instant::now();
         let snapshot = decode_status_timer_packet(
-            "arc_tmr 180 20 80 Hatus 900 1500 600 720 300 45",
+            "arc_tmr 180 20 80 Hatus 900 2 1500 1 2700 600 720 300 45",
             received_at,
         )
         .expect("arc_tmr packet should decode");
@@ -6587,8 +6624,12 @@ preferred_base_address = 0x00400000
                     value: "Angel 20% / Demon 80% - Hatus ends in 14m 00s".to_string(),
                 },
                 StatusTimerRenderRow {
-                    title: "A6 Time Space",
+                    title: "Zenas Time Space",
                     value: "Ends in 24m 00s".to_string(),
+                },
+                StatusTimerRenderRow {
+                    title: "Erenia Time Space",
+                    value: "Opens in 44m 00s".to_string(),
                 },
             ],
         );
@@ -6602,14 +6643,18 @@ preferred_base_address = 0x00400000
     #[test]
     fn status_timer_packet_formats_missing_timers_without_raid_element() {
         let received_at = Instant::now();
-        let snapshot = decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 -1 -1", received_at)
-            .expect("arc_tmr packet should decode");
+        let snapshot =
+            decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 0 -1 0 -1 -1", received_at)
+                .expect("arc_tmr packet should decode");
 
         let rows = status_timer_render_rows(&snapshot, received_at);
 
         assert_eq!(rows[0].value, "Not running");
         assert_eq!(rows[1].value, "Angel 100% / Demon 0% - no active raid");
+        assert_eq!(rows[2].title, "Zenas Time Space");
         assert_eq!(rows[2].value, "Not running");
+        assert_eq!(rows[3].title, "Erenia Time Space");
+        assert_eq!(rows[3].value, "Not running");
     }
 
     #[test]
@@ -6749,7 +6794,7 @@ preferred_base_address = 0x00400000
 
         for expected in [
             "ARCANE_STATUS_TIMER_WINDOW_WIDTH 500",
-            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 258",
+            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 324",
             "ARCANE_STATUS_TIMER_ROW_HEIGHT 58",
             "ARCANE_STATUS_TIMER_ROW_GAP 8",
             "ARCANE_STATUS_TIMER_TEXT_SCALE 2",
