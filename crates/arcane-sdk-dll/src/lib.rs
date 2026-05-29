@@ -6,8 +6,8 @@ use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
-    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, SelfServerVisibilityLabelBindings,
-    StandardInfoBindings,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, PartnerAutoCastAccessor,
+    SelfServerVisibilityLabelBindings, StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -102,6 +102,15 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
 const COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS: u64 = 120;
 const COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS: u64 = 250;
 const COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS: u64 = 15;
+// Partner SP skill auto-cast ("green dot") persistence. After an `arc_pac` (sent by the server right
+// after every `pski`), re-apply the saved flags on the client main thread for a short burst so they
+// survive the skill-bar rebuild that zeroes them. Outside that window, poll for user toggles and
+// report them to the server, debounced so the transient rebuild-zero (overwritten by the next
+// arc_pac apply) is never mistaken for a deliberate "off". See memory partner-skill-autocast-greendot.
+const PARTNER_AUTOCAST_SETTLE_WINDOW_MS: u64 = 600;
+const PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS: u64 = 15;
+const PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS: u64 = 100;
+const PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS: u64 = 750;
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
@@ -224,6 +233,8 @@ static PACKET_HOT_PATH_UI_SYNC_RUNTIME: Lazy<PacketHotPathUiSyncRuntimeState> =
     Lazy::new(PacketHotPathUiSyncRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
+static PARTNER_AUTOCAST_RUNTIME: Lazy<PartnerAutoCastRuntimeState> =
+    Lazy::new(PartnerAutoCastRuntimeState::default);
 // Monotonic millisecond clock used to time the main-thread skill-bar settle windows.
 static SDK_MONOTONIC_START: Lazy<Instant> = Lazy::new(Instant::now);
 fn sdk_monotonic_millis() -> u64 {
@@ -2064,6 +2075,244 @@ impl CompanionSkillBarLayoutRuntimeState {
     }
 }
 
+struct PartnerAutoCastUpdate {
+    pet_slot: u8,
+    skills: Vec<(i32, bool)>,
+}
+
+// Parse "arc_pac <petSlot> <skillId>.<mask> ...". mask bit0 = partner auto-cast (+0x91) on/off.
+fn parse_partner_autocast_packet(packet: &str) -> Option<PartnerAutoCastUpdate> {
+    let mut parts = packet.split_whitespace();
+    if parts.next()? != "arc_pac" {
+        return None;
+    }
+    let pet_slot = parts.next()?.parse::<u8>().ok()?;
+    let mut skills = Vec::new();
+    for token in parts {
+        let (id_str, mask_str) = token.split_once('.')?;
+        let skill_id = id_str.parse::<i32>().ok()?;
+        let mask = mask_str.parse::<u32>().ok()?;
+        skills.push((skill_id, (mask & 1) != 0));
+    }
+    Some(PartnerAutoCastUpdate { pet_slot, skills })
+}
+
+struct PartnerAutoCastSkill {
+    skill_id: i32,
+    // Server-confirmed state we apply on rebuild and that the last report matched.
+    desired_on: bool,
+    // A divergent live value awaiting debounce before it is trusted as a user toggle.
+    pending_on: Option<bool>,
+    pending_since_ms: u64,
+}
+
+#[derive(Default)]
+struct PartnerAutoCastCache {
+    pet_slot: u8,
+    have_state: bool,
+    skills: Vec<PartnerAutoCastSkill>,
+}
+
+// Persists the partner SP skill auto-cast ("green dot") across relog/map/SP-transform. The client
+// zeroes the flag whenever it rebuilds the partner skill bar; the server re-sends the saved state as
+// `arc_pac` right after every `pski`, and this runtime re-applies it on the client main thread, then
+// reports deliberate user toggles back via `arc_pacset`. See memory partner-skill-autocast-greendot.
+#[derive(Default)]
+struct PartnerAutoCastRuntimeState {
+    client: RuntimeSnapshotCell<VerifiedClient>,
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    cache: ParkingMutex<PartnerAutoCastCache>,
+    // Monotonic-ms deadline until which the saved flags are re-applied (0 == window closed).
+    settle_deadline_ms: AtomicU64,
+    last_apply_ms: AtomicU64,
+    last_capture_ms: AtomicU64,
+    sync_in_progress: AtomicBool,
+}
+
+impl PartnerAutoCastRuntimeState {
+    fn replace(
+        &self,
+        client: VerifiedClient,
+        gateway: ClientPacketGateway,
+        player_state: Option<PlayerCharacterState>,
+    ) {
+        self.client.replace(client);
+        self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        *self.cache.lock() = PartnerAutoCastCache::default();
+        self.settle_deadline_ms.store(0, Ordering::Release);
+        self.last_apply_ms.store(0, Ordering::Release);
+        self.last_capture_ms.store(0, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.client.clear();
+        self.gateway.clear();
+        self.player_state.clear();
+        *self.cache.lock() = PartnerAutoCastCache::default();
+        self.settle_deadline_ms.store(0, Ordering::Release);
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn accessor(&self) -> Option<PartnerAutoCastAccessor> {
+        PartnerAutoCastAccessor::from_client(self.client.get()?)
+    }
+
+    // Server pushed the saved state (arc_pac). Rebuild the cache from it (server is source of truth),
+    // reset the capture baseline so the post-rebuild zero is not mistaken for a toggle, and open the
+    // re-apply window. The writes happen on the main thread in poll() (this hook runs on it).
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some(update) = parse_partner_autocast_packet(packet) else {
+            return;
+        };
+
+        {
+            let mut cache = self.cache.lock();
+            cache.pet_slot = update.pet_slot;
+            cache.have_state = true;
+            cache.skills = update
+                .skills
+                .into_iter()
+                .map(|(skill_id, on)| PartnerAutoCastSkill {
+                    skill_id,
+                    desired_on: on,
+                    pending_on: None,
+                    pending_since_ms: 0,
+                })
+                .collect();
+        }
+
+        self.last_capture_ms
+            .store(sdk_monotonic_millis(), Ordering::Release);
+        self.extend_settle_window(PARTNER_AUTOCAST_SETTLE_WINDOW_MS);
+        self.poll();
+    }
+
+    fn extend_settle_window(&self, window_ms: u64) {
+        let deadline = sdk_monotonic_millis().saturating_add(window_ms);
+        let mut current = self.settle_deadline_ms.load(Ordering::Acquire);
+        while current < deadline {
+            match self.settle_deadline_ms.compare_exchange_weak(
+                current,
+                deadline,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    // Must run on the client main thread (packet-recv hook). Cheap atomic short-circuit when idle.
+    fn poll(&self) {
+        if self.sync_in_progress.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.poll_inner();
+        self.sync_in_progress.store(false, Ordering::Release);
+    }
+
+    fn poll_inner(&self) {
+        let deadline = self.settle_deadline_ms.load(Ordering::Acquire);
+        if deadline == 0 && !self.cache.lock().have_state {
+            return;
+        }
+        if !self.player_is_in_world() {
+            return;
+        }
+        let Some(accessor) = self.accessor() else {
+            return;
+        };
+        let now = sdk_monotonic_millis();
+
+        if deadline != 0 {
+            if now >= deadline {
+                self.settle_deadline_ms.store(0, Ordering::Release);
+                self.apply(&accessor);
+                self.last_capture_ms.store(now, Ordering::Release);
+                return;
+            }
+            let last = self.last_apply_ms.load(Ordering::Acquire);
+            if now.saturating_sub(last) >= PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS {
+                self.last_apply_ms.store(now, Ordering::Release);
+                self.apply(&accessor);
+            }
+            return;
+        }
+
+        let last = self.last_capture_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS {
+            return;
+        }
+        self.last_capture_ms.store(now, Ordering::Release);
+        self.capture(&accessor, now);
+    }
+
+    fn apply(&self, accessor: &PartnerAutoCastAccessor) {
+        let cache = self.cache.lock();
+        for skill in &cache.skills {
+            accessor.write(skill.skill_id, skill.desired_on);
+        }
+    }
+
+    fn capture(&self, accessor: &PartnerAutoCastAccessor, now: u64) {
+        let mut reports: Vec<(u8, i32, bool)> = Vec::new();
+        {
+            let mut cache = self.cache.lock();
+            let pet_slot = cache.pet_slot;
+            for skill in &mut cache.skills {
+                let Some(live_on) = accessor.read(skill.skill_id) else {
+                    // Bar not currently built (no SP partner summoned) — leave state untouched.
+                    skill.pending_on = None;
+                    continue;
+                };
+                if live_on == skill.desired_on {
+                    skill.pending_on = None;
+                    continue;
+                }
+                match skill.pending_on {
+                    Some(pending) if pending == live_on => {
+                        if now.saturating_sub(skill.pending_since_ms)
+                            >= PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS
+                        {
+                            skill.desired_on = live_on;
+                            skill.pending_on = None;
+                            reports.push((pet_slot, skill.skill_id, live_on));
+                        }
+                    }
+                    _ => {
+                        skill.pending_on = Some(live_on);
+                        skill.pending_since_ms = now;
+                    }
+                }
+            }
+        }
+
+        if reports.is_empty() {
+            return;
+        }
+        let Some(gateway) = self.gateway.get() else {
+            return;
+        };
+        for (pet_slot, skill_id, on) in reports {
+            let _ = gateway.send(&format!("arc_pacset {pet_slot} {skill_id} {}", u8::from(on)));
+        }
+    }
+}
+
 #[derive(Default)]
 struct AncelloanSkillBarHideRuntimeState {
     client: RuntimeSnapshotCell<VerifiedClient>,
@@ -3655,10 +3904,16 @@ impl ArcaneHost {
 
         if let Some(gateway) = packet_gateway.clone() {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
-            GOLD_EATER_NATIVE_RUNTIME.replace(gateway, player_character_state.clone());
+            GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
+            PARTNER_AUTOCAST_RUNTIME.replace(
+                bootstrap.verified_client.as_ref().clone(),
+                gateway,
+                player_character_state.clone(),
+            );
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
+            PARTNER_AUTOCAST_RUNTIME.clear();
         }
 
         // Gate the map-boss counter on the in-world state so it never lingers on the
@@ -4010,6 +4265,7 @@ impl ArcaneHost {
         COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
         STATUS_TIMER_NATIVE_RUNTIME.clear();
         GOLD_EATER_NATIVE_RUNTIME.clear();
+        PARTNER_AUTOCAST_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
@@ -5963,6 +6219,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         received_header.is_some_and(is_companion_skill_bar_state_packet);
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
+    let is_partner_autocast_state = received_header.is_some_and(|header| header == b"arc_pac");
     let packet_text = c_string(packet);
     if packet_text
         .as_deref()
@@ -5984,6 +6241,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
     COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
     ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
+    // Re-apply saved partner auto-cast flags (settle window) and detect user toggles. Cheap atomic
+    // short-circuit when there is no saved state and no open window.
+    PARTNER_AUTOCAST_RUNTIME.poll();
     // Re-render the status-timer window on the main thread (replaces the old off-thread 1s tick
     // loop). Cheap: short-circuits on a single atomic load when the timer window isn't open.
     STATUS_TIMER_NATIVE_RUNTIME.poll_render_tick();
@@ -6001,6 +6261,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
+            && !is_partner_autocast_state
         {
             return;
         }
@@ -6021,6 +6282,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_raid_box_drop_state {
             RAID_BOX_DROP_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_partner_autocast_state {
+            PARTNER_AUTOCAST_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_ftpt_state {
             FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());

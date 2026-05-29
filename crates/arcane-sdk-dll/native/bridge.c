@@ -953,6 +953,38 @@ __declspec(dllexport) int arcane_update_ftpt_gauge(
     return 1;
 }
 
+/*
+ * Resolve a companion skill struct by skill id through the client's skill registry
+ * (FUN_006e72a8, Delphi register convention: AL=mode, EDX=skillId, ECX=&outIndex, returns the
+ * struct pointer in EAX). Mode 2 selects the partner SP skill list, whose elements carry the
+ * auto-cast ("green dot") flag at +0x91. Returns the struct pointer or NULL if the skill is not
+ * currently registered. See memory partner-skill-autocast-greendot.
+ */
+__declspec(dllexport) void* arcane_resolve_companion_skill(void* resolve_addr, int mode, int skill_id)
+{
+    int out_index = -1;
+    void* result = NULL;
+
+    if (resolve_addr == NULL)
+    {
+        return NULL;
+    }
+
+    __asm
+    {
+        push ebx
+        mov ebx, resolve_addr
+        mov eax, mode
+        mov edx, skill_id
+        lea ecx, out_index
+        call ebx
+        mov result, eax
+        pop ebx
+    }
+
+    return result;
+}
+
 __declspec(dllexport) int arcane_motion_list_push_back(void* list, void* item)
 {
     ArcaneRawMotionList* motion_list = (ArcaneRawMotionList*)list;

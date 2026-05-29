@@ -273,6 +273,14 @@ deref_depth = 2
 ghidra_func = "FUN_0062762C"
 offset_in_func = 0
 
+# Skill registry resolver FUN_006e72a8 (AL=mode, EDX=skillId, ECX=&outIndex -> struct ptr in EAX).
+# Mode 2 = partner SP skill list; element +0x91 = partner auto-cast ("green dot") flag.
+[symbols.PartnerSkillResolver]
+resolved_va = 0x006E72A8
+deref_depth = 0
+ghidra_func = "FUN_006e72a8"
+offset_in_func = 0
+
 [symbols.PetSkillBarWidget]
 resolved_va = 0x0078F694
 deref_depth = 2
