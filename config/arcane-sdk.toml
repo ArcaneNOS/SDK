@@ -51,10 +51,8 @@ enabled = true
 [security]
 enabled = true
 verify_on_start = true
-# Temporary 2026-05-30: allow debugger/live-tool attach while investigating client
-# startup/UI issues. Re-enable before returning this build to normal hardening.
-block_debugger = false
-block_suspicious_modules = false
+block_debugger = true
+block_suspicious_modules = true
 # Disabled 2026-05-28: this terminated legitimate players whenever an overlay/AV
 # (Discord, NVIDIA/Steam overlay, OBS game-capture, antivirus) injected a DLL after
 # the warmup window -> TerminateProcess with no dump, no folder, no panic log. The
