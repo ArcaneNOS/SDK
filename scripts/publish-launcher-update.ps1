@@ -1,0 +1,429 @@
+param(
+    [string]$GameFolder = 'C:\Arcane',
+    [string]$LauncherTools = 'C:\Users\Erwann\Documents\launcher\tools',
+    [string]$Version = (Get-Date -Format 'yyyy.MM.dd.HH'),
+    [string]$PatchNotes = "Version $Version",
+    [string]$CdnBaseUrl = 'https://cdn.arcanegn.com',
+
+    [string]$B2EndpointUrl = $env:ARCANE_B2_ENDPOINT_URL,
+    [string]$B2BucketName = $env:ARCANE_B2_BUCKET_NAME,
+    [string]$B2AccessKeyId = $env:ARCANE_B2_ACCESS_KEY_ID,
+    [string]$B2SecretAccessKey = $env:ARCANE_B2_SECRET_ACCESS_KEY,
+
+    [string]$CloudflareZoneId = $env:ARCANE_CLOUDFLARE_ZONE_ID,
+    [string]$CloudflareApiToken = $env:ARCANE_CLOUDFLARE_API_TOKEN,
+
+    [string[]]$ExtraPurgePath = @(),
+    [int]$VerifyAttempts = 12,
+    [int]$VerifyDelaySeconds = 5,
+    [switch]$DryRun,
+    [switch]$SkipVerify,
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Read-ManifestIndex {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$Path
+    )
+
+    $index = @{}
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $index
+    }
+
+    $manifest = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+    foreach ($file in @($manifest.files)) {
+        $index[[string]$file.path] = [pscustomobject]@{
+            Hash = ([string]$file.hash).ToLowerInvariant()
+            Size = [int64]$file.size
+        }
+    }
+    return $index
+}
+
+function Compare-ManifestFiles {
+    param(
+        [Parameter(Mandatory=$true)]
+        [hashtable]$Before,
+
+        [Parameter(Mandatory=$true)]
+        [hashtable]$After
+    )
+
+    $changed = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in $After.Keys) {
+        if (-not $Before.ContainsKey($path)) {
+            [void]$changed.Add($path)
+            continue
+        }
+
+        $beforeEntry = $Before[$path]
+        $afterEntry = $After[$path]
+        if ($beforeEntry.Hash -ne $afterEntry.Hash -or $beforeEntry.Size -ne $afterEntry.Size) {
+            [void]$changed.Add($path)
+        }
+    }
+
+    foreach ($path in $Before.Keys) {
+        if (-not $After.ContainsKey($path)) {
+            [void]$changed.Add($path)
+        }
+    }
+
+    return @($changed | Sort-Object)
+}
+
+function ConvertTo-CdnFileUrls {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$CdnBaseUrl,
+
+        [Parameter(Mandatory=$true)]
+        [string]$RelativePath
+    )
+
+    $base = $CdnBaseUrl.TrimEnd('/')
+    $normalized = $RelativePath.Replace('\', '/').TrimStart('/')
+    $escaped = (($normalized -split '/') | ForEach-Object { [System.Uri]::EscapeDataString($_) }) -join '/'
+    return @(
+        "$base/$escaped",
+        "$base/client/$escaped"
+    )
+}
+
+function Get-Sha256Hex {
+    param(
+        [Parameter(Mandatory=$true)]
+        [byte[]]$Bytes
+    )
+
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return (($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Verify-CdnFileHash {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$Url,
+
+        [Parameter(Mandatory=$true)]
+        [string]$LocalPath,
+
+        [string]$ExpectedVersion,
+        [int]$Attempts = 12,
+        [int]$DelaySeconds = 5
+    )
+
+    $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $LocalPath).Hash.ToLowerInvariant()
+    $client = New-Object System.Net.WebClient
+    $client.Headers.Add('Cache-Control', 'no-cache')
+    $client.Headers.Add('Pragma', 'no-cache')
+    try {
+        $lastError = $null
+        for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+            try {
+                $bytes = $client.DownloadData($Url)
+                $actualHash = Get-Sha256Hex -Bytes $bytes
+                $versionOk = $true
+                $actualVersion = $null
+
+                if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+                    $text = [System.Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+                    $actualVersion = ($text | ConvertFrom-Json).version
+                    $versionOk = $actualVersion -eq $ExpectedVersion
+                }
+
+                if ($actualHash -eq $expectedHash -and $versionOk) {
+                    return [pscustomobject]@{
+                        Url = $Url
+                        Hash = $actualHash
+                        Version = $actualVersion
+                        Bytes = $bytes.Length
+                        Attempt = $attempt
+                    }
+                }
+
+                $lastError = "hash/version mismatch: hash=$actualHash expected=$expectedHash version=$actualVersion expectedVersion=$ExpectedVersion"
+            } catch {
+                $lastError = $_.Exception.Message
+            }
+
+            if ($attempt -lt $Attempts) {
+                Start-Sleep -Seconds $DelaySeconds
+            }
+        }
+
+        throw "CDN verification failed for $Url after $Attempts attempts. Last error: $lastError"
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Invoke-CloudflareFilePurge {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$ZoneId,
+
+        [Parameter(Mandatory=$true)]
+        [string]$ApiToken,
+
+        [Parameter(Mandatory=$true)]
+        [string[]]$Urls
+    )
+
+    $uniqueUrls = @($Urls | Sort-Object -Unique)
+    if ($uniqueUrls.Count -eq 0) {
+        return
+    }
+
+    $headers = @{
+        Authorization = "Bearer $ApiToken"
+        'Content-Type' = 'application/json'
+    }
+
+    for ($offset = 0; $offset -lt $uniqueUrls.Count; $offset += 30) {
+        $chunk = @($uniqueUrls[$offset..([Math]::Min($offset + 29, $uniqueUrls.Count - 1))])
+        $body = @{ files = $chunk } | ConvertTo-Json -Depth 4
+        $response = Invoke-RestMethod `
+            -Method Post `
+            -Uri "https://api.cloudflare.com/client/v4/zones/$ZoneId/purge_cache" `
+            -Headers $headers `
+            -Body $body
+
+        if (-not $response.success) {
+            throw "Cloudflare purge failed: $($response.errors | ConvertTo-Json -Depth 6)"
+        }
+        Write-Host "Purged $($chunk.Count) Cloudflare URL(s)."
+    }
+}
+
+function Invoke-PowerShellFile {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$ScriptPath,
+
+        [object[]]$Arguments = @()
+    )
+
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$ScriptPath failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Require-Value {
+    param(
+        [string]$Name,
+        [string]$Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        throw "Missing required value: $Name"
+    }
+}
+
+function Save-Environment {
+    param([string[]]$Names)
+
+    $saved = @{}
+    foreach ($name in $Names) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    return $saved
+}
+
+function Restore-Environment {
+    param([hashtable]$Saved)
+
+    foreach ($name in $Saved.Keys) {
+        if ($null -eq $Saved[$name]) {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        } else {
+            [Environment]::SetEnvironmentVariable($name, [string]$Saved[$name], 'Process')
+        }
+    }
+}
+
+function Invoke-SelfTest {
+    $before = @{
+        'same.txt' = [pscustomobject]@{ Hash = 'aaa'; Size = 1 }
+        'changed.txt' = [pscustomobject]@{ Hash = 'bbb'; Size = 2 }
+        'removed.txt' = [pscustomobject]@{ Hash = 'ccc'; Size = 3 }
+    }
+    $after = @{
+        'same.txt' = [pscustomobject]@{ Hash = 'aaa'; Size = 1 }
+        'changed.txt' = [pscustomobject]@{ Hash = 'ddd'; Size = 2 }
+        'added/file name.txt' = [pscustomobject]@{ Hash = 'eee'; Size = 4 }
+    }
+
+    $changed = @(Compare-ManifestFiles -Before $before -After $after)
+    foreach ($expected in @('added/file name.txt', 'changed.txt', 'removed.txt')) {
+        if ($changed -notcontains $expected) {
+            throw "Self-test failed: expected changed path $expected"
+        }
+    }
+    if ($changed -contains 'same.txt') {
+        throw 'Self-test failed: unchanged path was included.'
+    }
+
+    $urls = @(ConvertTo-CdnFileUrls -CdnBaseUrl 'https://cdn.example.com/' -RelativePath 'added/file name.txt')
+    if ($urls[0] -ne 'https://cdn.example.com/added/file%20name.txt' -or
+        $urls[1] -ne 'https://cdn.example.com/client/added/file%20name.txt') {
+        throw "Self-test failed: unexpected CDN URL expansion: $($urls -join ', ')"
+    }
+
+    Write-Host 'publish-launcher-update.ps1 self-test passed.'
+}
+
+if ($SelfTest) {
+    Invoke-SelfTest
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($B2EndpointUrl)) {
+    $B2EndpointUrl = 'https://s3.eu-central-003.backblazeb2.com'
+}
+if ([string]::IsNullOrWhiteSpace($B2BucketName)) {
+    $B2BucketName = 'Arcane-Client'
+}
+if ([string]::IsNullOrWhiteSpace($CloudflareZoneId)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:ARCANE_CF_ZONE_ID)) {
+        $CloudflareZoneId = $env:ARCANE_CF_ZONE_ID
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:CLOUDFLARE_ZONE_ID)) {
+        $CloudflareZoneId = $env:CLOUDFLARE_ZONE_ID
+    } else {
+        $CloudflareZoneId = 'c5c63bb31c65e9ee5d7ad7004aecc926'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($CloudflareApiToken)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:ARCANE_CF_API_TOKEN)) {
+        $CloudflareApiToken = $env:ARCANE_CF_API_TOKEN
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:CLOUDFLARE_API_TOKEN)) {
+        $CloudflareApiToken = $env:CLOUDFLARE_API_TOKEN
+    }
+}
+
+$resolvedGameFolder = (Resolve-Path -LiteralPath $GameFolder).Path.TrimEnd('\')
+$resolvedLauncherTools = (Resolve-Path -LiteralPath $LauncherTools).Path.TrimEnd('\')
+$generateManifest = Join-Path $resolvedLauncherTools 'generate-manifest.ps1'
+$uploadToB2 = Join-Path $resolvedLauncherTools 'upload-to-b2.ps1'
+$manifestPath = Join-Path $resolvedGameFolder 'manifest.json'
+
+if (-not (Test-Path -LiteralPath $generateManifest -PathType Leaf)) {
+    throw "Missing launcher manifest generator: $generateManifest"
+}
+if (-not (Test-Path -LiteralPath $uploadToB2 -PathType Leaf)) {
+    throw "Missing B2 upload script: $uploadToB2"
+}
+
+Require-Value -Name 'ARCANE_B2_ACCESS_KEY_ID or -B2AccessKeyId' -Value $B2AccessKeyId
+Require-Value -Name 'ARCANE_B2_SECRET_ACCESS_KEY or -B2SecretAccessKey' -Value $B2SecretAccessKey
+if (-not $DryRun) {
+    Require-Value -Name 'ARCANE_CLOUDFLARE_API_TOKEN or -CloudflareApiToken' -Value $CloudflareApiToken
+    Require-Value -Name 'ARCANE_CLOUDFLARE_ZONE_ID or -CloudflareZoneId' -Value $CloudflareZoneId
+}
+
+Write-Host "Publishing launcher update from $resolvedGameFolder"
+Write-Host "Version: $Version"
+Write-Host "CDN: $CdnBaseUrl"
+
+$before = Read-ManifestIndex -Path $manifestPath
+
+Invoke-PowerShellFile -ScriptPath $generateManifest -Arguments @(
+    '-GameFolder', $resolvedGameFolder,
+    '-Version', $Version,
+    '-PatchNotes', $PatchNotes
+)
+
+$after = Read-ManifestIndex -Path $manifestPath
+$changedPaths = @(Compare-ManifestFiles -Before $before -After $after)
+$alwaysPurgePaths = @('manifest.json')
+if (Test-Path -LiteralPath (Join-Path $resolvedGameFolder 'Config.dat') -PathType Leaf) {
+    $alwaysPurgePaths += 'Config.dat'
+}
+$alwaysPurgePaths += $ExtraPurgePath
+$purgePaths = @($alwaysPurgePaths + $changedPaths | Sort-Object -Unique)
+
+Write-Host "Changed manifest file entries: $($changedPaths.Count)"
+foreach ($path in $changedPaths) {
+    Write-Host "  $path"
+}
+
+$envNames = @(
+    'ARCANE_B2_ENDPOINT_URL',
+    'ARCANE_B2_BUCKET_NAME',
+    'ARCANE_B2_ACCESS_KEY_ID',
+    'ARCANE_B2_SECRET_ACCESS_KEY',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY'
+)
+$savedEnv = Save-Environment -Names $envNames
+try {
+    [Environment]::SetEnvironmentVariable('ARCANE_B2_ENDPOINT_URL', $B2EndpointUrl, 'Process')
+    [Environment]::SetEnvironmentVariable('ARCANE_B2_BUCKET_NAME', $B2BucketName, 'Process')
+    [Environment]::SetEnvironmentVariable('ARCANE_B2_ACCESS_KEY_ID', $B2AccessKeyId, 'Process')
+    [Environment]::SetEnvironmentVariable('ARCANE_B2_SECRET_ACCESS_KEY', $B2SecretAccessKey, 'Process')
+
+    $uploadArgs = @('-GameFolder', $resolvedGameFolder)
+    if ($DryRun) {
+        $uploadArgs += '-DryRun'
+    }
+    Invoke-PowerShellFile -ScriptPath $uploadToB2 -Arguments $uploadArgs
+} finally {
+    Restore-Environment -Saved $savedEnv
+}
+
+$purgeUrls = @()
+foreach ($path in $purgePaths) {
+    $purgeUrls += ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path
+}
+$purgeUrls = @($purgeUrls | Sort-Object -Unique)
+
+if ($DryRun) {
+    Write-Host "Dry run: would purge $($purgeUrls.Count) Cloudflare URL(s):"
+    foreach ($url in $purgeUrls) {
+        Write-Host "  $url"
+    }
+    return
+}
+
+Invoke-CloudflareFilePurge -ZoneId $CloudflareZoneId -ApiToken $CloudflareApiToken -Urls $purgeUrls
+
+if (-not $SkipVerify) {
+    $verifyCount = 0
+    foreach ($path in $purgePaths) {
+        $relativeLocalPath = $path.Replace('/', '\')
+        $localPath = Join-Path $resolvedGameFolder $relativeLocalPath
+        if (-not (Test-Path -LiteralPath $localPath -PathType Leaf)) {
+            Write-Host "Skipping CDN hash verification for removed file: $path"
+            continue
+        }
+
+        $expectedVersion = $null
+        if ($path -ieq 'manifest.json') {
+            $expectedVersion = $Version
+        }
+
+        foreach ($url in @(ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path)) {
+            $result = Verify-CdnFileHash `
+                -Url $url `
+                -LocalPath $localPath `
+                -ExpectedVersion $expectedVersion `
+                -Attempts $VerifyAttempts `
+                -DelaySeconds $VerifyDelaySeconds
+            $verifyCount++
+            Write-Host "Verified $($result.Url) hash=$($result.Hash) bytes=$($result.Bytes) attempt=$($result.Attempt)"
+        }
+    }
+    Write-Host "Verified $verifyCount CDN URL(s)."
+}
+
+Write-Host 'Launcher manifest, B2 upload, Cloudflare purge, and CDN verification completed.'
