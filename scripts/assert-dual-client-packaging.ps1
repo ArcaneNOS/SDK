@@ -16,6 +16,10 @@ if ($buildPs1 -notmatch '\$distBackendDll' -or $buildPs1 -notmatch 'arcane_sdk_d
     throw 'build.ps1 must package dist\arcane_sdk_dll.dll beside dist\EWSF.EWS.'
 }
 
+if ($buildPs1 -match 'Start-Process' -or $buildPs1 -match 'VsDevCmd' -or $buildPs1 -match 'vswhere') {
+    throw 'build.ps1 must use the direct cargo path; the cmd/VsDevCmd wrapper hangs in this environment.'
+}
+
 if ($deployArcane -notmatch "Target = 'C:\\Arcane\\arcane_sdk_dll\.dll'") {
     throw 'deploy-arcane-sdk-when-client-exits.ps1 must deploy C:\Arcane\arcane_sdk_dll.dll.'
 }
