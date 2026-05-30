@@ -69,6 +69,18 @@ deref_depth = 0
 resolved_va = 0x00771480
 deref_depth = 0
 
+[symbols.CharCreateCtorMartialRequirementPatch]
+resolved_va = 0x007702DA
+deref_depth = 0
+ghidra_func = "FUN_0076f684"
+offset_in_func = 3158
+
+[symbols.CharCreateSelectionRequirementPatch]
+resolved_va = 0x00770C98
+deref_depth = 0
+ghidra_func = "FUN_0076f684"
+offset_in_func = 5652
+
 [symbols.CharInfoBaseOffset]
 resolved_va = 0x006512A1
 deref_depth = 0

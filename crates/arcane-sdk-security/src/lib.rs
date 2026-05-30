@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HMODULE;
 
 const SECURITY_VERIFY_KEY: &str = "security.verify";
-const HOST_INTEGRITY_WARMUP: Duration = Duration::from_secs(60);
+const STATIC_ONLY_RUNTIME_SCAN_INTERVAL_MS: u64 = 2_500;
 const PROTECTED_CODE_WINDOW_SIZE: usize = 16;
 const SYMBOL_WINSOCK_SEND: &[u8] = &[
     0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x08, 0xDB, 0xFF, 0x90,
@@ -109,6 +109,26 @@ impl SecurityFeature {
         Ok(())
     }
 
+    fn runtime_scan_interval(&self) -> Duration {
+        let configured = self.guards.scan_interval();
+        if self.has_fast_runtime_guards() {
+            return configured;
+        }
+
+        let static_only = Duration::from_millis(STATIC_ONLY_RUNTIME_SCAN_INTERVAL_MS);
+        if configured >= static_only {
+            configured
+        } else {
+            static_only
+        }
+    }
+
+    fn has_fast_runtime_guards(&self) -> bool {
+        self.config.block_debugger
+            || self.config.block_suspicious_modules
+            || self.config.block_new_modules
+    }
+
     fn capture_protected_code(&mut self, ctx: &GameContext) -> anyhow::Result<()> {
         if !self.protected_code.is_empty() {
             return Ok(());
@@ -160,23 +180,7 @@ impl Feature for SecurityFeature {
                 rebaseline_until: None,
                 best_effort: false,
             }];
-            match TextSectionIntegrity::capture_loaded_module(
-                ctx.client().executable().base_address as HMODULE,
-            )
-            .context("capturing host executable .text integrity")
-            {
-                Ok(monitor) => self.integrity.push(IntegrityTarget {
-                    label: "host executable".to_owned(),
-                    monitor,
-                    module: Some(ctx.client().executable().base_address),
-                    rebaseline_until: Some(Instant::now() + HOST_INTEGRITY_WARMUP),
-                    best_effort: true,
-                }),
-                Err(error) => {
-                    log::warn!("Security host executable integrity monitoring disabled: {error:#}");
-                }
-            }
-            ctx.schedule_in(SECURITY_VERIFY_KEY, self.guards.scan_interval())?;
+            ctx.schedule_in(SECURITY_VERIFY_KEY, self.runtime_scan_interval())?;
             Ok(())
         })())
     }
@@ -212,7 +216,7 @@ impl Feature for SecurityFeature {
                 self.verify_integrity("runtime")?;
                 self.guards.enforce_runtime()?;
                 ctx.scheduler()
-                    .schedule_in(work.clone(), self.guards.scan_interval())?;
+                    .schedule_in(work.clone(), self.runtime_scan_interval())?;
                 Ok(())
             })())?;
         }
@@ -253,5 +257,48 @@ impl IntegrityTarget {
         self.monitor = TextSectionIntegrity::capture_loaded_module(module as HMODULE)
             .with_context(|| format!("refreshing {} code integrity baseline", self.label))?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn security_startup_does_not_capture_host_text_before_sdk_patches() {
+        let source = include_str!("lib.rs");
+        let production_source = source.split("\n#[cfg(test)]").next().unwrap_or(&source);
+
+        assert!(
+            !production_source.contains(
+                "TextSectionIntegrity::capture_loaded_module(\n                ctx.client().executable().base_address as HMODULE",
+            ),
+            "host executable text integrity should not be captured before SDK patching because it self-invalidates and only adds launch cost"
+        );
+    }
+
+    #[test]
+    fn security_static_only_runtime_scan_backs_off_from_subsecond_interval() {
+        let mut config = SecurityConfig {
+            enabled: true,
+            verify_on_start: true,
+            block_debugger: false,
+            block_suspicious_modules: false,
+            block_new_modules: false,
+            block_virtual_machine: true,
+            scan_interval_ms: 500,
+            ..SecurityConfig::default()
+        };
+
+        let feature = SecurityFeature::new(config.clone());
+        assert_eq!(
+            feature.runtime_scan_interval(),
+            Duration::from_millis(2_500)
+        );
+
+        config.block_debugger = true;
+        let feature = SecurityFeature::new(config);
+        assert_eq!(feature.runtime_scan_interval(), Duration::from_millis(500));
     }
 }

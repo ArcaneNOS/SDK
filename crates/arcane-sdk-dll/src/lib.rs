@@ -205,11 +205,6 @@ const SYMBOL_MOTION_DISPATCH_CALLSITE10: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x39, 0x5B,
 ];
-const CLASS_TNT_CONST_STRING_LIST: &[u8] = &[
-    0xC2, 0xA7, 0x98, 0x6C, 0x6D, 0x0B, 0x0B, 0x2F, 0xED, 0xE5, 0x86, 0xBE, 0x44, 0x6A, 0x2C, 0x2A,
-    0xD5, 0xCD,
-];
-
 static HOST: Lazy<ArcaneHost> = Lazy::new(ArcaneHost::default);
 static CLIENT_LIFETIME_PIPE_HANDLE: Lazy<ParkingMutex<Option<OwnedWin32Handle>>> =
     Lazy::new(|| ParkingMutex::new(None));
@@ -1015,7 +1010,8 @@ impl StatusTimerNativeRuntimeState {
             return;
         }
 
-        self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
+        self.last_render_ms
+            .store(sdk_monotonic_millis(), Ordering::Release);
         if let Some(gateway) = self.gateway.get() {
             let _ = gateway.send("arc_timers");
         }
@@ -1057,7 +1053,8 @@ impl StatusTimerNativeRuntimeState {
         };
         self.snapshot.replace(snapshot);
         if self.active.load(Ordering::Acquire) {
-            self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
+            self.last_render_ms
+                .store(sdk_monotonic_millis(), Ordering::Release);
             let _ = self.render_current_snapshot();
         }
     }
@@ -2345,7 +2342,10 @@ impl PartnerAutoCastRuntimeState {
             return;
         };
         for (pet_slot, skill_id, on) in reports {
-            let _ = gateway.send(&format!("arc_pacset {pet_slot} {skill_id} {}", u8::from(on)));
+            let _ = gateway.send(&format!(
+                "arc_pacset {pet_slot} {skill_id} {}",
+                u8::from(on)
+            ));
         }
     }
 }
@@ -3602,7 +3602,10 @@ impl ArcaneHost {
                     Some(arcane_crash_vectored_handler),
                 );
             }
-            bootstrap_log!(&bootstrap_log_path, "crash vectored exception handler installed");
+            bootstrap_log!(
+                &bootstrap_log_path,
+                "crash vectored exception handler installed"
+            );
         }
 
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
@@ -4044,22 +4047,11 @@ impl ArcaneHost {
         } else {
             MOTION_RUNTIME.clear();
         }
-        if let Some(catalog) = nscli_catalog.as_ref() {
-            let client = bootstrap.verified_client.clone();
-            let catalog = catalog.clone();
-            let bootstrap_log_path = bootstrap.bootstrap_log_path.clone();
-            thread::spawn(move || {
-                #[cfg(debug_assertions)]
-                let started = Instant::now();
-                capture_live_nscli_list_if_present(client.as_ref(), &catalog);
-                bootstrap_log!(
-                    &bootstrap_log_path,
-                    &format!(
-                        "background NScli catalog capture finished in {} ms",
-                        started.elapsed().as_millis()
-                    ),
-                );
-            });
+        if nscli_catalog.is_some() {
+            bootstrap_log!(
+                &bootstrap.bootstrap_log_path,
+                "NScli catalog capture armed via NScliDataNOS hook",
+            );
         }
         if battle_pass_templates
             .as_ref()
@@ -5692,35 +5684,6 @@ fn battle_pass_progress_text(
     progress
 }
 
-fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
-    let Some(vtable) = client.resolve_class_vtable_encoded(CLASS_TNT_CONST_STRING_LIST) else {
-        return;
-    };
-
-    for indirection in 1..=3 {
-        let Some(location) = client.find_global_for_vtable(vtable, indirection) else {
-            continue;
-        };
-        let Some(instance) = client.follow_indirection_checked(location, indirection) else {
-            continue;
-        };
-        let Some(length) = client.try_read_value::<u32>(instance + size_of::<usize>() + 0x04)
-        else {
-            continue;
-        };
-        if !(4..=65_536).contains(&length) {
-            continue;
-        }
-
-        unsafe { populate_nscli_catalog(catalog, instance as *const RawNscliList) };
-        log::info!(
-            "Patched live NScli conststring list instance=0x{instance:08X} via indirection depth {}",
-            indirection
-        );
-        return;
-    }
-}
-
 unsafe fn populate_nscli_catalog(catalog: &NscliCatalog, list: *const RawNscliList) {
     if list.is_null() {
         return;
@@ -6392,6 +6355,16 @@ mod tests {
         assert!(
             !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
             "TargetApply must not skip blocked entities just because the client visual type is not 3"
+        );
+    }
+
+    #[test]
+    fn free_phase_does_not_start_eager_nscli_global_scan() {
+        let production = production_lib_source();
+
+        assert!(
+            !production.contains("capture_live_nscli_list_if_present(client.as_ref(), &catalog)"),
+            "free phase should rely on the NScliDataNOS hook instead of starting an eager global vtable scan during launch"
         );
     }
 

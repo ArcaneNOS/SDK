@@ -13,3 +13,19 @@ fn generated_manifest_matches_ported_layouts() {
         .validate_ported_core_layouts()
         .expect("ported layouts should match the generated manifest");
 }
+
+#[test]
+fn manifest_contains_direct_character_creation_requirement_patch_symbols() {
+    let manifest = ClientManifest::load(manifest_path()).expect("manifest should load");
+
+    for (name, expected_va) in [
+        ("CharCreateCtorMartialRequirementPatch", 0x0077_02DA),
+        ("CharCreateSelectionRequirementPatch", 0x0077_0C98),
+    ] {
+        let symbol = manifest
+            .symbol(name)
+            .unwrap_or_else(|| panic!("missing {name} symbol"));
+        assert_eq!(symbol.resolved_va, expected_va, "{name} VA changed");
+        assert_eq!(symbol.deref_depth, 0, "{name} must be a direct patch VA");
+    }
+}
