@@ -459,6 +459,18 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_payload_config_uses_runtime_hardening() {
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/arcane-sdk.toml");
+        let config = SdkConfig::load(config_path).expect("checked-in SDK config should parse");
+
+        assert!(config.security.enabled);
+        assert!(config.security.block_debugger);
+        assert!(config.security.block_suspicious_modules);
+        assert!(config.security.block_virtual_machine);
+    }
+
+    #[test]
     fn security_defaults_include_hardening_blocklist() {
         let config = SdkConfig::default();
         assert!(config.security.block_debugger);

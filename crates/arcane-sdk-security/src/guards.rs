@@ -94,6 +94,7 @@ const ENCODED_MICROSOFT_HV_VENDOR: &[u8] = &[
 pub struct ProcessGuards {
     config: SecurityConfig,
     module_baseline: Option<ModuleBaseline>,
+    virtual_machine_checked: bool,
 }
 
 struct ModuleBaseline {
@@ -156,6 +157,7 @@ impl ProcessGuards {
         Self {
             config,
             module_baseline: None,
+            virtual_machine_checked: false,
         }
     }
 
@@ -192,10 +194,19 @@ impl ProcessGuards {
         if self.config.block_new_modules {
             self.ensure_no_new_modules(phase, loaded_modules.as_deref().unwrap_or(&[]))?;
         }
-        if self.config.block_virtual_machine {
+        if self.should_check_virtual_machine() {
             ensure_no_virtual_machine(phase, &self.config.allowed_hypervisor_vendors)?;
+            self.mark_virtual_machine_checked();
         }
         Ok(())
+    }
+
+    fn should_check_virtual_machine(&self) -> bool {
+        self.config.block_virtual_machine && !self.virtual_machine_checked
+    }
+
+    fn mark_virtual_machine_checked(&mut self) {
+        self.virtual_machine_checked = true;
     }
 
     fn ensure_no_new_modules(
@@ -894,5 +905,16 @@ mod tests {
         assert!(source.contains(
             "fn ensure_no_new_modules(&mut self, phase: &str, loaded_modules: &[PathBuf])"
         ));
+    }
+
+    #[test]
+    fn virtual_machine_guard_is_one_shot_after_success() {
+        let mut config = SecurityConfig::default();
+        config.block_virtual_machine = true;
+
+        let mut guards = ProcessGuards::new(config);
+        assert!(guards.should_check_virtual_machine());
+        guards.mark_virtual_machine_checked();
+        assert!(!guards.should_check_virtual_machine());
     }
 }

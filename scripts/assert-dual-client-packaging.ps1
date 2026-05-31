@@ -4,6 +4,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 
 $buildRs = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\build.rs')
 $buildPs1 = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\build.ps1')
+$publishLauncherPath = Join-Path $repoRoot 'scripts\publish-launcher-update.ps1'
 $deployArcane = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-arcane-sdk-when-client-exits.ps1')
 $deployEwsf = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-ewsf-when-client-exits.ps1')
 $loader = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\native\loader_shim.c')
@@ -14,6 +15,23 @@ if ($buildRs -notmatch 'native/loader_shim\.c') {
 
 if ($buildPs1 -notmatch '\$distBackendDll' -or $buildPs1 -notmatch 'arcane_sdk_dll\.dll') {
     throw 'build.ps1 must package dist\arcane_sdk_dll.dll beside dist\EWSF.EWS.'
+}
+
+if ($buildPs1 -match 'Start-Process' -or $buildPs1 -match 'VsDevCmd' -or $buildPs1 -match 'vswhere') {
+    throw 'build.ps1 must use the direct cargo path; the cmd/VsDevCmd wrapper hangs in this environment.'
+}
+
+if (-not (Test-Path -LiteralPath $publishLauncherPath -PathType Leaf)) {
+    throw 'publish-launcher-update.ps1 must regenerate launcher manifest, upload to B2, purge Cloudflare, and verify CDN hashes.'
+}
+
+$publishLauncher = Get-Content -Raw -LiteralPath $publishLauncherPath
+if ($publishLauncher -notmatch 'generate-manifest\.ps1' -or
+    $publishLauncher -notmatch 'upload-to-b2\.ps1' -or
+    $publishLauncher -notmatch 'purge_cache' -or
+    $publishLauncher -notmatch 'Compare-ManifestFiles' -or
+    $publishLauncher -notmatch 'Verify-CdnFileHash') {
+    throw 'publish-launcher-update.ps1 must diff manifest updates, upload to B2, purge Cloudflare, and verify changed CDN files.'
 }
 
 if ($deployArcane -notmatch "Target = 'C:\\Arcane\\arcane_sdk_dll\.dll'") {

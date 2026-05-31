@@ -72,6 +72,16 @@ const SYMBOL_MARTIAL_ARTIST_DELETE_WARNING_BRANCH: &[u8] = &[
     0xDB, 0x88, 0xBE, 0x5B, 0x6B, 0x04, 0x14, 0x1A, 0xCC, 0xE5, 0x9D, 0xA4, 0x5E, 0x49, 0x05, 0x2F,
     0xC3, 0xCD, 0xF9, 0xA8, 0xB3, 0x47, 0x66, 0x02, 0x20, 0xC6, 0xC6, 0x95, 0x9B, 0xB3, 0x53, 0x7B,
 ];
+const SYMBOL_CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_PATCH: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xB7, 0xA3, 0x45, 0x7F, 0x2D, 0x22,
+    0xD4, 0xCD, 0xF5, 0x9E, 0xBE, 0x67, 0x6D, 0x1A, 0x3B, 0xC8, 0xF6, 0x82, 0x97, 0xB8, 0x5E, 0x67,
+    0x26, 0x28, 0xD8, 0xEC, 0x8A,
+];
+const SYMBOL_CHAR_CREATE_SELECTION_REQUIREMENT_PATCH: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xA7, 0xB2, 0x46, 0x68, 0x03, 0x37,
+    0xCF, 0xD6, 0xF2, 0xAD, 0xB7, 0x44, 0x7D, 0x02, 0x3C, 0xC4, 0xE9, 0x82, 0x94, 0xA9, 0x60, 0x72,
+    0x02, 0x2A, 0xC4,
+];
 const CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW: [u8; 24] = [
     0x6A, 0x01, 0x6A, 0x00, 0x6A, 0x00, 0x8D, 0x45, 0xF8, 0x50, 0xC7, 0x45, 0xF0, 0x50, 0x00, 0x00,
     0x00, 0xC6, 0x45, 0xF4, 0x00, 0x8D, 0x55, 0xF0,
@@ -550,7 +560,7 @@ impl CharacterCreationBindings {
     ) -> Option<CharacterCreationRequirementPatchResult> {
         const PATCHES: [ExactBytePatch; 2] = [
             ExactBytePatch {
-                symbol: &[],
+                symbol: SYMBOL_CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_PATCH,
                 expected: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
                 desired: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW,
                 scan_expected_window: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
@@ -558,7 +568,7 @@ impl CharacterCreationBindings {
                 scan_patch_offset: 0,
             },
             ExactBytePatch {
-                symbol: &[],
+                symbol: SYMBOL_CHAR_CREATE_SELECTION_REQUIREMENT_PATCH,
                 expected: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
                 desired: &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW,
                 scan_expected_window: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
@@ -2549,13 +2559,28 @@ fn find_immediate_address_patch_window(
 }
 
 fn find_next_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+    if needle.is_empty() {
         return None;
     }
+    if needle.len() == 1 {
+        return memchr::memchr(needle[0], haystack);
+    }
 
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    let anchor_index = needle.len() - 1;
+    let anchor = needle[anchor_index];
+    let mut cursor = anchor_index;
+    while cursor < haystack.len() {
+        let anchor_offset = memchr::memchr(anchor, &haystack[cursor..])?;
+        let anchor_position = cursor + anchor_offset;
+        let start = anchor_position - anchor_index;
+        let end = start + needle.len();
+        if end <= haystack.len() && &haystack[start..end] == needle {
+            return Some(start);
+        }
+        cursor = anchor_position + 1;
+    }
+
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2856,6 +2881,11 @@ impl StandardInfoBindings {
             shifted_widget_count: counters.shifted_widget_count,
             grown_widget_count: counters.grown_widget_count,
         })
+    }
+
+    pub fn character_standard_info_layout_is_ready(&self) -> bool {
+        self.find_widget()
+            .is_some_and(|widget| self.is_widget_fully_beautified(widget))
     }
 
     pub fn patch_character_standard_info_widget(
@@ -4700,6 +4730,24 @@ mod tests {
     }
 
     #[test]
+    fn character_creation_requirement_patches_use_manifest_symbols() {
+        let source = include_str!("ui.rs");
+        let production_source = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let function = production_source
+            .split("pub fn patch_creation_requirements_to_56")
+            .nth(1)
+            .and_then(|tail| tail.split("fn patch_utf16_literal").next())
+            .expect("patch_creation_requirements_to_56 should exist");
+
+        assert!(function.contains("SYMBOL_CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_PATCH"));
+        assert!(function.contains("SYMBOL_CHAR_CREATE_SELECTION_REQUIREMENT_PATCH"));
+        assert!(
+            !function.contains("symbol: &[]"),
+            "character creation requirement patches should resolve by manifest symbol before falling back to full-image scans"
+        );
+    }
+
+    #[test]
     fn upgrade_guri_bar_scan_finds_expected_duration_before_up_gr_literal() {
         let mut image = vec![0x90; 32];
         let expected_offset = image.len() + 3;
@@ -4764,6 +4812,24 @@ mod tests {
 
         assert!(scan.patch_offsets.is_empty());
         assert_eq!(scan.already_patched_count, 0);
+    }
+
+    #[test]
+    #[ignore = "performance guard for full-client image patch scans"]
+    fn byte_window_scan_rejects_large_miss_quickly() {
+        let image = vec![0xA1; 8 * 1024 * 1024];
+        let needle = [0xA1, 0x88, 0xEA, 0x78, 0x00, 0x8B, 0x00, 0x8B];
+
+        let started = std::time::Instant::now();
+        let found = find_next_subslice(&image, &needle);
+        let elapsed = started.elapsed();
+
+        assert_eq!(found, None);
+        assert!(
+            elapsed.as_millis() < 20,
+            "full-image negative patch scan took {} ms",
+            elapsed.as_millis()
+        );
     }
 
     #[test]

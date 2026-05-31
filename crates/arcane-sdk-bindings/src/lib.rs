@@ -6,8 +6,8 @@ pub mod ui;
 
 pub use client::{ClientBindings, ClientVerificationError, CurrentExecutable, VerifiedClient};
 pub use hook::{
-    ClientPacketGateway, InstalledTrampoline, NativeBridgeError, activate_native_emote,
-    push_motion_list_item,
+    ClientPacketGateway, InstalledTrampoline, NativeBridgeError, PartnerAutoCastAccessor,
+    activate_native_emote, push_motion_list_item,
 };
 pub use layout::{
     BattlePassMissionRow, LayoutValidationError, LayoutValidator, TGameRootWidget,

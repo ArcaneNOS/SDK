@@ -643,13 +643,28 @@ fn align_up(value: usize, alignment: usize) -> usize {
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+    if needle.is_empty() {
         return None;
     }
+    if needle.len() == 1 {
+        return memchr::memchr(needle[0], haystack);
+    }
 
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    let anchor_index = needle.len() - 1;
+    let anchor = needle[anchor_index];
+    let mut cursor = anchor_index;
+    while cursor < haystack.len() {
+        let anchor_offset = memchr::memchr(anchor, &haystack[cursor..])?;
+        let anchor_position = cursor + anchor_offset;
+        let start = anchor_position - anchor_index;
+        let end = start + needle.len();
+        if end <= haystack.len() && &haystack[start..end] == needle {
+            return Some(start);
+        }
+        cursor = anchor_position + 1;
+    }
+
+    None
 }
 
 fn find_class_metadata_reference(base: usize, pattern_address: usize) -> Option<usize> {

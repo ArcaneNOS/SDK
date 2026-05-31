@@ -6,8 +6,8 @@ use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
-    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, SelfServerVisibilityLabelBindings,
-    StandardInfoBindings,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, PartnerAutoCastAccessor,
+    SelfServerVisibilityLabelBindings, StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -102,6 +102,15 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
 const COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS: u64 = 120;
 const COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS: u64 = 250;
 const COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS: u64 = 15;
+// Partner SP skill auto-cast ("green dot") persistence. After an `arc_pac` (sent by the server right
+// after every `pski`), re-apply the saved flags on the client main thread for a short burst so they
+// survive the skill-bar rebuild that zeroes them. Outside that window, poll for user toggles and
+// report them to the server, debounced so the transient rebuild-zero (overwritten by the next
+// arc_pac apply) is never mistaken for a deliberate "off". See memory partner-skill-autocast-greendot.
+const PARTNER_AUTOCAST_SETTLE_WINDOW_MS: u64 = 600;
+const PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS: u64 = 15;
+const PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS: u64 = 100;
+const PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS: u64 = 750;
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
@@ -132,7 +141,7 @@ const NOS0577_PROOF_HEX_LEN: usize = 32;
 const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
 const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
-const STATUS_TIMER_RENDER_ROW_COUNT: usize = 3;
+const STATUS_TIMER_RENDER_ROW_COUNT: usize = 4;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
     0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
@@ -196,11 +205,6 @@ const SYMBOL_MOTION_DISPATCH_CALLSITE10: &[u8] = &[
     0xDB, 0x86, 0xB8, 0x46, 0x6D, 0x0B, 0x3C, 0x32, 0xCD, 0xE1, 0x95, 0xA3, 0x49, 0x65, 0x23, 0x22,
     0xCA, 0xD5, 0xEF, 0x96, 0xA6, 0x50, 0x39, 0x5B,
 ];
-const CLASS_TNT_CONST_STRING_LIST: &[u8] = &[
-    0xC2, 0xA7, 0x98, 0x6C, 0x6D, 0x0B, 0x0B, 0x2F, 0xED, 0xE5, 0x86, 0xBE, 0x44, 0x6A, 0x2C, 0x2A,
-    0xD5, 0xCD,
-];
-
 static HOST: Lazy<ArcaneHost> = Lazy::new(ArcaneHost::default);
 static CLIENT_LIFETIME_PIPE_HANDLE: Lazy<ParkingMutex<Option<OwnedWin32Handle>>> =
     Lazy::new(|| ParkingMutex::new(None));
@@ -224,6 +228,8 @@ static PACKET_HOT_PATH_UI_SYNC_RUNTIME: Lazy<PacketHotPathUiSyncRuntimeState> =
     Lazy::new(PacketHotPathUiSyncRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
+static PARTNER_AUTOCAST_RUNTIME: Lazy<PartnerAutoCastRuntimeState> =
+    Lazy::new(PartnerAutoCastRuntimeState::default);
 // Monotonic millisecond clock used to time the main-thread skill-bar settle windows.
 static SDK_MONOTONIC_START: Lazy<Instant> = Lazy::new(Instant::now);
 fn sdk_monotonic_millis() -> u64 {
@@ -850,7 +856,12 @@ struct StatusTimerSnapshot {
     act4_demon_percent: i32,
     act4_raid_element: String,
     act4_raid_seconds: i32,
-    act6_time_space_seconds: i32,
+    // Act6 PvP-timespace timers per faction (Angel = Zenas, Demon = Erenia). `state` is
+    // 0 = not running, 1 = opening (audience running, PvP opens after it), 2 = running (PvP live).
+    zenas_pvp_state: i32,
+    zenas_pvp_seconds: i32,
+    erenia_pvp_state: i32,
+    erenia_pvp_seconds: i32,
     received_at: Instant,
 }
 
@@ -999,7 +1010,8 @@ impl StatusTimerNativeRuntimeState {
             return;
         }
 
-        self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
+        self.last_render_ms
+            .store(sdk_monotonic_millis(), Ordering::Release);
         if let Some(gateway) = self.gateway.get() {
             let _ = gateway.send("arc_timers");
         }
@@ -1041,7 +1053,8 @@ impl StatusTimerNativeRuntimeState {
         };
         self.snapshot.replace(snapshot);
         if self.active.load(Ordering::Acquire) {
-            self.last_render_ms.store(sdk_monotonic_millis(), Ordering::Release);
+            self.last_render_ms
+                .store(sdk_monotonic_millis(), Ordering::Release);
             let _ = self.render_current_snapshot();
         }
     }
@@ -1133,7 +1146,10 @@ fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<Stat
     let act4_demon_percent = parts.next()?.parse().ok()?;
     let act4_raid_element = parts.next()?.to_string();
     let act4_raid_seconds = parts.next()?.parse().ok()?;
-    let act6_time_space_seconds = parts.next()?.parse().ok()?;
+    let zenas_pvp_state = parts.next()?.parse().ok()?;
+    let zenas_pvp_seconds = parts.next()?.parse().ok()?;
+    let erenia_pvp_state = parts.next()?.parse().ok()?;
+    let erenia_pvp_seconds = parts.next()?.parse().ok()?;
     let _caligor_seconds = parts.next()?.parse::<i32>().ok()?;
 
     Some(StatusTimerSnapshot {
@@ -1142,7 +1158,10 @@ fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<Stat
         act4_demon_percent,
         act4_raid_element,
         act4_raid_seconds,
-        act6_time_space_seconds,
+        zenas_pvp_state,
+        zenas_pvp_seconds,
+        erenia_pvp_state,
+        erenia_pvp_seconds,
         received_at,
     })
 }
@@ -1168,17 +1187,43 @@ fn status_timer_render_rows(
             value: format_status_act4_row(snapshot, now),
         },
         StatusTimerRenderRow {
-            title: "A6 Time Space",
-            value: format_status_timer_event_state(
-                "Ends in",
-                status_remaining_seconds(
-                    snapshot.act6_time_space_seconds,
-                    snapshot.received_at,
-                    now,
-                ),
+            title: "Zenas Time Space",
+            value: format_act6_pvp_row(
+                snapshot.zenas_pvp_state,
+                status_remaining_seconds(snapshot.zenas_pvp_seconds, snapshot.received_at, now),
+            ),
+        },
+        StatusTimerRenderRow {
+            title: "Erenia Time Space",
+            value: format_act6_pvp_row(
+                snapshot.erenia_pvp_state,
+                status_remaining_seconds(snapshot.erenia_pvp_seconds, snapshot.received_at, now),
             ),
         },
     ]
+}
+
+// Renders an Act6 PvP-timespace row. `state` mirrors the server encoding:
+// 2 = PvP timespace live ("Ends in"), 1 = audience running so the PvP opens once it ends
+// ("Opens in"), anything else = inactive ("Not running").
+fn format_act6_pvp_row(state: i32, seconds: i32) -> String {
+    match state {
+        2 => {
+            if seconds <= 0 {
+                "Ending now".to_string()
+            } else {
+                format!("Ends in {}", format_status_timer_seconds(seconds))
+            }
+        }
+        1 => {
+            if seconds <= 0 {
+                "Opening now".to_string()
+            } else {
+                format!("Opens in {}", format_status_timer_seconds(seconds))
+            }
+        }
+        _ => "Not running".to_string(),
+    }
 }
 
 fn format_status_act4_row(snapshot: &StatusTimerSnapshot, now: Instant) -> String {
@@ -2060,6 +2105,247 @@ impl CompanionSkillBarLayoutRuntimeState {
             true
         } else {
             false
+        }
+    }
+}
+
+struct PartnerAutoCastUpdate {
+    pet_slot: u8,
+    skills: Vec<(i32, bool)>,
+}
+
+// Parse "arc_pac <petSlot> <skillId>.<mask> ...". mask bit0 = partner auto-cast (+0x91) on/off.
+fn parse_partner_autocast_packet(packet: &str) -> Option<PartnerAutoCastUpdate> {
+    let mut parts = packet.split_whitespace();
+    if parts.next()? != "arc_pac" {
+        return None;
+    }
+    let pet_slot = parts.next()?.parse::<u8>().ok()?;
+    let mut skills = Vec::new();
+    for token in parts {
+        let (id_str, mask_str) = token.split_once('.')?;
+        let skill_id = id_str.parse::<i32>().ok()?;
+        let mask = mask_str.parse::<u32>().ok()?;
+        skills.push((skill_id, (mask & 1) != 0));
+    }
+    Some(PartnerAutoCastUpdate { pet_slot, skills })
+}
+
+struct PartnerAutoCastSkill {
+    skill_id: i32,
+    // Server-confirmed state we apply on rebuild and that the last report matched.
+    desired_on: bool,
+    // A divergent live value awaiting debounce before it is trusted as a user toggle.
+    pending_on: Option<bool>,
+    pending_since_ms: u64,
+}
+
+#[derive(Default)]
+struct PartnerAutoCastCache {
+    pet_slot: u8,
+    have_state: bool,
+    skills: Vec<PartnerAutoCastSkill>,
+}
+
+// Persists the partner SP skill auto-cast ("green dot") across relog/map/SP-transform. The client
+// zeroes the flag whenever it rebuilds the partner skill bar; the server re-sends the saved state as
+// `arc_pac` right after every `pski`, and this runtime re-applies it on the client main thread, then
+// reports deliberate user toggles back via `arc_pacset`. See memory partner-skill-autocast-greendot.
+#[derive(Default)]
+struct PartnerAutoCastRuntimeState {
+    client: RuntimeSnapshotCell<VerifiedClient>,
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    cache: ParkingMutex<PartnerAutoCastCache>,
+    // Monotonic-ms deadline until which the saved flags are re-applied (0 == window closed).
+    settle_deadline_ms: AtomicU64,
+    last_apply_ms: AtomicU64,
+    last_capture_ms: AtomicU64,
+    sync_in_progress: AtomicBool,
+}
+
+impl PartnerAutoCastRuntimeState {
+    fn replace(
+        &self,
+        client: VerifiedClient,
+        gateway: ClientPacketGateway,
+        player_state: Option<PlayerCharacterState>,
+    ) {
+        self.client.replace(client);
+        self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        *self.cache.lock() = PartnerAutoCastCache::default();
+        self.settle_deadline_ms.store(0, Ordering::Release);
+        self.last_apply_ms.store(0, Ordering::Release);
+        self.last_capture_ms.store(0, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.client.clear();
+        self.gateway.clear();
+        self.player_state.clear();
+        *self.cache.lock() = PartnerAutoCastCache::default();
+        self.settle_deadline_ms.store(0, Ordering::Release);
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn accessor(&self) -> Option<PartnerAutoCastAccessor> {
+        PartnerAutoCastAccessor::from_client(self.client.get()?)
+    }
+
+    // Server pushed the saved state (arc_pac). Rebuild the cache from it (server is source of truth),
+    // reset the capture baseline so the post-rebuild zero is not mistaken for a toggle, and open the
+    // re-apply window. The writes happen on the main thread in poll() (this hook runs on it).
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some(update) = parse_partner_autocast_packet(packet) else {
+            return;
+        };
+
+        {
+            let mut cache = self.cache.lock();
+            cache.pet_slot = update.pet_slot;
+            cache.have_state = true;
+            cache.skills = update
+                .skills
+                .into_iter()
+                .map(|(skill_id, on)| PartnerAutoCastSkill {
+                    skill_id,
+                    desired_on: on,
+                    pending_on: None,
+                    pending_since_ms: 0,
+                })
+                .collect();
+        }
+
+        self.last_capture_ms
+            .store(sdk_monotonic_millis(), Ordering::Release);
+        self.extend_settle_window(PARTNER_AUTOCAST_SETTLE_WINDOW_MS);
+        self.poll();
+    }
+
+    fn extend_settle_window(&self, window_ms: u64) {
+        let deadline = sdk_monotonic_millis().saturating_add(window_ms);
+        let mut current = self.settle_deadline_ms.load(Ordering::Acquire);
+        while current < deadline {
+            match self.settle_deadline_ms.compare_exchange_weak(
+                current,
+                deadline,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    // Must run on the client main thread (packet-recv hook). Cheap atomic short-circuit when idle.
+    fn poll(&self) {
+        if self.sync_in_progress.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.poll_inner();
+        self.sync_in_progress.store(false, Ordering::Release);
+    }
+
+    fn poll_inner(&self) {
+        let deadline = self.settle_deadline_ms.load(Ordering::Acquire);
+        if deadline == 0 && !self.cache.lock().have_state {
+            return;
+        }
+        if !self.player_is_in_world() {
+            return;
+        }
+        let Some(accessor) = self.accessor() else {
+            return;
+        };
+        let now = sdk_monotonic_millis();
+
+        if deadline != 0 {
+            if now >= deadline {
+                self.settle_deadline_ms.store(0, Ordering::Release);
+                self.apply(&accessor);
+                self.last_capture_ms.store(now, Ordering::Release);
+                return;
+            }
+            let last = self.last_apply_ms.load(Ordering::Acquire);
+            if now.saturating_sub(last) >= PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS {
+                self.last_apply_ms.store(now, Ordering::Release);
+                self.apply(&accessor);
+            }
+            return;
+        }
+
+        let last = self.last_capture_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS {
+            return;
+        }
+        self.last_capture_ms.store(now, Ordering::Release);
+        self.capture(&accessor, now);
+    }
+
+    fn apply(&self, accessor: &PartnerAutoCastAccessor) {
+        let cache = self.cache.lock();
+        for skill in &cache.skills {
+            accessor.write(skill.skill_id, skill.desired_on);
+        }
+    }
+
+    fn capture(&self, accessor: &PartnerAutoCastAccessor, now: u64) {
+        let mut reports: Vec<(u8, i32, bool)> = Vec::new();
+        {
+            let mut cache = self.cache.lock();
+            let pet_slot = cache.pet_slot;
+            for skill in &mut cache.skills {
+                let Some(live_on) = accessor.read(skill.skill_id) else {
+                    // Bar not currently built (no SP partner summoned) — leave state untouched.
+                    skill.pending_on = None;
+                    continue;
+                };
+                if live_on == skill.desired_on {
+                    skill.pending_on = None;
+                    continue;
+                }
+                match skill.pending_on {
+                    Some(pending) if pending == live_on => {
+                        if now.saturating_sub(skill.pending_since_ms)
+                            >= PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS
+                        {
+                            skill.desired_on = live_on;
+                            skill.pending_on = None;
+                            reports.push((pet_slot, skill.skill_id, live_on));
+                        }
+                    }
+                    _ => {
+                        skill.pending_on = Some(live_on);
+                        skill.pending_since_ms = now;
+                    }
+                }
+            }
+        }
+
+        if reports.is_empty() {
+            return;
+        }
+        let Some(gateway) = self.gateway.get() else {
+            return;
+        };
+        for (pet_slot, skill_id, on) in reports {
+            let _ = gateway.send(&format!(
+                "arc_pacset {pet_slot} {skill_id} {}",
+                u8::from(on)
+            ));
         }
     }
 }
@@ -3316,7 +3602,10 @@ impl ArcaneHost {
                     Some(arcane_crash_vectored_handler),
                 );
             }
-            bootstrap_log!(&bootstrap_log_path, "crash vectored exception handler installed");
+            bootstrap_log!(
+                &bootstrap_log_path,
+                "crash vectored exception handler installed"
+            );
         }
 
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
@@ -3655,10 +3944,16 @@ impl ArcaneHost {
 
         if let Some(gateway) = packet_gateway.clone() {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
-            GOLD_EATER_NATIVE_RUNTIME.replace(gateway, player_character_state.clone());
+            GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
+            PARTNER_AUTOCAST_RUNTIME.replace(
+                bootstrap.verified_client.as_ref().clone(),
+                gateway,
+                player_character_state.clone(),
+            );
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
+            PARTNER_AUTOCAST_RUNTIME.clear();
         }
 
         // Gate the map-boss counter on the in-world state so it never lingers on the
@@ -3752,22 +4047,11 @@ impl ArcaneHost {
         } else {
             MOTION_RUNTIME.clear();
         }
-        if let Some(catalog) = nscli_catalog.as_ref() {
-            let client = bootstrap.verified_client.clone();
-            let catalog = catalog.clone();
-            let bootstrap_log_path = bootstrap.bootstrap_log_path.clone();
-            thread::spawn(move || {
-                #[cfg(debug_assertions)]
-                let started = Instant::now();
-                capture_live_nscli_list_if_present(client.as_ref(), &catalog);
-                bootstrap_log!(
-                    &bootstrap_log_path,
-                    &format!(
-                        "background NScli catalog capture finished in {} ms",
-                        started.elapsed().as_millis()
-                    ),
-                );
-            });
+        if nscli_catalog.is_some() {
+            bootstrap_log!(
+                &bootstrap.bootstrap_log_path,
+                "NScli catalog capture armed via NScliDataNOS hook",
+            );
         }
         if battle_pass_templates
             .as_ref()
@@ -4010,6 +4294,7 @@ impl ArcaneHost {
         COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
         STATUS_TIMER_NATIVE_RUNTIME.clear();
         GOLD_EATER_NATIVE_RUNTIME.clear();
+        PARTNER_AUTOCAST_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
@@ -5399,35 +5684,6 @@ fn battle_pass_progress_text(
     progress
 }
 
-fn capture_live_nscli_list_if_present(client: &VerifiedClient, catalog: &NscliCatalog) {
-    let Some(vtable) = client.resolve_class_vtable_encoded(CLASS_TNT_CONST_STRING_LIST) else {
-        return;
-    };
-
-    for indirection in 1..=3 {
-        let Some(location) = client.find_global_for_vtable(vtable, indirection) else {
-            continue;
-        };
-        let Some(instance) = client.follow_indirection_checked(location, indirection) else {
-            continue;
-        };
-        let Some(length) = client.try_read_value::<u32>(instance + size_of::<usize>() + 0x04)
-        else {
-            continue;
-        };
-        if !(4..=65_536).contains(&length) {
-            continue;
-        }
-
-        unsafe { populate_nscli_catalog(catalog, instance as *const RawNscliList) };
-        log::info!(
-            "Patched live NScli conststring list instance=0x{instance:08X} via indirection depth {}",
-            indirection
-        );
-        return;
-    }
-}
-
 unsafe fn populate_nscli_catalog(catalog: &NscliCatalog, list: *const RawNscliList) {
     if list.is_null() {
         return;
@@ -5963,6 +6219,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         received_header.is_some_and(is_companion_skill_bar_state_packet);
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
+    let is_partner_autocast_state = received_header.is_some_and(|header| header == b"arc_pac");
     let packet_text = c_string(packet);
     if packet_text
         .as_deref()
@@ -5984,6 +6241,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
     COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
     ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
+    // Re-apply saved partner auto-cast flags (settle window) and detect user toggles. Cheap atomic
+    // short-circuit when there is no saved state and no open window.
+    PARTNER_AUTOCAST_RUNTIME.poll();
     // Re-render the status-timer window on the main thread (replaces the old off-thread 1s tick
     // loop). Cheap: short-circuits on a single atomic load when the timer window isn't open.
     STATUS_TIMER_NATIVE_RUNTIME.poll_render_tick();
@@ -6001,6 +6261,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
+            && !is_partner_autocast_state
         {
             return;
         }
@@ -6021,6 +6282,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_raid_box_drop_state {
             RAID_BOX_DROP_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_partner_autocast_state {
+            PARTNER_AUTOCAST_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_ftpt_state {
             FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());
@@ -6091,6 +6355,16 @@ mod tests {
         assert!(
             !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
             "TargetApply must not skip blocked entities just because the client visual type is not 3"
+        );
+    }
+
+    #[test]
+    fn free_phase_does_not_start_eager_nscli_global_scan() {
+        let production = production_lib_source();
+
+        assert!(
+            !production.contains("capture_live_nscli_list_if_present(client.as_ref(), &catalog)"),
+            "free phase should rely on the NScliDataNOS hook instead of starting an eager global vtable scan during launch"
         );
     }
 
@@ -6304,7 +6578,7 @@ preferred_base_address = 0x00400000
     fn status_timer_packet_decodes_first_slice_and_ignores_deferred_timers() {
         let received_at = Instant::now();
         let snapshot = decode_status_timer_packet(
-            "arc_tmr 180 20 80 Hatus 900 1500 600 720 300 45",
+            "arc_tmr 180 20 80 Hatus 900 2 1500 1 2700 600 720 300 45",
             received_at,
         )
         .expect("arc_tmr packet should decode");
@@ -6323,8 +6597,12 @@ preferred_base_address = 0x00400000
                     value: "Angel 20% / Demon 80% - Hatus ends in 14m 00s".to_string(),
                 },
                 StatusTimerRenderRow {
-                    title: "A6 Time Space",
+                    title: "Zenas Time Space",
                     value: "Ends in 24m 00s".to_string(),
+                },
+                StatusTimerRenderRow {
+                    title: "Erenia Time Space",
+                    value: "Opens in 44m 00s".to_string(),
                 },
             ],
         );
@@ -6338,14 +6616,18 @@ preferred_base_address = 0x00400000
     #[test]
     fn status_timer_packet_formats_missing_timers_without_raid_element() {
         let received_at = Instant::now();
-        let snapshot = decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 -1 -1", received_at)
-            .expect("arc_tmr packet should decode");
+        let snapshot =
+            decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 0 -1 0 -1 -1", received_at)
+                .expect("arc_tmr packet should decode");
 
         let rows = status_timer_render_rows(&snapshot, received_at);
 
         assert_eq!(rows[0].value, "Not running");
         assert_eq!(rows[1].value, "Angel 100% / Demon 0% - no active raid");
+        assert_eq!(rows[2].title, "Zenas Time Space");
         assert_eq!(rows[2].value, "Not running");
+        assert_eq!(rows[3].title, "Erenia Time Space");
+        assert_eq!(rows[3].value, "Not running");
     }
 
     #[test]
@@ -6485,7 +6767,7 @@ preferred_base_address = 0x00400000
 
         for expected in [
             "ARCANE_STATUS_TIMER_WINDOW_WIDTH 500",
-            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 258",
+            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 324",
             "ARCANE_STATUS_TIMER_ROW_HEIGHT 58",
             "ARCANE_STATUS_TIMER_ROW_GAP 8",
             "ARCANE_STATUS_TIMER_TEXT_SCALE 2",

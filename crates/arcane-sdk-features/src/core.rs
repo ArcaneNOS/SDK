@@ -1,6 +1,6 @@
 use arcane_sdk_bindings::{
-    ItemBuffSlotLimitBindings, StandardInfoBindings,
-    StandardInfoPatchResult, UpgradeGuriBarTimingBindings, VerifiedClient,
+    ItemBuffSlotLimitBindings, StandardInfoBindings, StandardInfoPatchResult,
+    UpgradeGuriBarTimingBindings, VerifiedClient,
 };
 use arcane_sdk_runtime::{
     DiscordFeatureConfig, GameContext, UiFeatureConfig,
@@ -44,8 +44,12 @@ fn map_refresh_interval() -> Duration {
     Duration::from_millis(1_000)
 }
 
-fn standard_info_patch_interval() -> Duration {
-    Duration::from_millis(16)
+fn standard_info_patch_retry_interval() -> Duration {
+    Duration::from_millis(100)
+}
+
+fn standard_info_patch_monitor_interval() -> Duration {
+    Duration::from_millis(2_000)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -665,6 +669,12 @@ struct StandardInfoFeatureState {
     last_widget_address: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StandardInfoPatchState {
+    Pending,
+    Ready,
+}
+
 #[derive(Default)]
 struct UpgradeGuriBarTimingFeatureState {
     bindings: Option<UpgradeGuriBarTimingBindings>,
@@ -696,13 +706,13 @@ impl UiFeature {
         }
     }
 
-    fn apply_standard_info_patch(&mut self) {
+    fn apply_standard_info_patch(&mut self) -> StandardInfoPatchState {
         if !self.config.standard_info_resize_enabled {
-            return;
+            return StandardInfoPatchState::Ready;
         }
 
         let Some(bindings) = &self.standard_info.bindings else {
-            return;
+            return StandardInfoPatchState::Pending;
         };
 
         if !self.standard_info.constructor_patch_applied
@@ -714,7 +724,14 @@ impl UiFeature {
 
         if let Some(result) = bindings.patch_character_standard_info_layout() {
             self.record_standard_info_success(result);
+            return StandardInfoPatchState::Ready;
         }
+
+        if bindings.character_standard_info_layout_is_ready() {
+            return StandardInfoPatchState::Ready;
+        }
+
+        StandardInfoPatchState::Pending
     }
 
     fn record_standard_info_success(&mut self, result: StandardInfoPatchResult) {
@@ -864,9 +881,11 @@ impl Feature for UiFeature {
 
     fn scheduled_work(&mut self, ctx: &GameContext, work: &ScheduledWork) -> anyhow::Result<()> {
         if work.key == STANDARD_INFO_PATCH_KEY && self.config.standard_info_resize_enabled {
-            self.apply_standard_info_patch();
-            ctx.scheduler()
-                .schedule_in(work.clone(), standard_info_patch_interval())?;
+            let delay = match self.apply_standard_info_patch() {
+                StandardInfoPatchState::Pending => standard_info_patch_retry_interval(),
+                StandardInfoPatchState::Ready => standard_info_patch_monitor_interval(),
+            };
+            ctx.scheduler().schedule_in(work.clone(), delay)?;
         }
         if work.key == UPGRADE_GURI_BAR_TIMING_PATCH_KEY && self.config.upgrade_bar_timing_enabled {
             self.apply_upgrade_guri_bar_timing_patch();
@@ -1166,6 +1185,15 @@ mod tests {
         assert_eq!(
             split_style_level_key("BLUE_ICED_ONYX_WING.15"),
             Some(("BLUE_ICED_ONYX_WING", "15"))
+        );
+    }
+
+    #[test]
+    fn standard_info_patch_poll_uses_startup_retry_then_slow_monitor() {
+        assert!(standard_info_patch_retry_interval() >= Duration::from_millis(50));
+        assert!(standard_info_patch_monitor_interval() >= Duration::from_millis(1_000));
+        assert!(
+            standard_info_patch_monitor_interval() >= standard_info_patch_retry_interval() * 10
         );
     }
 }
