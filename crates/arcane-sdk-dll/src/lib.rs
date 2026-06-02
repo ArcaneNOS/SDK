@@ -73,6 +73,8 @@ const EMBEDDED_SDK_CONFIG: &[u8] =
 const EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_manifest.bin"));
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const GOLD_EATER_REWARD_COUNT: usize = 10;
+const GOLD_EATER_SPIN_FULL_ROTATIONS: usize = 3;
+const GOLD_EATER_SPIN_STEP_INTERVAL_MS: u64 = 80;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
@@ -1304,11 +1306,29 @@ struct GoldEaterSnapshot {
     revealed: bool,
 }
 
+fn gold_eater_spin_total_steps(selected_index: usize) -> usize {
+    GOLD_EATER_SPIN_FULL_ROTATIONS * GOLD_EATER_REWARD_COUNT
+        + selected_index.min(GOLD_EATER_REWARD_COUNT - 1)
+}
+
+fn gold_eater_spin_selector_index_for_step(step: usize) -> usize {
+    step % GOLD_EATER_REWARD_COUNT
+}
+
+struct GoldEaterSpinAnimation {
+    snapshot: GoldEaterSnapshot,
+    current_step: usize,
+    total_steps: usize,
+    next_tick_ms: u64,
+}
+
 #[derive(Default)]
 struct GoldEaterNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     snapshot: RuntimeSnapshotCell<GoldEaterSnapshot>,
+    spin_animation: ParkingMutex<Option<GoldEaterSpinAnimation>>,
+    spin_animation_active: AtomicBool,
     active: AtomicBool,
     spinning: AtomicBool,
     spin_sequence: AtomicU64,
@@ -1323,6 +1343,8 @@ impl GoldEaterNativeRuntimeState {
             self.player_state.clear();
         }
         self.snapshot.clear();
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
@@ -1332,6 +1354,8 @@ impl GoldEaterNativeRuntimeState {
         self.gateway.clear();
         self.player_state.clear();
         self.snapshot.clear();
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
@@ -1342,6 +1366,8 @@ impl GoldEaterNativeRuntimeState {
 
     fn close_for_screen_exit(&self) {
         self.active.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         unsafe {
@@ -1353,6 +1379,8 @@ impl GoldEaterNativeRuntimeState {
 
     fn clear_active(&self) {
         self.active.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         if let Some(gateway) = self.gateway.get() {
@@ -1380,6 +1408,8 @@ impl GoldEaterNativeRuntimeState {
         if let Some(mut snapshot) = self.snapshot.get().cloned() {
             if snapshot.revealed {
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
                 snapshot.rewards.clear();
                 snapshot.selected_index = None;
                 snapshot.status = "Spin to reveal the rewards.".to_string();
@@ -1412,6 +1442,8 @@ impl GoldEaterNativeRuntimeState {
             if let Some(snapshot) = Self::decode_state(packet) {
                 self.active.store(true, Ordering::Release);
                 self.spinning.store(false, Ordering::Release);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
                 self.render_snapshot(&snapshot);
                 self.snapshot.replace(snapshot);
@@ -1433,12 +1465,16 @@ impl GoldEaterNativeRuntimeState {
                 self.start_spin_animation(snapshot);
             } else {
                 self.spinning.store(false, Ordering::Release);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
             }
             return;
         }
 
         if packet_has_header(packet, "gefin") {
             self.spinning.store(false, Ordering::Release);
+            *self.spin_animation.lock() = None;
+            self.spin_animation_active.store(false, Ordering::Release);
             self.spin_sequence.fetch_add(1, Ordering::AcqRel);
             if let Some(mut snapshot) = self.snapshot.get().cloned() {
                 snapshot.status = "Reward delivered to your inventory.".to_string();
@@ -1509,18 +1545,15 @@ impl GoldEaterNativeRuntimeState {
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         self.spinning.store(true, Ordering::Release);
 
-        // Reveal the reward on the client MAIN THREAD. handle_recv_packet (which calls this) runs
-        // on the recv hook = the client main thread. The previous version spawned a background
-        // thread that drove the wheel animation by calling the client's VCL widget routines and
-        // Delphi string assignment off-thread; that raced the client heap and corrupted block
-        // headers -> a random crash in the Delphi memory manager's FreeMem (the 0x00409673 AV).
-        // Everything here is now synchronous on the main thread: no background thread, no
-        // off-thread VCL/heap access.
+        // Prime all native widgets on the client MAIN THREAD. The actual spin advances from the
+        // packet hot-path poll, also on the client main thread, so VCL widgets are never touched
+        // from a background thread.
         unsafe {
             let _ = arcane_set_gold_eater_window_visible(1);
             let _ = arcane_clear_gold_eater_rewards();
             let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
             let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_set_gold_eater_visual_highlight_index(0);
         }
         for (index, reward) in snapshot
             .rewards
@@ -1539,9 +1572,61 @@ impl GoldEaterNativeRuntimeState {
                 );
             }
         }
-        unsafe {
-            let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
+
+        snapshot.status = "Wheel spinning...".to_string();
+        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
+            unsafe {
+                let _ = arcane_set_gold_eater_status(status.as_ptr());
+            }
         }
+        self.snapshot.replace(snapshot.clone());
+
+        *self.spin_animation.lock() = Some(GoldEaterSpinAnimation {
+            snapshot,
+            current_step: 0,
+            total_steps: gold_eater_spin_total_steps(selected_index),
+            next_tick_ms: sdk_monotonic_millis(),
+        });
+        self.spin_animation_active.store(true, Ordering::Release);
+    }
+
+    fn poll_spin_animation(&self) {
+        if !self.spin_animation_active.load(Ordering::Acquire) {
+            return;
+        }
+
+        let now_ms = sdk_monotonic_millis();
+        let mut guard = self.spin_animation.lock();
+        let Some(animation) = guard.as_mut() else {
+            self.spin_animation_active.store(false, Ordering::Release);
+            return;
+        };
+        if now_ms < animation.next_tick_ms {
+            return;
+        }
+
+        animation.current_step = (animation.current_step + 1).min(animation.total_steps);
+        let selector_index = gold_eater_spin_selector_index_for_step(animation.current_step);
+        let finished = animation.current_step >= animation.total_steps;
+        let snapshot = if finished {
+            Some(animation.snapshot.clone())
+        } else {
+            animation.next_tick_ms = now_ms + GOLD_EATER_SPIN_STEP_INTERVAL_MS;
+            None
+        };
+        if finished {
+            *guard = None;
+            self.spin_animation_active.store(false, Ordering::Release);
+        }
+        drop(guard);
+
+        unsafe {
+            let _ = arcane_set_gold_eater_visual_highlight_index(selector_index as u32);
+        }
+
+        let Some(mut snapshot) = snapshot else {
+            return;
+        };
 
         snapshot.status = "Delivering reward...".to_string();
         if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
@@ -2717,6 +2802,7 @@ unsafe extern "C" {
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
     fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
+    fn arcane_set_gold_eater_visual_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_map_boss_widget_text(text: *const c_char, visible: i32) -> i32;
     fn arcane_hide_map_boss_widget() -> i32;
     fn arcane_sync_minimap_selector_layout_now() -> i32;
@@ -6075,6 +6161,7 @@ pub extern "C" fn arcane_is_space_target_entity_blocked(visual_type: i32, entity
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
+    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
@@ -6227,6 +6314,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     {
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
     }
+    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
     if is_companion_skill_bar_state {
         if let Some(packet) = packet_text.as_deref() {
@@ -7352,6 +7440,90 @@ preferred_base_address = 0x00400000
                 && !bridge.contains("arcane_gold_eater_circle_contains_point")
                 && !bridge.contains("g_gold_eater_window_dragging"),
             "Fortuna wheel must not own hardcoded mouse hit testing or drag state",
+        );
+    }
+
+    #[test]
+    fn gold_eater_spin_selector_lands_on_selected_reward_index() {
+        for selected_index in 0..GOLD_EATER_REWARD_COUNT {
+            let total_steps = gold_eater_spin_total_steps(selected_index);
+            let final_selector_index = gold_eater_spin_selector_index_for_step(total_steps);
+
+            assert_eq!(
+                final_selector_index, selected_index,
+                "spin selector must finish on the server-selected reward index {selected_index}",
+            );
+        }
+    }
+
+    #[test]
+    fn gold_eater_spin_animation_uses_main_thread_polling_and_selector_only() {
+        let bridge = include_str!("../native/bridge.c");
+        let production_source = production_lib_source();
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n#[cfg(test)]").next())
+            .expect("recv packet capture function should exist");
+        let sent_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_sent_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n// --- Crash breadcrumb").next())
+            .expect("sent packet capture function should exist");
+        let gold_eater_runtime = production_source
+            .split("impl GoldEaterNativeRuntimeState")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk
+                    .split("\n#[derive(Default)]\nstruct FtptGaugeTextNativeRuntimeState")
+                    .next()
+            })
+            .expect("gold eater runtime section should exist");
+
+        assert!(
+            sent_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();")
+                && recv_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();"),
+            "spin animation must be drained from the client main-thread packet hooks",
+        );
+        assert!(
+            gold_eater_runtime.contains("spin_animation_active.load(Ordering::Acquire)"),
+            "gold eater spin polling must short-circuit on an atomic load when inactive",
+        );
+        assert!(
+            !gold_eater_runtime.contains("thread::spawn"),
+            "gold eater spin animation must not call VCL/native widgets from a background thread",
+        );
+        assert!(
+            gold_eater_runtime.contains(
+                "arcane_set_gold_eater_visual_highlight_index(selector_index as u32)"
+            ),
+            "spin animation must move only the blue selector highlight",
+        );
+        assert!(
+            !gold_eater_runtime.contains("arcane_set_gold_eater_wheel_visual_offset"),
+            "spin animation must not move reward item slots while spinning",
+        );
+        assert!(
+            bridge.contains("arcane_set_gold_eater_visual_highlight_index"),
+            "native bridge must expose a cheap selector highlight operation",
+        );
+    }
+
+    #[test]
+    fn gold_eater_spin_cost_label_is_centered_and_white() {
+        let bridge = include_str!("../native/bridge.c");
+        let cost_label = bridge
+            .split("g_gold_eater_cost_label = arcane_community_quest_create_label(")
+            .nth(1)
+            .and_then(|tail| tail.split("g_gold_eater_wheel_base_panel").next())
+            .expect("cost label creation should exist");
+
+        assert!(
+            cost_label.contains("ARCANE_GOLD_EATER_WHEEL_LEFT,")
+                && cost_label
+                    .contains("ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,")
+                && cost_label.contains("0xFFFFFFFFu,"),
+            "spin cost label must be centered over the wheel area and rendered white",
         );
     }
 
