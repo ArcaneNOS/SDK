@@ -30,6 +30,15 @@ use zeroize::Zeroize;
 
 const SEND_WRAPPER_CALL_OFFSETS: &[usize] = &[0x29, 0x5F];
 const RECV_WRAPPER_CALL_OFFSETS: &[usize] = &[0x28];
+// The stock network pump (FUN_004daed0) gates every recv on select() readability of the
+// *kernel* socket. Because our recv hook drains the kernel into userspace AEAD buffers, the
+// kernel can read as "not readable" while we still hold fully decrypted packets, stranding them
+// forever (the classic intercept-buffering + select() starvation freeze). We patch this single
+// select() callsite so buffered receive data is surfaced as readable. Callsite-patching (not the
+// IAT) is mandatory: it must not redirect the SDK's own select() calls in wait_for_read, which run
+// while the TRANSPORT lock is held and would otherwise deadlock/recurse.
+const SELECT_WRAPPER_CALL_OFFSETS: &[usize] = &[0xB6];
+const FD_SET_CAPACITY: usize = 64;
 const RAW_BUFFER_CAPACITY: usize = (u16::MAX as usize) + 2;
 const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 24;
 const SERVER_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x47, 0x36];
@@ -38,6 +47,7 @@ const HANDSHAKE_ACK: &[u8; 4] = &[0x3B, 0x31, 0x55, 0x36];
 const SERVER_HELLO_SIZE: usize = 4 + 32 + 64;
 const CLIENT_HELLO_SIZE: usize = 4 + 256;
 const HANDSHAKE_IO_TIMEOUT_SECONDS: i32 = 15;
+const POST_HANDSHAKE_READ_TIMEOUT_SECONDS: i32 = 5;
 const HKDF_SALT: &[u8] = &[
     0x3B, 0x17, 0x77, 0x66, 0x58, 0x44, 0x84, 0xB1, 0x93, 0xF3, 0xFF, 0xCF, 0xC1, 0x2B, 0x3C, 0x56,
     0x1C, 0x26,
@@ -84,6 +94,8 @@ type SendFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PCSTR, i32, SEND_RECV_FLAGS) -> i32;
 type RecvFn =
     unsafe extern "system" fn(SOCKET, windows_sys::core::PSTR, i32, SEND_RECV_FLAGS) -> i32;
+type SelectFn =
+    unsafe extern "system" fn(i32, *mut FD_SET, *mut FD_SET, *mut FD_SET, *const TIMEVAL) -> i32;
 pub type SendPlaintextRewriteHook = fn(&[u8]) -> Option<Vec<u8>>;
 static TRANSPORT: Lazy<Mutex<TransportRuntime>> =
     Lazy::new(|| Mutex::new(TransportRuntime::default()));
@@ -106,11 +118,13 @@ unsafe impl Sync for InstalledTransportHooks {}
 struct TransportRuntime {
     original_send: Option<SendFn>,
     original_recv: Option<RecvFn>,
+    original_select: Option<SelectFn>,
     send_rewrite_hook: Option<SendPlaintextRewriteHook>,
     rsa_key: Option<BCryptKey>,
     rsa_algorithm: Option<BCryptAlgorithm>,
     send_patches: Vec<CallPatch>,
     recv_patches: Vec<CallPatch>,
+    select_patches: Vec<CallPatch>,
     connections: HashMap<SOCKET, ConnectionState>,
 }
 
@@ -212,10 +226,12 @@ fn protocol_mask(index: usize) -> u8 {
 pub fn install_transport_crypto(
     send_wrapper: usize,
     recv_wrapper: usize,
+    select_wrapper: usize,
     send_rewrite_hook: Option<SendPlaintextRewriteHook>,
 ) -> anyhow::Result<InstalledTransportHooks> {
     anyhow::ensure!(send_wrapper != 0, "WinsockSend wrapper address is null");
     anyhow::ensure!(recv_wrapper != 0, "WinsockRecv wrapper address is null");
+    anyhow::ensure!(select_wrapper != 0, "WinsockSelect wrapper address is null");
 
     remove_transport_runtime();
 
@@ -252,22 +268,44 @@ pub fn install_transport_crypto(
         }
     };
 
+    let (select_patches, real_select) = match patch_known_callsites(
+        select_wrapper,
+        SELECT_WRAPPER_CALL_OFFSETS,
+        hooked_select as usize,
+    )
+    .with_context(|| {
+        format!(
+            "failed installing select wrapper hook from known callsites for wrapper 0x{select_wrapper:08X}"
+        )
+    }) {
+        Ok(result) => result,
+        Err(error) => {
+            drop(send_patches);
+            drop(recv_patches);
+            remove_transport_runtime();
+            return Err(error);
+        }
+    };
+
     let original_send = unsafe { transmute::<usize, SendFn>(real_send) };
     let original_recv = unsafe { transmute::<usize, RecvFn>(real_recv) };
+    let original_select = unsafe { transmute::<usize, SelectFn>(real_select) };
     {
         let mut runtime = TRANSPORT.lock();
         runtime.original_send = Some(original_send);
         runtime.original_recv = Some(original_recv);
+        runtime.original_select = Some(original_select);
         runtime.send_rewrite_hook = send_rewrite_hook;
         runtime.rsa_algorithm = Some(rsa_algorithm);
         runtime.rsa_key = Some(rsa_key);
         runtime.connections.clear();
         runtime.send_patches = send_patches;
         runtime.recv_patches = recv_patches;
+        runtime.select_patches = select_patches;
     }
 
     log::info!(
-        "Rust transport crypto installed (send_wrapper=0x{send_wrapper:08X}, recv_wrapper=0x{recv_wrapper:08X}, send=0x{real_send:08X}, recv=0x{real_recv:08X})"
+        "Rust transport crypto installed (send_wrapper=0x{send_wrapper:08X}, recv_wrapper=0x{recv_wrapper:08X}, select_wrapper=0x{select_wrapper:08X}, send=0x{real_send:08X}, recv=0x{real_recv:08X}, select=0x{real_select:08X})"
     );
 
     Ok(InstalledTransportHooks { armed: true })
@@ -441,6 +479,12 @@ impl ConnectionState {
         self.recv_raw_len -= count;
     }
 
+    fn begins_with_server_hello(&self) -> bool {
+        let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
+        self.recv_raw_len >= SERVER_HELLO_SIZE
+            && self.recv_raw_buf[..server_hello_magic.len()] == server_hello_magic
+    }
+
     fn has_partial_raw_frame(&self) -> bool {
         self.recv_raw_len != 0
             && matches!(
@@ -449,10 +493,22 @@ impl ConnectionState {
             )
     }
 
-    fn begins_with_server_hello(&self) -> bool {
-        let server_hello_magic = decode_protocol_tag(SERVER_HELLO_MAGIC);
-        self.recv_raw_len >= SERVER_HELLO_SIZE
-            && self.recv_raw_buf[..server_hello_magic.len()] == server_hello_magic
+    /// True when a subsequent `recv()` on this connection would return application bytes (>0)
+    /// purely from data already pulled out of the kernel. The stock network pump only calls
+    /// `recv()` when `select()` reports the kernel socket readable, so the select hook must report
+    /// readability whenever this is true or the buffered data is stranded forever.
+    fn has_deliverable_recv(&self) -> bool {
+        // Already-decrypted plaintext waiting to be copied to the caller.
+        if self.recv_plain_off < self.recv_plain_len {
+            return true;
+        }
+        // A fully buffered AEAD frame that the next recv() call would decrypt and deliver.
+        self.handshake_done
+            && self.recv_raw_len >= 2
+            && matches!(
+                classify_buffered_frame(&self.recv_raw_buf[..self.recv_raw_len]),
+                BufferedFrameState::Complete(_)
+            )
     }
 
     fn take_buffered_server_hello(&mut self) -> Option<[u8; SERVER_HELLO_SIZE]> {
@@ -736,6 +792,110 @@ unsafe extern "system" fn hooked_recv(
     }
 }
 
+unsafe extern "system" fn hooked_select(
+    nfds: i32,
+    readfds: *mut FD_SET,
+    writefds: *mut FD_SET,
+    exceptfds: *mut FD_SET,
+    timeout: *const TIMEVAL,
+) -> i32 {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transport_select_impl(nfds, readfds, writefds, exceptfds, timeout)
+    }));
+    match outcome {
+        Ok(result) => result,
+        Err(_) => {
+            // Degrade gracefully to stock select() so networking keeps working even if our
+            // readability augmentation ever panics; just don't surface buffered data this tick.
+            log::error!("transport select hook panicked");
+            let original = TRANSPORT.lock().original_select;
+            match original {
+                Some(original_select) => unsafe {
+                    original_select(nfds, readfds, writefds, exceptfds, timeout)
+                },
+                None => 0,
+            }
+        }
+    }
+}
+
+fn transport_select_impl(
+    nfds: i32,
+    readfds: *mut FD_SET,
+    writefds: *mut FD_SET,
+    exceptfds: *mut FD_SET,
+    timeout: *const TIMEVAL,
+) -> i32 {
+    // Snapshot which polled read sockets are holding buffered receive data, then release the lock
+    // before the (potentially blocking) select() call so we never hold TRANSPORT across a syscall.
+    let mut deliverable: [SOCKET; FD_SET_CAPACITY] = [0; FD_SET_CAPACITY];
+    let mut deliverable_len = 0usize;
+    let original_select = {
+        let runtime = TRANSPORT.lock();
+        let original_select = match runtime.original_select {
+            Some(original_select) => original_select,
+            // Hook is being torn down; the callsite is about to be restored. Report "nothing
+            // ready" for this tick rather than dispatching through a missing pointer.
+            None => return 0,
+        };
+        if !readfds.is_null() {
+            let set = unsafe { &*readfds };
+            let count = (set.fd_count as usize).min(set.fd_array.len());
+            for &socket in set.fd_array[..count].iter() {
+                if deliverable_len >= deliverable.len() {
+                    break;
+                }
+                if let Some(connection) = runtime.connections.get(&socket) {
+                    if connection.has_deliverable_recv() {
+                        deliverable[deliverable_len] = socket;
+                        deliverable_len += 1;
+                    }
+                }
+            }
+        }
+        original_select
+    };
+
+    // If we already hold deliverable data, never let select() block waiting on the (drained)
+    // kernel socket: poll with a zero timeout, then inject the readable sockets ourselves.
+    let zero_timeout = TIMEVAL {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let effective_timeout = if deliverable_len == 0 {
+        timeout
+    } else {
+        &zero_timeout as *const TIMEVAL
+    };
+
+    let mut result =
+        unsafe { original_select(nfds, readfds, writefds, exceptfds, effective_timeout) };
+
+    if deliverable_len > 0 && !readfds.is_null() {
+        // A genuine select() error is irrelevant when we know data is pending; rebuild from zero.
+        if result < 0 {
+            result = 0;
+        }
+        let set = unsafe { &mut *readfds };
+        for &socket in deliverable[..deliverable_len].iter() {
+            if !fd_set_contains(set, socket) && (set.fd_count as usize) < set.fd_array.len() {
+                set.fd_array[set.fd_count as usize] = socket;
+                set.fd_count += 1;
+                result += 1;
+            }
+        }
+    }
+
+    result
+}
+
+fn fd_set_contains(set: &FD_SET, socket: SOCKET) -> bool {
+    let count = (set.fd_count as usize).min(set.fd_array.len());
+    set.fd_array[..count]
+        .iter()
+        .any(|&candidate| candidate == socket)
+}
+
 fn transport_send_impl(
     socket: SOCKET,
     buffer: windows_sys::core::PCSTR,
@@ -853,10 +1013,22 @@ fn transport_recv_impl(
         .map(|key| key.0)
         .context("transport RSA key is not initialized")?;
 
-    if (flags != 0 && flags != MSG_PEEK) || len <= 0 || buffer.is_null() {
-        return Ok(unsafe { original_recv(socket, buffer, len, flags) });
+    if len == 0 {
+        return Ok(0);
     }
-    let is_peek = flags == MSG_PEEK;
+    if len < 0 || buffer.is_null() {
+        unsafe {
+            WSASetLastError(WSAEWOULDBLOCK);
+        }
+        return Ok(SOCKET_ERROR);
+    }
+    let is_peek = (flags & MSG_PEEK) == MSG_PEEK;
+    let unsupported_flags = flags & !MSG_PEEK;
+    if unsupported_flags != 0 {
+        log::warn!(
+            "transport recv hook ignoring unsupported recv flags=0x{flags:08X} on socket=0x{socket:08X}; preserving AEAD stream alignment"
+        );
+    }
 
     let connection = runtime
         .connections
@@ -886,7 +1058,7 @@ fn transport_recv_impl(
             return Ok(SOCKET_ERROR);
         }
 
-        return Ok(unsafe { original_recv(socket, buffer, len, flags) });
+        return Ok(unsafe { original_recv(socket, buffer, len, MSG_PEEK) });
     }
 
     loop {
@@ -940,11 +1112,17 @@ fn transport_recv_impl(
             let should_wait = wsa_error == WSAEWOULDBLOCK
                 && (connection.first_recv_after_handshake || connection.has_partial_raw_frame());
             if should_wait {
-                if wait_for_read(socket, 5)? {
-                    connection.first_recv_after_handshake = false;
+                connection.first_recv_after_handshake = false;
+                if wait_for_read(socket, POST_HANDSHAKE_READ_TIMEOUT_SECONDS)? {
                     continue;
                 }
-            } else if recvd == 0 || wsa_error != WSAEWOULDBLOCK {
+                unsafe {
+                    WSASetLastError(WSAEWOULDBLOCK);
+                }
+                return Ok(SOCKET_ERROR);
+            }
+
+            if recvd == 0 || wsa_error != WSAEWOULDBLOCK {
                 connection.clear_crypto();
             }
             connection.first_recv_after_handshake = false;
@@ -1356,10 +1534,11 @@ fn read_thunk_target(thunk_address: usize) -> Option<usize> {
 }
 
 fn remove_transport_runtime() {
-    let (mut send_patches, mut recv_patches) = {
+    let (mut send_patches, mut recv_patches, mut select_patches) = {
         let mut runtime = TRANSPORT.lock();
         runtime.original_send = None;
         runtime.original_recv = None;
+        runtime.original_select = None;
         runtime.send_rewrite_hook = None;
         runtime.connections.clear();
         runtime.rsa_key = None;
@@ -1367,10 +1546,12 @@ fn remove_transport_runtime() {
         (
             std::mem::take(&mut runtime.send_patches),
             std::mem::take(&mut runtime.recv_patches),
+            std::mem::take(&mut runtime.select_patches),
         )
     };
     send_patches.clear();
     recv_patches.clear();
+    select_patches.clear();
 }
 
 fn peer_info(socket: SOCKET) -> Option<PeerInfo> {
@@ -1724,5 +1905,129 @@ mod tests {
 
         assert_eq!(connection.recv_plain_len, plaintext.len());
         assert_eq!(connection.recv_raw_len, 0);
+    }
+
+    #[test]
+    fn recv_hot_path_never_raw_passthroughs_consuming_flags() {
+        let source = include_str!("transport.rs");
+        let recv_impl = source
+            .split("fn transport_recv_impl")
+            .nth(1)
+            .and_then(|tail| tail.split("fn classify_buffered_frame").next())
+            .expect("transport_recv_impl should be present");
+
+        assert!(
+            !recv_impl.contains("original_recv(socket, buffer, len, flags)"),
+            "encrypted recv must never consume raw ciphertext through the stock recv pointer; doing so skips an AEAD sequence and permanently desyncs the receive stream"
+        );
+    }
+
+    #[test]
+    fn recv_hot_path_waits_for_first_post_handshake_or_partial_frame() {
+        let source = include_str!("transport.rs");
+        let recv_impl = source
+            .split("fn transport_recv_impl")
+            .nth(1)
+            .and_then(|tail| tail.split("fn classify_buffered_frame").next())
+            .expect("transport_recv_impl should be present");
+
+        assert!(
+            recv_impl.contains("connection.first_recv_after_handshake")
+                && recv_impl.contains("wait_for_read(socket, POST_HANDSHAKE_READ_TIMEOUT_SECONDS)"),
+            "the first encrypted server frame after handshake must be allowed to arrive before the stock login recv path gives up"
+        );
+        assert!(
+            recv_impl.contains("|| connection.has_partial_raw_frame()"),
+            "partial AEAD frames must wait for completion because stock recv cannot consume encrypted fragments"
+        );
+    }
+
+    #[test]
+    fn buffered_plaintext_is_reported_as_select_readable() {
+        let mut connection = established_connection();
+        assert!(
+            !connection.has_deliverable_recv(),
+            "an idle connection must not be reported readable"
+        );
+
+        connection.recv_plain_buf[..5].copy_from_slice(b"hello");
+        connection.recv_plain_len = 5;
+        connection.recv_plain_off = 0;
+        assert!(
+            connection.has_deliverable_recv(),
+            "undelivered decrypted plaintext must be reported readable so the stock select-gated pump drains it"
+        );
+
+        connection.recv_plain_off = 5;
+        assert!(
+            !connection.has_deliverable_recv(),
+            "fully consumed plaintext must not be reported readable"
+        );
+    }
+
+    #[test]
+    fn buffered_complete_frame_is_reported_as_select_readable() {
+        let mut connection = established_connection();
+        let material = connection
+            .session
+            .as_ref()
+            .expect("session")
+            .recv_material();
+        let mut sequence = 0;
+        let frame = encrypt_frame_with_material(&material, &mut sequence, b"NsTeST ")
+            .expect("frame should encrypt");
+        connection.recv_raw_buf[..frame.len()].copy_from_slice(&frame);
+        connection.recv_raw_len = frame.len();
+        assert!(
+            connection.has_deliverable_recv(),
+            "a fully buffered AEAD frame must be reported readable so recv() is invoked to decrypt it"
+        );
+
+        // A partial frame still needs more kernel bytes, which the unmodified select() already sees.
+        connection.recv_raw_len = 1;
+        assert!(
+            !connection.has_deliverable_recv(),
+            "a partial frame must not be reported readable; the kernel still drives that wakeup"
+        );
+        assert!(
+            connection.has_partial_raw_frame(),
+            "a partial AEAD frame must be tracked so recv waits for the remaining ciphertext"
+        );
+    }
+
+    #[test]
+    fn fd_set_contains_matches_only_present_sockets() {
+        let mut set = FD_SET {
+            fd_count: 0,
+            fd_array: [0; FD_SET_CAPACITY],
+        };
+        set.fd_array[0] = 0x1234;
+        set.fd_array[1] = 0x5678;
+        set.fd_count = 2;
+        assert!(fd_set_contains(&set, 0x1234));
+        assert!(fd_set_contains(&set, 0x5678));
+        assert!(!fd_set_contains(&set, 0x9ABC));
+    }
+
+    #[test]
+    fn select_hook_surfaces_buffered_receive_data() {
+        let source = include_str!("transport.rs");
+        assert!(
+            source.contains("unsafe extern \"system\" fn hooked_select"),
+            "a select() hook must exist to surface buffered receive data to the stock pump"
+        );
+        assert!(
+            source.contains("SELECT_WRAPPER_CALL_OFFSETS"),
+            "the select() callsite must be patched alongside send/recv"
+        );
+        let install = source
+            .split("pub fn install_transport_crypto")
+            .nth(1)
+            .and_then(|tail| tail.split("\nimpl ConnectionState").next())
+            .unwrap_or(source);
+        assert!(
+            install.contains("select_wrapper") && install.contains("hooked_select as usize"),
+            "install_transport_crypto must patch the select wrapper callsite"
+        );
     }
 }

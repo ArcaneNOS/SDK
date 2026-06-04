@@ -16,6 +16,7 @@ param(
     [string[]]$ExtraPurgePath = @(),
     [int]$VerifyAttempts = 12,
     [int]$VerifyDelaySeconds = 5,
+    [switch]$IncludeConfigDat,
     [switch]$DryRun,
     [switch]$SkipVerify,
     [switch]$SelfTest
@@ -346,7 +347,7 @@ Invoke-PowerShellFile -ScriptPath $generateManifest -Arguments @(
 $after = Read-ManifestIndex -Path $manifestPath
 $changedPaths = @(Compare-ManifestFiles -Before $before -After $after)
 $alwaysPurgePaths = @('manifest.json')
-if (Test-Path -LiteralPath (Join-Path $resolvedGameFolder 'Config.dat') -PathType Leaf) {
+if ($IncludeConfigDat -and (Test-Path -LiteralPath (Join-Path $resolvedGameFolder 'Config.dat') -PathType Leaf)) {
     $alwaysPurgePaths += 'Config.dat'
 }
 $alwaysPurgePaths += $ExtraPurgePath
@@ -373,6 +374,9 @@ try {
     [Environment]::SetEnvironmentVariable('ARCANE_B2_SECRET_ACCESS_KEY', $B2SecretAccessKey, 'Process')
 
     $uploadArgs = @('-GameFolder', $resolvedGameFolder)
+    if ($IncludeConfigDat) {
+        $uploadArgs += '-IncludeConfigDat'
+    }
     if ($DryRun) {
         $uploadArgs += '-DryRun'
     }

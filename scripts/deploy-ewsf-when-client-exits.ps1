@@ -39,12 +39,18 @@ function Resolve-ValidPayload {
     throw "No valid Arcane SDK payload found. Checked $source and $fallbackSource"
 }
 
-Write-DeployLog 'Waiting for localhost.exe to exit before deploying EWSF.EWS.'
+function Wait-ForClientExit {
+    Write-DeployLog 'Waiting for localhost.exe/NostaleClientX.exe to exit before deploying EWSF.EWS.'
 
-while (Get-Process localhost -ErrorAction SilentlyContinue) {
-    Start-Sleep -Milliseconds 750
+    while (
+        (Get-Process localhost -ErrorAction SilentlyContinue) -or
+        (Get-Process NostaleClientX -ErrorAction SilentlyContinue)
+    ) {
+        Start-Sleep -Milliseconds 750
+    }
 }
 
+Wait-ForClientExit
 Start-Sleep -Milliseconds 500
 
 if (Test-Path -LiteralPath $target) {

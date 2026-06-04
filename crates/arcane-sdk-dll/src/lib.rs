@@ -6,8 +6,8 @@ use arcane_sdk_bindings::client::VerifiedClient;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
-    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, PartnerAutoCastAccessor,
-    SelfServerVisibilityLabelBindings, StandardInfoBindings,
+    FtptGaugeBindings, InstalledTrampoline, LayoutValidator, SelfServerVisibilityLabelBindings,
+    StandardInfoBindings,
 };
 #[cfg(test)]
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
@@ -30,10 +30,8 @@ use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
-#[cfg(debug_assertions)]
 use std::fs::OpenOptions;
-#[cfg(debug_assertions)]
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
@@ -73,6 +71,8 @@ const EMBEDDED_SDK_CONFIG: &[u8] =
 const EMBEDDED_MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_manifest.bin"));
 const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const GOLD_EATER_REWARD_COUNT: usize = 10;
+const GOLD_EATER_SPIN_FULL_ROTATIONS: usize = 3;
+const GOLD_EATER_SPIN_STEP_INTERVAL_MS: u64 = 80;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
@@ -102,15 +102,11 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
 const COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS: u64 = 120;
 const COMPANION_SKILL_BAR_MAP_SETTLE_WINDOW_MS: u64 = 250;
 const COMPANION_SKILL_BAR_SETTLE_MIN_INTERVAL_MS: u64 = 15;
-// Partner SP skill auto-cast ("green dot") persistence. After an `arc_pac` (sent by the server right
-// after every `pski`), re-apply the saved flags on the client main thread for a short burst so they
-// survive the skill-bar rebuild that zeroes them. Outside that window, poll for user toggles and
-// report them to the server, debounced so the transient rebuild-zero (overwritten by the next
-// arc_pac apply) is never mistaken for a deliberate "off". See memory partner-skill-autocast-greendot.
-const PARTNER_AUTOCAST_SETTLE_WINDOW_MS: u64 = 600;
-const PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS: u64 = 15;
-const PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS: u64 = 100;
-const PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS: u64 = 750;
+const PARTNER_AUTO_SKILL_CONFIG_SYMBOL: &str = "PartnerAutoSkillConfig";
+const PARTNER_AUTO_SKILL_COUNT: usize = 36;
+const PARTNER_AUTO_SKILL_CONFIG_DAT_OFFSET: u64 = 0x27;
+const PARTNER_AUTO_SKILL_CONFIG_FLUSH_MIN_INTERVAL_MS: u64 = 250;
+const CONFIG_DAT_FILE_NAME: &str = "Config.dat";
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
@@ -133,6 +129,9 @@ const SYMBOL_WINSOCK_SEND: &[u8] = &[
 ];
 const SYMBOL_WINSOCK_RECV: &[u8] = &[
     0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x09, 0xDB, 0xF2, 0x82,
+];
+const SYMBOL_WINSOCK_SELECT: &[u8] = &[
+    0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x08, 0xDB, 0xFD, 0x91, 0xB4, 0x5E,
 ];
 const SYMBOL_PACKET_SEND: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2B, 0x3E, 0xD0, 0xF5];
 const SYMBOL_PACKET_RECV: &[u8] = &[0xC6, 0x88, 0xAF, 0x44, 0x67, 0x11, 0x2A, 0x3E, 0xDD, 0xE7];
@@ -220,6 +219,8 @@ static STATUS_TIMER_NATIVE_RUNTIME: Lazy<StatusTimerNativeRuntimeState> =
     Lazy::new(StatusTimerNativeRuntimeState::default);
 static STATUS_TIMER_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 static STATUS_TIMER_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
+static TITLE_FAVORITE_NATIVE_RUNTIME: Lazy<TitleFavoriteNativeRuntimeState> =
+    Lazy::new(TitleFavoriteNativeRuntimeState::default);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
@@ -228,8 +229,8 @@ static PACKET_HOT_PATH_UI_SYNC_RUNTIME: Lazy<PacketHotPathUiSyncRuntimeState> =
     Lazy::new(PacketHotPathUiSyncRuntimeState::default);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
-static PARTNER_AUTOCAST_RUNTIME: Lazy<PartnerAutoCastRuntimeState> =
-    Lazy::new(PartnerAutoCastRuntimeState::default);
+static PARTNER_AUTO_SKILL_CONFIG_RUNTIME: Lazy<PartnerAutoSkillConfigRuntimeState> =
+    Lazy::new(PartnerAutoSkillConfigRuntimeState::default);
 // Monotonic millisecond clock used to time the main-thread skill-bar settle windows.
 static SDK_MONOTONIC_START: Lazy<Instant> = Lazy::new(Instant::now);
 fn sdk_monotonic_millis() -> u64 {
@@ -1287,6 +1288,39 @@ fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
     format!("{prefix} {}", format_status_timer_seconds(seconds))
 }
 
+#[derive(Default)]
+struct TitleFavoriteNativeRuntimeState {
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+}
+
+impl TitleFavoriteNativeRuntimeState {
+    fn replace(&self, gateway: ClientPacketGateway) {
+        self.gateway.replace(gateway);
+    }
+
+    fn clear(&self) {
+        self.gateway.clear();
+    }
+
+    fn set_favorite(&self, title_id: i32, favorite: bool) -> bool {
+        let Some(gateway) = self.gateway.get() else {
+            return false;
+        };
+        let favorite_value = if favorite { 1 } else { 0 };
+        gateway
+            .send(&format!("arc_titlefav {title_id} {favorite_value}"))
+            .is_ok()
+    }
+
+    fn set_favorites_only(&self, favorites_only: bool) -> bool {
+        let Some(gateway) = self.gateway.get() else {
+            return false;
+        };
+        let value = if favorites_only { 1 } else { 0 };
+        gateway.send(&format!("arc_titlefavfilter {value}")).is_ok()
+    }
+}
+
 #[derive(Clone, Default)]
 struct GoldEaterReward {
     item_vnum: u32,
@@ -1304,11 +1338,29 @@ struct GoldEaterSnapshot {
     revealed: bool,
 }
 
+fn gold_eater_spin_total_steps(selected_index: usize) -> usize {
+    GOLD_EATER_SPIN_FULL_ROTATIONS * GOLD_EATER_REWARD_COUNT
+        + selected_index.min(GOLD_EATER_REWARD_COUNT - 1)
+}
+
+fn gold_eater_spin_selector_index_for_step(step: usize) -> usize {
+    step % GOLD_EATER_REWARD_COUNT
+}
+
+struct GoldEaterSpinAnimation {
+    snapshot: GoldEaterSnapshot,
+    current_step: usize,
+    total_steps: usize,
+    next_tick_ms: u64,
+}
+
 #[derive(Default)]
 struct GoldEaterNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     snapshot: RuntimeSnapshotCell<GoldEaterSnapshot>,
+    spin_animation: ParkingMutex<Option<GoldEaterSpinAnimation>>,
+    spin_animation_active: AtomicBool,
     active: AtomicBool,
     spinning: AtomicBool,
     spin_sequence: AtomicU64,
@@ -1323,6 +1375,8 @@ impl GoldEaterNativeRuntimeState {
             self.player_state.clear();
         }
         self.snapshot.clear();
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
@@ -1332,6 +1386,8 @@ impl GoldEaterNativeRuntimeState {
         self.gateway.clear();
         self.player_state.clear();
         self.snapshot.clear();
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
@@ -1342,6 +1398,8 @@ impl GoldEaterNativeRuntimeState {
 
     fn close_for_screen_exit(&self) {
         self.active.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         unsafe {
@@ -1353,6 +1411,8 @@ impl GoldEaterNativeRuntimeState {
 
     fn clear_active(&self) {
         self.active.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         if let Some(gateway) = self.gateway.get() {
@@ -1380,6 +1440,8 @@ impl GoldEaterNativeRuntimeState {
         if let Some(mut snapshot) = self.snapshot.get().cloned() {
             if snapshot.revealed {
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
                 snapshot.rewards.clear();
                 snapshot.selected_index = None;
                 snapshot.status = "Spin to reveal the rewards.".to_string();
@@ -1412,6 +1474,8 @@ impl GoldEaterNativeRuntimeState {
             if let Some(snapshot) = Self::decode_state(packet) {
                 self.active.store(true, Ordering::Release);
                 self.spinning.store(false, Ordering::Release);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
                 self.render_snapshot(&snapshot);
                 self.snapshot.replace(snapshot);
@@ -1433,12 +1497,16 @@ impl GoldEaterNativeRuntimeState {
                 self.start_spin_animation(snapshot);
             } else {
                 self.spinning.store(false, Ordering::Release);
+                *self.spin_animation.lock() = None;
+                self.spin_animation_active.store(false, Ordering::Release);
             }
             return;
         }
 
         if packet_has_header(packet, "gefin") {
             self.spinning.store(false, Ordering::Release);
+            *self.spin_animation.lock() = None;
+            self.spin_animation_active.store(false, Ordering::Release);
             self.spin_sequence.fetch_add(1, Ordering::AcqRel);
             if let Some(mut snapshot) = self.snapshot.get().cloned() {
                 snapshot.status = "Reward delivered to your inventory.".to_string();
@@ -1509,18 +1577,15 @@ impl GoldEaterNativeRuntimeState {
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         self.spinning.store(true, Ordering::Release);
 
-        // Reveal the reward on the client MAIN THREAD. handle_recv_packet (which calls this) runs
-        // on the recv hook = the client main thread. The previous version spawned a background
-        // thread that drove the wheel animation by calling the client's VCL widget routines and
-        // Delphi string assignment off-thread; that raced the client heap and corrupted block
-        // headers -> a random crash in the Delphi memory manager's FreeMem (the 0x00409673 AV).
-        // Everything here is now synchronous on the main thread: no background thread, no
-        // off-thread VCL/heap access.
+        // Prime all native widgets on the client MAIN THREAD. The actual spin advances from the
+        // packet hot-path poll, also on the client main thread, so VCL widgets are never touched
+        // from a background thread.
         unsafe {
             let _ = arcane_set_gold_eater_window_visible(1);
             let _ = arcane_clear_gold_eater_rewards();
             let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
             let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_set_gold_eater_visual_highlight_index(0);
         }
         for (index, reward) in snapshot
             .rewards
@@ -1539,9 +1604,61 @@ impl GoldEaterNativeRuntimeState {
                 );
             }
         }
-        unsafe {
-            let _ = arcane_set_gold_eater_highlight_index(selected_index as u32);
+
+        snapshot.status = "Wheel spinning...".to_string();
+        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
+            unsafe {
+                let _ = arcane_set_gold_eater_status(status.as_ptr());
+            }
         }
+        self.snapshot.replace(snapshot.clone());
+
+        *self.spin_animation.lock() = Some(GoldEaterSpinAnimation {
+            snapshot,
+            current_step: 0,
+            total_steps: gold_eater_spin_total_steps(selected_index),
+            next_tick_ms: sdk_monotonic_millis(),
+        });
+        self.spin_animation_active.store(true, Ordering::Release);
+    }
+
+    fn poll_spin_animation(&self) {
+        if !self.spin_animation_active.load(Ordering::Acquire) {
+            return;
+        }
+
+        let now_ms = sdk_monotonic_millis();
+        let mut guard = self.spin_animation.lock();
+        let Some(animation) = guard.as_mut() else {
+            self.spin_animation_active.store(false, Ordering::Release);
+            return;
+        };
+        if now_ms < animation.next_tick_ms {
+            return;
+        }
+
+        animation.current_step = (animation.current_step + 1).min(animation.total_steps);
+        let selector_index = gold_eater_spin_selector_index_for_step(animation.current_step);
+        let finished = animation.current_step >= animation.total_steps;
+        let snapshot = if finished {
+            Some(animation.snapshot.clone())
+        } else {
+            animation.next_tick_ms = now_ms + GOLD_EATER_SPIN_STEP_INTERVAL_MS;
+            None
+        };
+        if finished {
+            *guard = None;
+            self.spin_animation_active.store(false, Ordering::Release);
+        }
+        drop(guard);
+
+        unsafe {
+            let _ = arcane_set_gold_eater_visual_highlight_index(selector_index as u32);
+        }
+
+        let Some(mut snapshot) = snapshot else {
+            return;
+        };
 
         snapshot.status = "Delivering reward...".to_string();
         if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
@@ -2109,245 +2226,148 @@ impl CompanionSkillBarLayoutRuntimeState {
     }
 }
 
-struct PartnerAutoCastUpdate {
-    pet_slot: u8,
-    skills: Vec<(i32, bool)>,
-}
-
-// Parse "arc_pac <petSlot> <skillId>.<mask> ...". mask bit0 = partner auto-cast (+0x91) on/off.
-fn parse_partner_autocast_packet(packet: &str) -> Option<PartnerAutoCastUpdate> {
-    let mut parts = packet.split_whitespace();
-    if parts.next()? != "arc_pac" {
-        return None;
-    }
-    let pet_slot = parts.next()?.parse::<u8>().ok()?;
-    let mut skills = Vec::new();
-    for token in parts {
-        let (id_str, mask_str) = token.split_once('.')?;
-        let skill_id = id_str.parse::<i32>().ok()?;
-        let mask = mask_str.parse::<u32>().ok()?;
-        skills.push((skill_id, (mask & 1) != 0));
-    }
-    Some(PartnerAutoCastUpdate { pet_slot, skills })
-}
-
-struct PartnerAutoCastSkill {
-    skill_id: i32,
-    // Server-confirmed state we apply on rebuild and that the last report matched.
-    desired_on: bool,
-    // A divergent live value awaiting debounce before it is trusted as a user toggle.
-    pending_on: Option<bool>,
-    pending_since_ms: u64,
-}
-
 #[derive(Default)]
-struct PartnerAutoCastCache {
-    pet_slot: u8,
-    have_state: bool,
-    skills: Vec<PartnerAutoCastSkill>,
-}
-
-// Persists the partner SP skill auto-cast ("green dot") across relog/map/SP-transform. The client
-// zeroes the flag whenever it rebuilds the partner skill bar; the server re-sends the saved state as
-// `arc_pac` right after every `pski`, and this runtime re-applies it on the client main thread, then
-// reports deliberate user toggles back via `arc_pacset`. See memory partner-skill-autocast-greendot.
-#[derive(Default)]
-struct PartnerAutoCastRuntimeState {
+struct PartnerAutoSkillConfigRuntimeState {
     client: RuntimeSnapshotCell<VerifiedClient>,
-    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
-    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
-    cache: ParkingMutex<PartnerAutoCastCache>,
-    // Monotonic-ms deadline until which the saved flags are re-applied (0 == window closed).
-    settle_deadline_ms: AtomicU64,
-    last_apply_ms: AtomicU64,
-    last_capture_ms: AtomicU64,
-    sync_in_progress: AtomicBool,
+    config_path: ParkingMutex<Option<PathBuf>>,
+    last_snapshot: ParkingMutex<Option<[u8; PARTNER_AUTO_SKILL_COUNT]>>,
+    last_poll_ms: AtomicU64,
+    flush_in_progress: AtomicBool,
 }
 
-impl PartnerAutoCastRuntimeState {
-    fn replace(
-        &self,
-        client: VerifiedClient,
-        gateway: ClientPacketGateway,
-        player_state: Option<PlayerCharacterState>,
-    ) {
+impl PartnerAutoSkillConfigRuntimeState {
+    fn replace(&self, client: VerifiedClient) {
+        let config_path = client
+            .executable()
+            .path
+            .parent()
+            .map(|parent| parent.join(CONFIG_DAT_FILE_NAME));
+        let snapshot = read_live_partner_auto_skill_snapshot(&client);
+
         self.client.replace(client);
-        self.gateway.replace(gateway);
-        if let Some(player_state) = player_state {
-            self.player_state.replace(player_state);
-        } else {
-            self.player_state.clear();
-        }
-        *self.cache.lock() = PartnerAutoCastCache::default();
-        self.settle_deadline_ms.store(0, Ordering::Release);
-        self.last_apply_ms.store(0, Ordering::Release);
-        self.last_capture_ms.store(0, Ordering::Release);
+        *self.config_path.lock() = config_path;
+        *self.last_snapshot.lock() = snapshot;
+        self.last_poll_ms.store(0, Ordering::Release);
     }
 
     fn clear(&self) {
         self.client.clear();
-        self.gateway.clear();
-        self.player_state.clear();
-        *self.cache.lock() = PartnerAutoCastCache::default();
-        self.settle_deadline_ms.store(0, Ordering::Release);
+        *self.config_path.lock() = None;
+        *self.last_snapshot.lock() = None;
+        self.last_poll_ms.store(0, Ordering::Release);
     }
 
-    fn player_is_in_world(&self) -> bool {
-        let Some(player_state) = self.player_state.get() else {
+    fn poll_flush(&self) -> bool {
+        let now = sdk_monotonic_millis();
+        let last = self.last_poll_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < PARTNER_AUTO_SKILL_CONFIG_FLUSH_MIN_INTERVAL_MS {
+            return false;
+        }
+        self.last_poll_ms.store(now, Ordering::Release);
+        self.flush_if_changed()
+    }
+
+    fn flush_now(&self) -> bool {
+        self.flush_if_changed()
+    }
+
+    fn flush_if_changed(&self) -> bool {
+        if self.flush_in_progress.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let result = self.flush_if_changed_inner();
+        self.flush_in_progress.store(false, Ordering::Release);
+        result
+    }
+
+    fn flush_if_changed_inner(&self) -> bool {
+        let Some(client) = self.client.get() else {
             return false;
         };
-        player_state.refresh();
-        player_state.snapshot().character_id.is_some()
-    }
-
-    fn accessor(&self) -> Option<PartnerAutoCastAccessor> {
-        PartnerAutoCastAccessor::from_client(self.client.get()?)
-    }
-
-    // Server pushed the saved state (arc_pac). Rebuild the cache from it (server is source of truth),
-    // reset the capture baseline so the post-rebuild zero is not mistaken for a toggle, and open the
-    // re-apply window. The writes happen on the main thread in poll() (this hook runs on it).
-    fn handle_recv_packet(&self, packet: &str) {
-        let Some(update) = parse_partner_autocast_packet(packet) else {
-            return;
+        let Some(snapshot) = read_live_partner_auto_skill_snapshot(client) else {
+            return false;
         };
 
-        {
-            let mut cache = self.cache.lock();
-            cache.pet_slot = update.pet_slot;
-            cache.have_state = true;
-            cache.skills = update
-                .skills
-                .into_iter()
-                .map(|(skill_id, on)| PartnerAutoCastSkill {
-                    skill_id,
-                    desired_on: on,
-                    pending_on: None,
-                    pending_since_ms: 0,
-                })
-                .collect();
-        }
-
-        self.last_capture_ms
-            .store(sdk_monotonic_millis(), Ordering::Release);
-        self.extend_settle_window(PARTNER_AUTOCAST_SETTLE_WINDOW_MS);
-        self.poll();
-    }
-
-    fn extend_settle_window(&self, window_ms: u64) {
-        let deadline = sdk_monotonic_millis().saturating_add(window_ms);
-        let mut current = self.settle_deadline_ms.load(Ordering::Acquire);
-        while current < deadline {
-            match self.settle_deadline_ms.compare_exchange_weak(
-                current,
-                deadline,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    // Must run on the client main thread (packet-recv hook). Cheap atomic short-circuit when idle.
-    fn poll(&self) {
-        if self.sync_in_progress.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.poll_inner();
-        self.sync_in_progress.store(false, Ordering::Release);
-    }
-
-    fn poll_inner(&self) {
-        let deadline = self.settle_deadline_ms.load(Ordering::Acquire);
-        if deadline == 0 && !self.cache.lock().have_state {
-            return;
-        }
-        if !self.player_is_in_world() {
-            return;
-        }
-        let Some(accessor) = self.accessor() else {
-            return;
-        };
-        let now = sdk_monotonic_millis();
-
-        if deadline != 0 {
-            if now >= deadline {
-                self.settle_deadline_ms.store(0, Ordering::Release);
-                self.apply(&accessor);
-                self.last_capture_ms.store(now, Ordering::Release);
-                return;
-            }
-            let last = self.last_apply_ms.load(Ordering::Acquire);
-            if now.saturating_sub(last) >= PARTNER_AUTOCAST_APPLY_MIN_INTERVAL_MS {
-                self.last_apply_ms.store(now, Ordering::Release);
-                self.apply(&accessor);
-            }
-            return;
-        }
-
-        let last = self.last_capture_ms.load(Ordering::Acquire);
-        if now.saturating_sub(last) < PARTNER_AUTOCAST_CAPTURE_MIN_INTERVAL_MS {
-            return;
-        }
-        self.last_capture_ms.store(now, Ordering::Release);
-        self.capture(&accessor, now);
-    }
-
-    fn apply(&self, accessor: &PartnerAutoCastAccessor) {
-        let cache = self.cache.lock();
-        for skill in &cache.skills {
-            accessor.write(skill.skill_id, skill.desired_on);
-        }
-    }
-
-    fn capture(&self, accessor: &PartnerAutoCastAccessor, now: u64) {
-        let mut reports: Vec<(u8, i32, bool)> = Vec::new();
-        {
-            let mut cache = self.cache.lock();
-            let pet_slot = cache.pet_slot;
-            for skill in &mut cache.skills {
-                let Some(live_on) = accessor.read(skill.skill_id) else {
-                    // Bar not currently built (no SP partner summoned) — leave state untouched.
-                    skill.pending_on = None;
-                    continue;
-                };
-                if live_on == skill.desired_on {
-                    skill.pending_on = None;
-                    continue;
+        let should_flush = {
+            let mut last_snapshot = self.last_snapshot.lock();
+            match *last_snapshot {
+                Some(previous) if previous == snapshot => false,
+                None => {
+                    *last_snapshot = Some(snapshot);
+                    false
                 }
-                match skill.pending_on {
-                    Some(pending) if pending == live_on => {
-                        if now.saturating_sub(skill.pending_since_ms)
-                            >= PARTNER_AUTOCAST_TOGGLE_DEBOUNCE_MS
-                        {
-                            skill.desired_on = live_on;
-                            skill.pending_on = None;
-                            reports.push((pet_slot, skill.skill_id, live_on));
-                        }
-                    }
-                    _ => {
-                        skill.pending_on = Some(live_on);
-                        skill.pending_since_ms = now;
-                    }
+                Some(_) => {
+                    *last_snapshot = Some(snapshot);
+                    true
                 }
             }
+        };
+
+        if !should_flush {
+            return false;
         }
 
-        if reports.is_empty() {
-            return;
-        }
-        let Some(gateway) = self.gateway.get() else {
-            return;
+        let Some(config_path) = self.config_path.lock().clone() else {
+            return false;
         };
-        for (pet_slot, skill_id, on) in reports {
-            let _ = gateway.send(&format!(
-                "arc_pacset {pet_slot} {skill_id} {}",
-                u8::from(on)
-            ));
+
+        match write_partner_auto_skill_snapshot_to_config_dat(&config_path, snapshot) {
+            Ok(()) => {
+                log::info!(
+                    "Partner auto-skill config flushed to {}",
+                    config_path.display()
+                );
+                true
+            }
+            Err(error) => {
+                log::warn!(
+                    "Partner auto-skill config flush failed for {}: {error:#}",
+                    config_path.display()
+                );
+                false
+            }
         }
     }
+}
+
+fn read_live_partner_auto_skill_snapshot(
+    client: &VerifiedClient,
+) -> Option<[u8; PARTNER_AUTO_SKILL_COUNT]> {
+    let address = client.resolve_symbol(PARTNER_AUTO_SKILL_CONFIG_SYMBOL)?;
+    let mut snapshot = [0u8; PARTNER_AUTO_SKILL_COUNT];
+    for (index, byte) in snapshot.iter_mut().enumerate() {
+        *byte = client.try_read_value::<u8>(address + index)?;
+    }
+    Some(snapshot)
+}
+
+fn write_partner_auto_skill_snapshot_to_config_dat(
+    path: &Path,
+    snapshot: [u8; PARTNER_AUTO_SKILL_COUNT],
+) -> anyhow::Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("failed opening {}", path.display()))?;
+    let required_len = PARTNER_AUTO_SKILL_CONFIG_DAT_OFFSET + PARTNER_AUTO_SKILL_COUNT as u64;
+    let actual_len = file
+        .metadata()
+        .with_context(|| format!("failed reading metadata for {}", path.display()))?
+        .len();
+    anyhow::ensure!(
+        actual_len >= required_len,
+        "{} is too small for partner auto-skill config: {actual_len} bytes",
+        path.display()
+    );
+
+    file.seek(SeekFrom::Start(PARTNER_AUTO_SKILL_CONFIG_DAT_OFFSET))
+        .with_context(|| format!("failed seeking {}", path.display()))?;
+    file.write_all(&snapshot)
+        .with_context(|| format!("failed writing {}", path.display()))?;
+    file.flush()
+        .with_context(|| format!("failed flushing {}", path.display()))?;
+    Ok(())
 }
 
 #[derive(Default)]
@@ -2717,6 +2737,7 @@ unsafe extern "C" {
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
     fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
+    fn arcane_set_gold_eater_visual_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_map_boss_widget_text(text: *const c_char, visible: i32) -> i32;
     fn arcane_hide_map_boss_widget() -> i32;
     fn arcane_sync_minimap_selector_layout_now() -> i32;
@@ -2728,6 +2749,7 @@ unsafe extern "C" {
     fn arcane_handle_community_quest_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_status_timer_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
+    fn arcane_sync_title_favorite_controls() -> i32;
     fn arcane_set_raid_box_drop_window_visible(visible: i32) -> i32;
     fn arcane_hide_existing_raid_box_drop_window() -> i32;
     fn arcane_clear_raid_box_drop_window_rows() -> i32;
@@ -2750,6 +2772,9 @@ unsafe extern "C" {
     fn arcane_install_gold_eater_npc_interaction_gate_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_family_reward_fxp_active_state_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_minimap_selector_layout_hook() -> *mut ArcaneJumpHookHandle;
     fn arcane_install_companion_partner_skill_bar_layout_hook(
         target: *mut c_void,
@@ -2768,6 +2793,7 @@ unsafe extern "C" {
     fn arcane_install_target_apply_block_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_title_window_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_quickslot_mount_inventory_gate_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -2853,6 +2879,14 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_family_reward_fxp_active_state(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_family_reward_fxp_active_state_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing FXP family reward active-state hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_minimap_selector_layout() -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_minimap_selector_layout_hook() };
         let handle = NonNull::new(handle)
@@ -2926,6 +2960,13 @@ impl InstalledJumpHook {
         let handle = unsafe { arcane_install_standard_info_ctor_hook(target) };
         let handle = NonNull::new(handle)
             .with_context(|| format!("failed installing standard-info ctor hook at {target:p}"))?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_title_window_ctor(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_title_window_ctor_hook(target) };
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("failed installing title-window ctor hook at {target:p}"))?;
         Ok(Self { handle })
     }
 
@@ -3031,6 +3072,7 @@ struct NativeHooks {
     _target_apply_block: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
+    _title_window_ctor: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_early_gate: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
@@ -3045,6 +3087,7 @@ struct NativeHooks {
     _minimap_selector_layout: Option<InstalledJumpHook>,
     _companion_skill_bar_layout: Vec<InstalledJumpHook>,
     _gold_eater_npc_interaction_gate: Option<InstalledJumpHook>,
+    _family_reward_fxp_active_state: Option<InstalledJumpHook>,
 }
 
 unsafe impl Send for NativeHooks {}
@@ -3191,6 +3234,11 @@ unsafe extern "system" fn arcane_thread_message_filter(
         HOST.apply_deferred_standard_info_patch();
         COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
         STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
+        unsafe {
+            let _ = arcane_sync_title_favorite_controls();
+        }
+        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -3718,6 +3766,20 @@ impl ArcaneHost {
                 );
             }
 
+            if let Some(result) = character_creation.patch_special_class_button_unlocked() {
+                let message = format!(
+                    "show phase character creation special class button unlocked patched={} already_patched={}",
+                    result.patched_count, result.already_patched_count
+                );
+                bootstrap_log!(&bootstrap_log_path, &message);
+                log::info!("{message}");
+            } else {
+                bootstrap_log!(
+                    &bootstrap_log_path,
+                    "show phase character creation special class button unlock patch pending signature mismatch",
+                );
+            }
+
             match character_creation.patch_martial_artist_delete_warning_bypass() {
                 Some(true) => {
                     let message = "show phase Martial Artist delete warning bypass patch applied";
@@ -3945,15 +4007,11 @@ impl ArcaneHost {
         if let Some(gateway) = packet_gateway.clone() {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
-            PARTNER_AUTOCAST_RUNTIME.replace(
-                bootstrap.verified_client.as_ref().clone(),
-                gateway,
-                player_character_state.clone(),
-            );
+            TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone());
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
-            PARTNER_AUTOCAST_RUNTIME.clear();
+            TITLE_FAVORITE_NATIVE_RUNTIME.clear();
         }
 
         // Gate the map-boss counter on the in-world state so it never lingers on the
@@ -3975,10 +4033,10 @@ impl ArcaneHost {
                     .features
                     .character
                     .role_name_override_enabled,
-            // The 0.9.3.3252 Character Info tree is not safe to mutate through the
-            // deferred runtime hook. Constructor/immediate patches keep the resize
-            // feature active without touching live child pointers while opening.
-            false,
+            // Character Info child mutation stays constructor-time only. The
+            // Rust post-create callback does not enqueue the old deferred
+            // resize mutator.
+            bootstrap.config.features.ui.enabled,
             motion_client.is_some(),
             motion_client.is_some(),
             bootstrap.config.features.ui.enabled,
@@ -4034,6 +4092,7 @@ impl ArcaneHost {
         } else {
             COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
         }
+        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.replace(bootstrap.verified_client.as_ref().clone());
         if bootstrap.config.features.ui.enabled {
             ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.replace(
                 bootstrap.verified_client.as_ref().clone(),
@@ -4287,14 +4346,16 @@ impl ArcaneHost {
         BATTLE_PASS_RUNTIME.clear();
         WING_DISPLAY_RUNTIME.clear();
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.clear();
+        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.flush_now();
+        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.clear();
         ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.clear();
         MOTION_RUNTIME.clear();
         EVENT_RUNTIME.clear();
         PACKET_CAPTURE_RUNTIME.clear();
         COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
         STATUS_TIMER_NATIVE_RUNTIME.clear();
+        TITLE_FAVORITE_NATIVE_RUNTIME.clear();
         GOLD_EATER_NATIVE_RUNTIME.clear();
-        PARTNER_AUTOCAST_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
     }
@@ -4567,17 +4628,22 @@ fn install_transport_hooks(
 
     let winsock_send = decode_runtime_symbol_name(SYMBOL_WINSOCK_SEND);
     let winsock_recv = decode_runtime_symbol_name(SYMBOL_WINSOCK_RECV);
+    let winsock_select = decode_runtime_symbol_name(SYMBOL_WINSOCK_SELECT);
     let send_wrapper = client
         .resolve_symbol(&winsock_send)
         .context("manifest is missing WinsockSend")?;
     let recv_wrapper = client
         .resolve_symbol(&winsock_recv)
         .context("manifest is missing WinsockRecv")?;
+    let select_wrapper = client
+        .resolve_symbol(&winsock_select)
+        .context("manifest is missing WinsockSelect")?;
 
     Ok(Some(
         install_transport_crypto(
             send_wrapper,
             recv_wrapper,
+            select_wrapper,
             Some(rewrite_nos0577_transport_plaintext),
         )
         .context("failed installing Rust transport crypto hooks")?,
@@ -4887,6 +4953,31 @@ fn install_native_hooks(
         None
     };
 
+    let title_window_ctor = if install_standard_info_ctor {
+        match client.resolve_symbol("TitleWindowCreateCallsite") {
+            Some(target) => {
+                match unsafe { InstalledJumpHook::install_title_window_ctor(target as *mut c_void) }
+                {
+                    Ok(hook) => Some(hook),
+                    Err(error) => {
+                        log::warn!(
+                            "Title-window ctor hook unavailable at 0x{target:08X}: {error:#}"
+                        );
+                        None
+                    }
+                }
+            }
+            None => {
+                log::warn!(
+                    "Title-window ctor hook unavailable: manifest is missing TitleWindowCreateCallsite"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let motion_skill_event = if install_motion_skill_event {
         log::warn!(
             "Motion skill event hook disabled pending live-client revalidation of the fastcall register contract"
@@ -5130,6 +5221,28 @@ fn install_native_hooks(
         None
     };
 
+    let family_reward_fxp_active_state = match client
+        .resolve_symbol("FamilyRewardFxpActiveStateNormalize")
+    {
+        Some(target) => match unsafe {
+            InstalledJumpHook::install_family_reward_fxp_active_state(target as *mut c_void)
+        } {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                log::warn!(
+                    "FXP family reward active-state hook unavailable at 0x{target:08X}: {error:#}"
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "FXP family reward active-state hook unavailable: manifest is missing FamilyRewardFxpActiveStateNormalize"
+            );
+            None
+        }
+    };
+
     Ok(NativeHooks {
         _packet_send: packet_send,
         _packet_recv: packet_recv,
@@ -5143,6 +5256,7 @@ fn install_native_hooks(
         _target_apply_block: target_apply_block,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
+        _title_window_ctor: title_window_ctor,
         _motion_skill_event: motion_skill_event,
         _quickslot_mount_inventory_early_gate: quickslot_mount_inventory_early_gate,
         _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
@@ -5157,6 +5271,7 @@ fn install_native_hooks(
         _minimap_selector_layout: minimap_selector_layout,
         _companion_skill_bar_layout: companion_skill_bar_layout,
         _gold_eater_npc_interaction_gate: gold_eater_npc_interaction_gate,
+        _family_reward_fxp_active_state: family_reward_fxp_active_state,
     })
 }
 
@@ -5816,6 +5931,19 @@ pub extern "C" fn arcane_status_timer_native_window_closed() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_title_favorite_native_clicked(title_id: i32, favorite: i32) -> i32 {
+    if title_id < 0 {
+        return 0;
+    }
+    TITLE_FAVORITE_NATIVE_RUNTIME.set_favorite(title_id, favorite != 0) as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_title_favorite_filter_native_clicked(favorites_only: i32) -> i32 {
+    TITLE_FAVORITE_NATIVE_RUNTIME.set_favorites_only(favorites_only != 0) as i32
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_gold_eater_native_spin_clicked() {
     GOLD_EATER_NATIVE_RUNTIME.spin_from_native_button();
 }
@@ -6075,6 +6203,7 @@ pub extern "C" fn arcane_is_space_target_entity_blocked(visual_type: i32, entity
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
+    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
 
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
@@ -6219,7 +6348,6 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         received_header.is_some_and(is_companion_skill_bar_state_packet);
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
-    let is_partner_autocast_state = received_header.is_some_and(|header| header == b"arc_pac");
     let packet_text = c_string(packet);
     if packet_text
         .as_deref()
@@ -6227,6 +6355,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     {
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
     }
+    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
     if is_companion_skill_bar_state {
         if let Some(packet) = packet_text.as_deref() {
@@ -6241,9 +6370,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
     COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
     ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
-    // Re-apply saved partner auto-cast flags (settle window) and detect user toggles. Cheap atomic
-    // short-circuit when there is no saved state and no open window.
-    PARTNER_AUTOCAST_RUNTIME.poll();
+    PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
     // Re-render the status-timer window on the main thread (replaces the old off-thread 1s tick
     // loop). Cheap: short-circuits on a single atomic load when the timer window isn't open.
     STATUS_TIMER_NATIVE_RUNTIME.poll_render_tick();
@@ -6261,7 +6388,6 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
-            && !is_partner_autocast_state
         {
             return;
         }
@@ -6282,9 +6408,6 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_raid_box_drop_state {
             RAID_BOX_DROP_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
-        }
-        if is_partner_autocast_state {
-            PARTNER_AUTOCAST_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_ftpt_state {
             FTPT_GAUGE_TEXT_RUNTIME.handle_recv_packet(packet.as_str());
@@ -6365,6 +6488,140 @@ mod tests {
         assert!(
             !production.contains("capture_live_nscli_list_if_present(client.as_ref(), &catalog)"),
             "free phase should rely on the NScliDataNOS hook instead of starting an eager global vtable scan during launch"
+        );
+    }
+
+    #[test]
+    fn title_favorite_controls_use_confirmed_title_window_layout() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for token in [
+            "#define ARCANE_TITLE_WINDOW_TITLE_LIST_OFFSET 0xBCu",
+            "#define ARCANE_TITLE_WINDOW_SCROLL_LIST_OFFSET 0xC0u",
+            "#define ARCANE_TITLE_RECORD_CLIENT_ID_OFFSET 0x04u",
+            "#define ARCANE_TITLE_RECORD_STATUS_OFFSET 0x18u",
+            "#define ARCANE_TITLE_RECORD_DISPLAY_INDEX_OFFSET 0x1Cu",
+            "#define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xFCu",
+            "ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u",
+            "arcane_title_favorite_is_title_window",
+            "arcane_title_favorite_note_candidate",
+            "arcane_title_favorite_try_attach_pending",
+            "arcane_title_favorite_record_for_display_index",
+            "arcane_title_favorite_button_click_handler",
+            "arcane_title_favorite_filter_button_click_handler",
+            "arcane_title_window_ctor_hook",
+            "arcane_dispatch_title_window_created",
+            "arcane_install_title_window_ctor_hook",
+            "arcane_title_favorite_native_clicked(title_id, favorite)",
+            "arcane_title_favorite_filter_native_clicked(favorites_only)",
+        ] {
+            assert!(
+                bridge.contains(token),
+                "title favorite native bridge is missing {token}"
+            );
+        }
+
+        assert!(
+            bridge.contains("*(int32_t*)(button + 0x60) = display_index")
+                && bridge.contains("visible = (masked_status & 1u) != 0 ? 1 : 0")
+                && bridge.contains("status & ARCANE_TITLE_FAVORITE_STATE_FLAG")
+                && bridge.contains("masked_status = status & ~ARCANE_TITLE_FAVORITE_STATE_FLAG")
+                && bridge.contains(
+                    "*(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET) = masked_status"
+                ),
+            "favorite controls must track favorite flags but leave stock title status values valid",
+        );
+    }
+
+    #[test]
+    fn title_favorite_pending_attach_survives_delayed_title_packet() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            !bridge.contains("ARCANE_TITLE_FAVORITE_MAX_PENDING_ATTACH_ATTEMPTS"),
+            "title favorite controls must keep retrying until the server title list arrives; the live window is created before records are populated",
+        );
+    }
+
+    #[test]
+    fn title_favorite_checked_state_calls_client_setter_with_button_self() {
+        let bridge = include_str!("../native/bridge.c");
+        let function = bridge
+            .split("static void arcane_title_favorite_set_button_checked")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_clear_controls")
+                    .next()
+            })
+            .expect("title favorite checked-state bridge should exist");
+
+        assert!(
+            function.contains("arcane_native_pointer_is_writable_object(button, 0xCC)"),
+            "the client selected-state setter writes button+0xC8, so the bridge must verify that object range",
+        );
+        assert!(
+            function.contains("mov eax, button")
+                && function.contains("mov ecx, dword ptr [eax]")
+                && function.contains("call dword ptr [ecx + 0x50]"),
+            "0x004A5558 expects eax=this and dl=checked; only the vtable lookup should use ecx",
+        );
+        assert!(
+            !function.contains("mov eax, dword ptr [eax]\n        mov edx, checked_value"),
+            "loading the vtable into eax before the virtual call makes the client write selected state into the vtable and crash",
+        );
+    }
+
+    #[test]
+    fn title_favorite_runtime_sends_server_packet_without_deferred_title_window_mutation() {
+        let full_source = include_str!("lib.rs");
+        let production = production_lib_source();
+        let post_create = full_source
+            .split("pub extern \"C\" fn arcane_post_create_standard_info_widget")
+            .nth(1)
+            .and_then(|section| section.split("\n}\n\n#[unsafe(no_mangle)]").next())
+            .expect("standard info post-create export should exist");
+
+        assert!(
+            production.contains("fn arcane_sync_title_favorite_controls() -> i32;")
+                && production.contains("let _ = arcane_sync_title_favorite_controls();")
+                && production.contains("fn arcane_install_title_window_ctor_hook")
+                && production.contains("TitleWindowCreateCallsite")
+                && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone())")
+                && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.clear()"),
+            "SDK must install and poll the title favorite native runtime",
+        );
+        assert!(
+            post_create.contains("deferred resize mutation remains disabled")
+                && !post_create.contains("PENDING_STANDARD_INFO_WIDGET.store"),
+            "the title hook must not re-enable the unsafe deferred Character Info child mutation",
+        );
+        let bridge = include_str!("../native/bridge.c");
+        let standard_info_dispatch = bridge
+            .split("static void __cdecl arcane_dispatch_standard_info_created")
+            .nth(1)
+            .and_then(|section| section.split("\n}\n\nstatic void __cdecl").next())
+            .expect("standard info creation dispatch should exist");
+        let title_window_dispatch = bridge
+            .split("static void __cdecl arcane_dispatch_title_window_created")
+            .nth(1)
+            .and_then(|section| section.split("\n}\n\nstatic void __cdecl").next())
+            .expect("title-window creation dispatch should exist");
+        assert!(
+            !standard_info_dispatch.contains("arcane_title_favorite_note_candidate")
+                && title_window_dispatch.contains("arcane_title_favorite_note_candidate")
+                && title_window_dispatch.contains("arcane_title_favorite_try_attach_pending")
+                && !title_window_dispatch
+                    .contains("arcane_title_favorite_attach_controls((uintptr_t)widget)"),
+            "title favorite controls must attach from the real title-window constructor, not the parent Character Info widget",
+        );
+        assert!(
+            production.contains(".send(&format!(\"arc_titlefav {title_id} {favorite_value}\"))"),
+            "favorite clicks must use the existing Arcane title favorite packet",
+        );
+        assert!(
+            production.contains(".send(&format!(\"arc_titlefavfilter {value}\"))"),
+            "favorite filter clicks must ask the server to resend a filtered title packet",
         );
     }
 
@@ -6650,6 +6907,34 @@ preferred_base_address = 0x00400000
         }
         assert!(source.contains("gateway.send(\"arc_timers\")"));
         assert!(source.contains("header == b\"arc_tmr\""));
+    }
+
+    #[test]
+    fn community_quest_hover_manager_is_validated_before_native_writes() {
+        let bridge = include_str!("../native/bridge.c");
+        let clear_hover = bridge
+            .split("static void arcane_community_quest_clear_reward_buff_hover_info(void)")
+            .nth(2)
+            .and_then(|section| {
+                section
+                    .split("static void arcane_community_quest_update_reward_slot_hover")
+                    .next()
+            })
+            .expect("hover-info clear helper should exist");
+
+        assert!(
+            bridge.contains("arcane_native_pointer_is_writable_object"),
+            "native bridge needs a reusable writable-object guard for client-owned pointers",
+        );
+        assert!(
+            clear_hover
+                .contains("arcane_native_pointer_is_writable_object(hover_info_manager, 0xE2)"),
+            "hover manager pointer must be validated before writes to +0x60/+0xE0/+0xE1",
+        );
+        assert!(
+            clear_hover.contains("arcane_native_pointer_is_writable_object(slot_manager, 0x04)"),
+            "slot manager pointer must be validated before calling the stock refresh method",
+        );
     }
 
     #[test]
@@ -7356,6 +7641,89 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn gold_eater_spin_selector_lands_on_selected_reward_index() {
+        for selected_index in 0..GOLD_EATER_REWARD_COUNT {
+            let total_steps = gold_eater_spin_total_steps(selected_index);
+            let final_selector_index = gold_eater_spin_selector_index_for_step(total_steps);
+
+            assert_eq!(
+                final_selector_index, selected_index,
+                "spin selector must finish on the server-selected reward index {selected_index}",
+            );
+        }
+    }
+
+    #[test]
+    fn gold_eater_spin_animation_uses_main_thread_polling_and_selector_only() {
+        let bridge = include_str!("../native/bridge.c");
+        let production_source = production_lib_source();
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n#[cfg(test)]").next())
+            .expect("recv packet capture function should exist");
+        let sent_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_sent_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n// --- Crash breadcrumb").next())
+            .expect("sent packet capture function should exist");
+        let gold_eater_runtime = production_source
+            .split("impl GoldEaterNativeRuntimeState")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk
+                    .split("\n#[derive(Default)]\nstruct FtptGaugeTextNativeRuntimeState")
+                    .next()
+            })
+            .expect("gold eater runtime section should exist");
+
+        assert!(
+            sent_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();")
+                && recv_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();"),
+            "spin animation must be drained from the client main-thread packet hooks",
+        );
+        assert!(
+            gold_eater_runtime.contains("spin_animation_active.load(Ordering::Acquire)"),
+            "gold eater spin polling must short-circuit on an atomic load when inactive",
+        );
+        assert!(
+            !gold_eater_runtime.contains("thread::spawn"),
+            "gold eater spin animation must not call VCL/native widgets from a background thread",
+        );
+        assert!(
+            gold_eater_runtime
+                .contains("arcane_set_gold_eater_visual_highlight_index(selector_index as u32)"),
+            "spin animation must move only the blue selector highlight",
+        );
+        assert!(
+            !gold_eater_runtime.contains("arcane_set_gold_eater_wheel_visual_offset"),
+            "spin animation must not move reward item slots while spinning",
+        );
+        assert!(
+            bridge.contains("arcane_set_gold_eater_visual_highlight_index"),
+            "native bridge must expose a cheap selector highlight operation",
+        );
+    }
+
+    #[test]
+    fn gold_eater_spin_cost_label_is_centered_and_white() {
+        let bridge = include_str!("../native/bridge.c");
+        let cost_label = bridge
+            .split("g_gold_eater_cost_label = arcane_community_quest_create_label(")
+            .nth(1)
+            .and_then(|tail| tail.split("g_gold_eater_wheel_base_panel").next())
+            .expect("cost label creation should exist");
+
+        assert!(
+            cost_label.contains("ARCANE_GOLD_EATER_WHEEL_LEFT,")
+                && cost_label
+                    .contains("ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,")
+                && cost_label.contains("0xFFFFFFFFu,"),
+            "spin cost label must be centered over the wheel area and rendered white",
+        );
+    }
+
+    #[test]
     fn gold_eater_window_blocks_native_npc_interaction_without_key_filtering() {
         let bridge = include_str!("../native/bridge.c");
         let production_source = production_lib_source();
@@ -7403,6 +7771,41 @@ preferred_base_address = 0x00400000
         assert!(
             !bridge.contains("virtual_key == 0x20u") && !bridge.contains("virtual_key != 0x20u"),
             "Fortuna key handling must not consume Space; NPC blocking belongs to the native NPC gate",
+        );
+    }
+
+    #[test]
+    fn family_reward_fxp_status_hook_suppresses_generic_footer() {
+        let bridge = include_str!("../native/bridge.c");
+        let production_source = production_lib_source();
+        let manifest = include_str!("../../../manifests/client.toml");
+        let hook = bridge
+            .split("__declspec(naked) void arcane_family_reward_fxp_active_state_hook(void)")
+            .nth(1)
+            .and_then(|tail| tail.split("__declspec(naked)").next())
+            .expect("FXP family reward native hook should exist");
+
+        assert!(
+            manifest.contains("[symbols.FamilyRewardFxpActiveStateNormalize]"),
+            "manifest must expose the FXP family reward footer-state normalization hook",
+        );
+        assert!(
+            production_source.contains("arcane_install_family_reward_fxp_active_state_hook")
+                && production_source.contains("install_family_reward_fxp_active_state")
+                && production_source
+                    .contains("resolve_symbol(\"FamilyRewardFxpActiveStateNormalize\")"),
+            "SDK must install a manifest-backed FXP family reward footer-state hook",
+        );
+        assert!(
+            hook.contains("cmp dword ptr [edi], 0x261D")
+                && hook.contains("mov ax, 3")
+                && hook.contains("sub ax, 1")
+                && hook.contains("g_family_reward_fxp_status_continue"),
+            "native hook must preserve the FXP timer field and route only its footer state through the no-footer branch",
+        );
+        assert!(
+            !hook.contains("xor eax, eax"),
+            "FXP rows should not render the generic active-state footer text",
         );
     }
 
@@ -7520,6 +7923,62 @@ preferred_base_address = 0x00400000
                 .companion_skill_bar_merge_enabled,
             "the merged companion skill bar layout should be enabled by default"
         );
+    }
+
+    #[test]
+    fn partner_auto_cast_state_is_left_to_stock_client_config() {
+        let production_source = production_lib_source();
+        let hook_source = include_str!("../../arcane-sdk-bindings/src/hook.rs");
+        let manifest = include_str!("../../../manifests/client.toml");
+        let native_bridge = include_str!("../native/bridge.c");
+        let state_packet = ["arc", "pac"].join("_");
+        let set_packet = format!("{state_packet}set");
+
+        assert!(
+            !production_source.contains(&state_packet)
+                && !production_source.contains(&set_packet)
+                && !production_source.contains("PartnerAutoCastRuntime"),
+            "official partner auto-cast green-dot state is persisted by the stock EW_Partner_Config AutoSkill slots; the SDK must not override it with custom server packets"
+        );
+        assert!(
+            !hook_source.contains("PartnerAutoCastAccessor")
+                && !hook_source.contains("arcane_resolve_companion_skill"),
+            "the SDK must not keep a direct partner skill-data auto-cast writer"
+        );
+        assert!(
+            !native_bridge.contains("arcane_resolve_companion_skill")
+                && !manifest.contains("PartnerSkillResolver"),
+            "dead resolver/export metadata would make the non-stock persistence path easy to reintroduce"
+        );
+        assert!(
+            manifest.contains("[symbols.PartnerAutoSkillConfig]")
+                && manifest.contains("resolved_va = 0x0078D314")
+                && production_source.contains("write_partner_auto_skill_snapshot_to_config_dat"),
+            "restart persistence must mirror the stock EW_Partner_Config AutoSkill bytes into Config.dat, not a server-side custom packet"
+        );
+    }
+
+    #[test]
+    fn partner_auto_skill_config_flush_writes_official_config_dat_slot() {
+        let path = std::env::temp_dir().join(format!(
+            "arcane-partner-auto-skill-config-{}.dat",
+            std::process::id()
+        ));
+        let mut file_bytes = vec![0xA5; 1024];
+        file_bytes[0x27..0x27 + 36].fill(0);
+        std::fs::write(&path, &file_bytes).unwrap();
+
+        let mut snapshot = [0u8; 36];
+        snapshot[0] = 1;
+        snapshot[17] = 1;
+        snapshot[35] = 1;
+        write_partner_auto_skill_snapshot_to_config_dat(&path, snapshot).unwrap();
+
+        let updated = std::fs::read(&path).unwrap();
+        assert_eq!(&updated[0x27..0x27 + 36], &snapshot);
+        assert_eq!(updated[0x26], 0xA5);
+        assert_eq!(updated[0x27 + 36], 0xA5);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -7688,6 +8147,21 @@ preferred_base_address = 0x00400000
         assert!(
             recv_capture.contains("poll_settle_sync()"),
             "the settle window must be drained on the client main thread from the recv hook",
+        );
+    }
+
+    #[test]
+    fn companion_skill_bar_settle_window_drains_from_main_thread_message_filter() {
+        let production_source = production_lib_source();
+        let message_filter = production_source
+            .split("unsafe extern \"system\" fn arcane_thread_message_filter")
+            .nth(1)
+            .and_then(|tail| tail.split("fn install_window_message_filter").next())
+            .expect("main-thread message filter should exist");
+
+        assert!(
+            message_filter.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();"),
+            "partner/pet skillbar settle windows must also drain from the UI thread message filter, so a quiet packet stream cannot leave the bars unmerged",
         );
     }
 
@@ -8469,7 +8943,9 @@ pub extern "C" fn arcane_handle_motion_skill_event_from_ptr(skill_struct: *mut c
 pub extern "C" fn arcane_post_create_standard_info_widget(widget: *mut c_void) {
     let widget = widget as usize;
     if widget != 0 {
-        PENDING_STANDARD_INFO_WIDGET.store(widget, Ordering::Release);
+        log::debug!(
+            "Standard info widget created at 0x{widget:X}; deferred resize mutation remains disabled"
+        );
     }
 }
 
