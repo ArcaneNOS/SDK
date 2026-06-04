@@ -6530,28 +6530,33 @@ mod tests {
         for token in [
             "#define ARCANE_TITLE_WINDOW_TITLE_LIST_OFFSET 0xBCu",
             "#define ARCANE_TITLE_WINDOW_SCROLL_LIST_OFFSET 0xC0u",
+            "#define ARCANE_TITLE_WINDOW_TITLE_BUTTON_OFFSET 0xC4u",
+            "#define ARCANE_TITLE_WINDOW_SELECTED_ROW_FRAME_OFFSET 0xC8u",
+            "#define ARCANE_TITLE_WINDOW_TITLE_TEXT_LAYER_OFFSET 0xCCu",
             "#define ARCANE_TITLE_RECORD_CLIENT_ID_OFFSET 0x04u",
             "#define ARCANE_TITLE_RECORD_STATUS_OFFSET 0x18u",
             "#define ARCANE_TITLE_RECORD_DISPLAY_INDEX_OFFSET 0x1Cu",
             "#define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u",
+            "#define ARCANE_TITLE_FAVORITE_FIRST_STOCK_COLUMN_LEFT 0x0Du",
+            "#define ARCANE_TITLE_FAVORITE_SECOND_STOCK_COLUMN_LEFT 0x2Bu",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u",
-            "#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0x49u",
+            "#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT 0x5Eu",
+            "#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT 0x62u",
             "#define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u",
             "ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u",
             "arcane_title_favorite_is_title_window",
             "arcane_title_favorite_note_candidate",
             "arcane_title_favorite_try_attach_pending",
+            "arcane_title_favorite_reflow_stock_title_list",
             "arcane_title_favorite_record_for_display_index",
             "arcane_title_favorite_button_click_handler",
-            "arcane_title_favorite_filter_button_click_handler",
             "arcane_title_window_ctor_hook",
             "arcane_dispatch_title_window_created",
             "arcane_install_title_window_ctor_hook",
             "arcane_title_favorite_native_clicked(title_id, favorite)",
-            "arcane_title_favorite_filter_native_clicked(favorites_only)",
         ] {
             assert!(
                 bridge.contains(token),
@@ -6596,6 +6601,8 @@ mod tests {
         );
         assert!(
             bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_FIRST_STOCK_COLUMN_LEFT 0x0Du")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_SECOND_STOCK_COLUMN_LEFT 0x2Bu")
                 && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu")
                 && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u")
                 && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u")
@@ -6612,21 +6619,86 @@ mod tests {
     }
 
     #[test]
+    fn title_favorite_reflows_stock_title_text_after_third_checkbox_column() {
+        let bridge = include_str!("../native/bridge.c");
+        let reflow = bridge
+            .split("static void arcane_title_favorite_reflow_stock_title_list")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_attach_controls")
+                    .next()
+            })
+            .expect("title favorite stock-list reflow function should exist");
+        let attach_controls = bridge
+            .split("static int arcane_title_favorite_attach_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_try_attach_pending")
+                    .next()
+            })
+            .expect("title favorite attach function should exist");
+
+        for token in [
+            "ARCANE_TITLE_WINDOW_SELECTED_ROW_FRAME_OFFSET",
+            "ARCANE_TITLE_WINDOW_TITLE_BUTTON_OFFSET",
+            "ARCANE_TITLE_WINDOW_SCROLL_LIST_OFFSET",
+            "ARCANE_TITLE_WINDOW_TITLE_TEXT_LAYER_OFFSET",
+            "ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT",
+            "ARCANE_TITLE_FAVORITE_TEXT_FRAME_RIGHT",
+            "ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT",
+            "ARCANE_TITLE_FAVORITE_TEXT_LAYER_RIGHT",
+        ] {
+            assert!(
+                reflow.contains(token),
+                "title favorite stock-list reflow is missing {token}"
+            );
+        }
+        assert!(
+            attach_controls.contains(
+                "arcane_title_favorite_reflow_stock_title_list(title_window, left_panel_x, left_panel_y)"
+            ),
+            "favorite attach must move the existing title text/list widgets before adding the third checkbox column",
+        );
+    }
+
+    #[test]
+    fn title_favorite_does_not_create_overlay_filter_controls() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for forbidden in [
+            "g_title_favorite_filter_label",
+            "g_title_favorite_filter_button",
+            "ARCANE_TITLE_FAVORITE_FILTER",
+            "\"Fav\"",
+            "arcane_title_favorite_configure_filter_button",
+            "arcane_title_favorite_handle_filter_click",
+            "arcane_title_favorite_filter_button_click_handler",
+            "arcane_dispatch_title_favorite_filter_clicked",
+            "arcane_title_favorite_filter_native_clicked",
+        ] {
+            assert!(
+                !bridge.contains(forbidden),
+                "title favorite bridge must not keep the old overlay/filter control path: {forbidden}",
+            );
+        }
+    }
+
+    #[test]
     fn title_favorite_row_click_updates_clicked_checkbox_without_full_sync() {
         let bridge = include_str!("../native/bridge.c");
         let click_handler = bridge
             .split("static int arcane_title_favorite_handle_click")
             .nth(1)
             .and_then(|tail| {
-                tail.split("\n}\n\nstatic int arcane_title_favorite_handle_filter_click")
+                tail.split("\n}\n\nstatic void arcane_community_quest_apply_panel_skin")
                     .next()
             })
             .expect("title favorite row click handler should exist");
         let row_dispatch = bridge
-            .split("static void __stdcall arcane_dispatch_title_favorite_clicked")
+            .split("static void __stdcall arcane_dispatch_title_favorite_clicked(void)\n{")
             .nth(1)
             .and_then(|tail| {
-                tail.split("static void __stdcall arcane_dispatch_title_favorite_filter_clicked")
+                tail.split("static void __stdcall arcane_dispatch_gold_eater_spin_clicked")
                     .next()
             })
             .expect("title favorite row dispatch should exist");
@@ -6650,47 +6722,26 @@ mod tests {
             .split("static void arcane_title_favorite_configure_button")
             .nth(1)
             .and_then(|tail| {
-                tail.split("\n}\n\nstatic void arcane_title_favorite_configure_filter_button")
+                tail.split("\n}\n\nstatic void arcane_title_favorite_reflow_widget")
                     .next()
             })
             .expect("title favorite row button configuration should exist");
-        let filter_configure = bridge
-            .split("static void arcane_title_favorite_configure_filter_button")
-            .nth(1)
-            .and_then(|tail| {
-                tail.split("\n}\n\nstatic int arcane_title_favorite_attach_controls")
-                    .next()
-            })
-            .expect("title favorite filter button configuration should exist");
 
-        for (name, function, handler) in [
-            (
-                "row favorite",
-                row_configure,
-                "arcane_title_favorite_button_click_handler",
+        assert!(
+            row_configure.contains("*(uintptr_t*)(button + 0xBC) = title_window")
+                && row_configure.contains(
+                    "*(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_title_favorite_button_click_handler"
+                ),
+            "row favorite must use the title-window button release callback contract",
+        );
+        assert!(
+            !row_configure.contains(
+                "*(uintptr_t*)(button + 0xD8) = (uintptr_t)arcane_title_favorite_button_click_handler"
+            ) && !row_configure.contains(
+                "*(uintptr_t*)(button + 0xD0) = (uintptr_t)arcane_title_favorite_button_click_handler"
             ),
-            (
-                "favorite filter",
-                filter_configure,
-                "arcane_title_favorite_filter_button_click_handler",
-            ),
-        ] {
-            assert!(
-                function.contains(&format!("*(uintptr_t*)(button + 0xBC) = title_window"))
-                    && function.contains(&format!(
-                        "*(uintptr_t*)(button + 0xB8) = (uintptr_t){handler}"
-                    )),
-                "{name} must use the title-window button release callback contract",
-            );
-            assert!(
-                !function.contains(&format!(
-                    "*(uintptr_t*)(button + 0xD8) = (uintptr_t){handler}"
-                )) && !function.contains(&format!(
-                    "*(uintptr_t*)(button + 0xD0) = (uintptr_t){handler}"
-                )),
-                "{name} must not bind hover/down callbacks because that toggles while hovering",
-            );
-        }
+            "row favorite must not bind hover/down callbacks because that toggles while hovering",
+        );
     }
 
     #[test]
@@ -6778,10 +6829,6 @@ mod tests {
         assert!(
             production.contains(".send(&format!(\"arc_titlefav {title_id} {favorite_value}\"))"),
             "favorite clicks must use the existing Arcane title favorite packet",
-        );
-        assert!(
-            production.contains(".send(&format!(\"arc_titlefavfilter {value}\"))"),
-            "favorite filter clicks must ask the server to resend a filtered title packet",
         );
     }
 

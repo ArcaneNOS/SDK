@@ -30,7 +30,6 @@ extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
 extern void arcane_raid_box_drop_native_window_closed(void);
 extern int arcane_title_favorite_native_clicked(int32_t title_id, int favorite);
-extern int arcane_title_favorite_filter_native_clicked(int favorites_only);
 extern int arcane_sync_companion_skill_bar_layout_now(void);
 
 void arcane_community_quest_button_click_handler(void);
@@ -45,7 +44,6 @@ void arcane_gold_eater_window_close_handler(void);
 void arcane_gold_eater_spin_button_click_handler(void);
 void arcane_raid_box_drop_window_close_handler(void);
 void arcane_title_favorite_button_click_handler(void);
-void arcane_title_favorite_filter_button_click_handler(void);
 void arcane_title_window_ctor_hook(void);
 void arcane_gold_eater_npc_interaction_gate_hook(void);
 void arcane_family_reward_fxp_active_state_hook(void);
@@ -61,7 +59,6 @@ static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
 static void __stdcall arcane_dispatch_title_favorite_clicked(void);
-static void __stdcall arcane_dispatch_title_favorite_filter_clicked(void);
 static void __cdecl arcane_dispatch_title_window_created(void* widget);
 
 typedef struct ArcaneJumpHookHandle
@@ -273,20 +270,29 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW 0xFFFFFFFFu
 #define ARCANE_TITLE_FAVORITE_ROW_COUNT 12u
 #define ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY 512u
+#define ARCANE_TITLE_FAVORITE_FIRST_STOCK_COLUMN_LEFT 0x0Du
+#define ARCANE_TITLE_FAVORITE_SECOND_STOCK_COLUMN_LEFT 0x2Bu
 #define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u
 #define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT 0x5Du
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_TOP 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT 0x78u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_BOTTOM 0x2Cu
-#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0x49u
-#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_TOP 0x17u
+#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT 0x5Eu
+#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_RIGHT 0x119u
+#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_TOP 0x34u
+#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_BOTTOM 0x4Du
+#define ARCANE_TITLE_FAVORITE_TEXT_BUTTON_RIGHT 0x118u
+#define ARCANE_TITLE_FAVORITE_TEXT_BUTTON_BOTTOM 0x4Bu
+#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT 0x62u
+#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_RIGHT 0x110u
+#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_TOP 0x30u
+#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_BOTTOM 0x15Cu
 #define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u
 #define ARCANE_TITLE_WINDOW_LEFT_PANEL_OFFSET 0xB4u
 #define ARCANE_TITLE_WINDOW_TITLE_LIST_OFFSET 0xBCu
 #define ARCANE_TITLE_WINDOW_SCROLL_LIST_OFFSET 0xC0u
+#define ARCANE_TITLE_WINDOW_TITLE_BUTTON_OFFSET 0xC4u
+#define ARCANE_TITLE_WINDOW_SELECTED_ROW_FRAME_OFFSET 0xC8u
+#define ARCANE_TITLE_WINDOW_TITLE_TEXT_LAYER_OFFSET 0xCCu
 #define ARCANE_TITLE_RECORD_CLIENT_ID_OFFSET 0x04u
 #define ARCANE_TITLE_RECORD_STATUS_OFFSET 0x18u
 #define ARCANE_TITLE_RECORD_DISPLAY_INDEX_OFFSET 0x1Cu
@@ -444,11 +450,8 @@ static uintptr_t g_map_boss_widget_label = 0;
 
 static uintptr_t g_title_favorite_owner = 0;
 static uintptr_t g_title_favorite_buttons[ARCANE_TITLE_FAVORITE_ROW_COUNT];
-static uintptr_t g_title_favorite_filter_label = 0;
-static uintptr_t g_title_favorite_filter_button = 0;
 static uintptr_t g_title_favorite_click_parent = 0;
 static uintptr_t g_title_favorite_click_button = 0;
-static uint8_t g_title_favorite_favorites_only = 0;
 static uintptr_t g_title_favorite_pending_window = 0;
 static uint32_t g_title_favorite_pending_attempts = 0;
 static int32_t g_title_favorite_state_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
@@ -1941,8 +1944,6 @@ static void arcane_title_favorite_set_button_checked(uintptr_t button, uint8_t c
 static void arcane_title_favorite_clear_controls(void)
 {
     memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
-    g_title_favorite_filter_label = 0;
-    g_title_favorite_filter_button = 0;
     g_title_favorite_owner = 0;
 }
 
@@ -2025,75 +2026,62 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
     arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, button, 0);
 }
 
-static void arcane_title_favorite_configure_filter_button(uintptr_t button, uintptr_t title_window)
+static void arcane_title_favorite_reflow_widget(
+    uintptr_t widget,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom)
 {
-    uintptr_t exe_base;
-    uintptr_t set_state_count_fn;
-    uintptr_t set_state_image_fn;
-    uintptr_t checked_descriptor;
-    uintptr_t unchecked_descriptor;
-
-    if (button == 0 || title_window == 0)
+    if (widget == 0 || !arcane_native_pointer_is_writable_object(widget, 0x18))
     {
         return;
     }
 
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0)
+    arcane_community_quest_set_bounds(widget, left, top, right, bottom);
+}
+
+static void arcane_title_favorite_reflow_stock_title_list(
+    uintptr_t title_window,
+    int16_t left_panel_x,
+    int16_t left_panel_y)
+{
+    if (title_window == 0 ||
+        !arcane_native_pointer_is_writable_object(title_window, ARCANE_TITLE_WINDOW_TITLE_TEXT_LAYER_OFFSET + sizeof(uintptr_t)))
     {
         return;
     }
 
-    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
-    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
-    checked_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA);
-    if (checked_descriptor == 0)
-    {
-        return;
-    }
-    unchecked_descriptor = checked_descriptor + 8;
-
-    *(uint32_t*)(button + 0x51) = ARCANE_COMMUNITY_QUEST_FRAME_SHEET;
-    __asm
-    {
-        mov dx, 2
-        mov eax, button
-        call set_state_count_fn
-    }
-    __asm
-    {
-        mov ecx, unchecked_descriptor
-        xor edx, edx
-        mov eax, button
-        call set_state_image_fn
-    }
-    __asm
-    {
-        mov ecx, checked_descriptor
-        mov dx, 1
-        mov eax, button
-        call set_state_image_fn
-    }
-
-    *(uint8_t*)(button + 0xE0) = 1;
-    *(uintptr_t*)(button + 0xDC) = 0;
-    *(uintptr_t*)(button + 0xD8) = 0;
-    *(uintptr_t*)(button + 0xD4) = 0;
-    *(uintptr_t*)(button + 0xD0) = 0;
-    *(uintptr_t*)(button + 0xBC) = title_window;
-    *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_title_favorite_filter_button_click_handler;
-    *(uint8_t*)(button + 0xCA) = 0;
-    arcane_native_set_widget_interactive(button, 1);
-    arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, button, 1);
-    arcane_title_favorite_set_button_checked(button, g_title_favorite_favorites_only);
+    arcane_title_favorite_reflow_widget(
+        *(uintptr_t*)(title_window + ARCANE_TITLE_WINDOW_SELECTED_ROW_FRAME_OFFSET),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_FRAME_TOP),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_FRAME_RIGHT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_FRAME_BOTTOM));
+    arcane_title_favorite_reflow_widget(
+        *(uintptr_t*)(title_window + ARCANE_TITLE_WINDOW_TITLE_BUTTON_OFFSET),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_FRAME_TOP),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_BUTTON_RIGHT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_BUTTON_BOTTOM));
+    arcane_title_favorite_reflow_widget(
+        *(uintptr_t*)(title_window + ARCANE_TITLE_WINDOW_SCROLL_LIST_OFFSET),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_LAYER_TOP),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_LAYER_RIGHT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_LAYER_BOTTOM));
+    arcane_title_favorite_reflow_widget(
+        *(uintptr_t*)(title_window + ARCANE_TITLE_WINDOW_TITLE_TEXT_LAYER_OFFSET),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_LAYER_TOP),
+        (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_TEXT_LAYER_RIGHT),
+        (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_TEXT_LAYER_BOTTOM));
 }
 
 static int arcane_title_favorite_attach_controls(uintptr_t title_window)
 {
     uintptr_t left_panel;
     uintptr_t button;
-    uintptr_t exe_base;
-    uintptr_t set_visible_fn;
     uint32_t row_index;
     int16_t left_panel_x;
     int16_t left_panel_y;
@@ -2120,60 +2108,13 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
     if (g_title_favorite_owner != title_window)
     {
         memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
-        g_title_favorite_filter_label = 0;
-        g_title_favorite_filter_button = 0;
         g_title_favorite_owner = title_window;
         arcane_title_favorite_state_clear();
     }
 
     left_panel_x = *(int16_t*)(left_panel + 0x10);
     left_panel_y = *(int16_t*)(left_panel + 0x12);
-    exe_base = arcane_main_module_base();
-    set_visible_fn = exe_base != 0 ? exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA : 0;
-    if (g_title_favorite_filter_label == 0)
-    {
-        g_title_favorite_filter_label = arcane_community_quest_create_label(
-            title_window,
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_LABEL_TOP),
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_LABEL_BOTTOM),
-            0xFFFFFFFFu,
-            "Fav");
-    }
-    if (g_title_favorite_filter_label != 0)
-    {
-        arcane_community_quest_set_bounds(
-            g_title_favorite_filter_label,
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_LABEL_TOP),
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_LABEL_BOTTOM));
-    }
-
-    if (g_title_favorite_filter_button == 0)
-    {
-        g_title_favorite_filter_button = arcane_community_quest_construct_widget(
-            ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA,
-            ARCANE_COMMUNITY_QUEST_BUTTON_CTOR_RVA,
-            title_window);
-        arcane_title_favorite_configure_filter_button(g_title_favorite_filter_button, title_window);
-    }
-    if (g_title_favorite_filter_button != 0)
-    {
-        arcane_community_quest_set_bounds(
-            g_title_favorite_filter_button,
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_BUTTON_TOP),
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT + ARCANE_TITLE_FAVORITE_BUTTON_SIZE),
-            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_FILTER_BUTTON_TOP + ARCANE_TITLE_FAVORITE_BUTTON_SIZE));
-        arcane_native_set_widget_interactive(g_title_favorite_filter_button, 1);
-        if (set_visible_fn != 0)
-        {
-            arcane_native_set_widget_visible(set_visible_fn, g_title_favorite_filter_button, 1);
-        }
-        arcane_title_favorite_set_button_checked(g_title_favorite_filter_button, g_title_favorite_favorites_only);
-    }
+    arcane_title_favorite_reflow_stock_title_list(title_window, left_panel_x, left_panel_y);
 
     for (row_index = 0; row_index < ARCANE_TITLE_FAVORITE_ROW_COUNT; ++row_index)
     {
@@ -2378,26 +2319,6 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
     {
         return 0;
     }
-}
-
-static int arcane_title_favorite_handle_filter_click(uintptr_t title_window, uintptr_t button)
-{
-    int favorites_only;
-
-    if (title_window == 0 || button == 0 || title_window != g_title_favorite_owner)
-    {
-        return 0;
-    }
-
-    favorites_only = g_title_favorite_favorites_only == 0 ? 1 : 0;
-    if (arcane_title_favorite_filter_native_clicked(favorites_only) == 0)
-    {
-        return 0;
-    }
-
-    g_title_favorite_favorites_only = favorites_only != 0 ? 1 : 0;
-    arcane_title_favorite_set_button_checked(button, g_title_favorite_favorites_only);
-    return 1;
 }
 
 static void arcane_community_quest_apply_panel_skin(
@@ -8390,22 +8311,6 @@ static void __stdcall arcane_dispatch_title_favorite_clicked(void)
     }
 }
 
-static void __stdcall arcane_dispatch_title_favorite_filter_clicked(void)
-{
-    __try
-    {
-        if (arcane_title_favorite_handle_filter_click(
-                g_title_favorite_click_parent,
-                g_title_favorite_click_button) != 0)
-        {
-            (void)arcane_sync_title_favorite_controls();
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-}
-
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void)
 {
     __try
@@ -8738,23 +8643,6 @@ __declspec(naked) void arcane_title_favorite_button_click_handler(void)
         pushad
         pushfd
         call arcane_dispatch_title_favorite_clicked
-        popfd
-        popad
-        mov eax, 1
-        ret
-    }
-}
-
-__declspec(naked) void arcane_title_favorite_filter_button_click_handler(void)
-{
-    __asm
-    {
-        mov g_title_favorite_click_parent, eax
-        mov g_title_favorite_click_button, edx
-
-        pushad
-        pushfd
-        call arcane_dispatch_title_favorite_filter_clicked
         popfd
         popad
         mov eax, 1
