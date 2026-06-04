@@ -276,6 +276,10 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u
+#define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT 0x61u
+#define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP 0x31u
+#define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH 0x03u
+#define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_HEIGHT 0x125u
 #define ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT 0x5Eu
 #define ARCANE_TITLE_FAVORITE_TEXT_FRAME_RIGHT 0x119u
 #define ARCANE_TITLE_FAVORITE_TEXT_FRAME_TOP 0x34u
@@ -301,6 +305,11 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TITLE_SCROLL_OFFSET_OFFSET 0xA0u
 #define ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u
 #define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u
+#define ARCANE_TITLE_FAVORITE_ACTIVE_CHECK_DESC_PTR_RVA 0x0038F79Cu
+#define ARCANE_TITLE_SEPARATOR_CLASS_RVA 0x0009DD20u
+#define ARCANE_TITLE_SEPARATOR_CTOR_RVA 0x000A1090u
+#define ARCANE_TITLE_SEPARATOR_SET_STATE_COUNT_RVA 0x000A140Cu
+#define ARCANE_TITLE_SEPARATOR_DESC_PTR_RVA 0x0038F3D4u
 #define ARCANE_GOLD_EATER_ITEM_DATA_LIST_RVA 0x0038CA64u
 #define ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D2838u
 #define ARCANE_GOLD_EATER_WINDOW_LEFT 120
@@ -450,6 +459,8 @@ static uintptr_t g_map_boss_widget_label = 0;
 
 static uintptr_t g_title_favorite_owner = 0;
 static uintptr_t g_title_favorite_buttons[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+static uint8_t g_title_favorite_button_active_skin[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+static uintptr_t g_title_favorite_name_separator = 0;
 static uintptr_t g_title_favorite_click_parent = 0;
 static uintptr_t g_title_favorite_click_button = 0;
 static uintptr_t g_title_favorite_pending_window = 0;
@@ -1944,6 +1955,8 @@ static void arcane_title_favorite_set_button_checked(uintptr_t button, uint8_t c
 static void arcane_title_favorite_clear_controls(void)
 {
     memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
+    memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
+    g_title_favorite_name_separator = 0;
     g_title_favorite_owner = 0;
 }
 
@@ -1963,11 +1976,65 @@ static void arcane_title_favorite_note_candidate(uintptr_t title_window)
     g_title_favorite_pending_attempts = 0;
 }
 
+static void arcane_title_favorite_apply_button_skin(uintptr_t button, uint8_t visible)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_image_fn;
+    uintptr_t active_descriptor;
+    uintptr_t inactive_descriptor;
+    uintptr_t state_zero_descriptor;
+    uintptr_t state_one_descriptor;
+
+    if (button == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    inactive_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA);
+    active_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_ACTIVE_CHECK_DESC_PTR_RVA);
+    if (inactive_descriptor == 0)
+    {
+        return;
+    }
+
+    if (visible != 0 && active_descriptor != 0)
+    {
+        state_zero_descriptor = active_descriptor;
+        state_one_descriptor = active_descriptor + 8;
+    }
+    else
+    {
+        state_zero_descriptor = inactive_descriptor + 8;
+        state_one_descriptor = inactive_descriptor;
+    }
+
+    __asm
+    {
+        mov ecx, state_zero_descriptor
+        xor edx, edx
+        mov eax, button
+        call set_state_image_fn
+    }
+    __asm
+    {
+        mov ecx, state_one_descriptor
+        mov dx, 1
+        mov eax, button
+        call set_state_image_fn
+    }
+}
+
 static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t title_window, uint32_t row_index)
 {
     uintptr_t exe_base;
     uintptr_t set_state_count_fn;
-    uintptr_t set_state_image_fn;
     uintptr_t checked_descriptor;
     uintptr_t unchecked_descriptor;
 
@@ -1983,7 +2050,6 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
     }
 
     set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
-    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
     checked_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA);
     if (checked_descriptor == 0)
     {
@@ -1998,20 +2064,7 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
         mov eax, button
         call set_state_count_fn
     }
-    __asm
-    {
-        mov ecx, unchecked_descriptor
-        xor edx, edx
-        mov eax, button
-        call set_state_image_fn
-    }
-    __asm
-    {
-        mov ecx, checked_descriptor
-        mov dx, 1
-        mov eax, button
-        call set_state_image_fn
-    }
+    arcane_title_favorite_apply_button_skin(button, 0);
 
     *(uint8_t*)(button + 0xE0) = 1;
     *(uintptr_t*)(button + 0xDC) = 0;
@@ -2024,6 +2077,50 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
     *(uint8_t*)(button + 0xCA) = 0;
     arcane_native_set_widget_interactive(button, 0);
     arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, button, 0);
+}
+
+static void arcane_title_favorite_configure_separator(uintptr_t separator)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_count_fn;
+    uintptr_t descriptor;
+    uintptr_t state_slot;
+
+    if (separator == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    *(uint32_t*)(separator + 0x51) = ARCANE_COMMUNITY_QUEST_FRAME_SHEET;
+    set_state_count_fn = exe_base + ARCANE_TITLE_SEPARATOR_SET_STATE_COUNT_RVA;
+    if (arcane_native_pointer_is_executable(set_state_count_fn))
+    {
+        __asm
+        {
+            mov dx, 1
+            mov eax, separator
+            call set_state_count_fn
+        }
+    }
+
+    descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_SEPARATOR_DESC_PTR_RVA);
+    if (descriptor != 0 && arcane_native_pointer_is_writable_object(separator, 0x5D))
+    {
+        state_slot = *(uintptr_t*)(separator + 0x59);
+        if (state_slot != 0 && arcane_native_pointer_is_writable_object(state_slot, 8))
+        {
+            *(uint32_t*)state_slot = *(uint32_t*)descriptor;
+            *(uint32_t*)(state_slot + 4) = *(uint32_t*)(descriptor + 4);
+        }
+    }
+
+    arcane_native_set_widget_interactive(separator, 0);
 }
 
 static void arcane_title_favorite_reflow_widget(
@@ -2082,6 +2179,8 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
 {
     uintptr_t left_panel;
     uintptr_t button;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
     uint32_t row_index;
     int16_t left_panel_x;
     int16_t left_panel_y;
@@ -2108,13 +2207,39 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
     if (g_title_favorite_owner != title_window)
     {
         memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
+        memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
+        g_title_favorite_name_separator = 0;
         g_title_favorite_owner = title_window;
         arcane_title_favorite_state_clear();
     }
 
     left_panel_x = *(int16_t*)(left_panel + 0x10);
     left_panel_y = *(int16_t*)(left_panel + 0x12);
+    exe_base = arcane_main_module_base();
+    set_visible_fn = exe_base != 0 ? exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA : 0;
     arcane_title_favorite_reflow_stock_title_list(title_window, left_panel_x, left_panel_y);
+
+    if (g_title_favorite_name_separator == 0)
+    {
+        g_title_favorite_name_separator = arcane_community_quest_construct_widget(
+            ARCANE_TITLE_SEPARATOR_CLASS_RVA,
+            ARCANE_TITLE_SEPARATOR_CTOR_RVA,
+            title_window);
+        arcane_title_favorite_configure_separator(g_title_favorite_name_separator);
+    }
+    if (g_title_favorite_name_separator != 0)
+    {
+        arcane_community_quest_set_bounds(
+            g_title_favorite_name_separator,
+            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT),
+            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP),
+            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH),
+            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_HEIGHT));
+        if (set_visible_fn != 0)
+        {
+            arcane_native_set_widget_visible(set_visible_fn, g_title_favorite_name_separator, 1);
+        }
+    }
 
     for (row_index = 0; row_index < ARCANE_TITLE_FAVORITE_ROW_COUNT; ++row_index)
     {
@@ -2231,6 +2356,7 @@ __declspec(dllexport) int arcane_sync_title_favorite_controls(void)
             if (!arcane_native_pointer_is_writable_object(button, 0x64))
             {
                 g_title_favorite_buttons[row_index] = 0;
+                g_title_favorite_button_active_skin[row_index] = 0;
                 continue;
             }
 
@@ -2252,6 +2378,11 @@ __declspec(dllexport) int arcane_sync_title_favorite_controls(void)
             }
             visible = (masked_status & 1u) != 0 ? 1 : 0;
 
+            if (g_title_favorite_button_active_skin[row_index] != visible)
+            {
+                arcane_title_favorite_apply_button_skin(button, visible);
+                g_title_favorite_button_active_skin[row_index] = visible;
+            }
             arcane_title_favorite_set_button_checked(button, favorite);
             arcane_native_set_widget_interactive(button, visible);
             arcane_native_set_widget_visible(set_visible_fn, button, visible);
@@ -2312,6 +2443,7 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
         {
             return 0;
         }
+        arcane_title_favorite_apply_button_skin(button, 1);
         arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0);
         return 1;
     }

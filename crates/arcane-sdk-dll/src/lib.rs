@@ -6546,6 +6546,11 @@ mod tests {
             "#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT 0x5Eu",
             "#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT 0x62u",
             "#define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u",
+            "#define ARCANE_TITLE_FAVORITE_ACTIVE_CHECK_DESC_PTR_RVA 0x0038F79Cu",
+            "#define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT 0x61u",
+            "#define ARCANE_TITLE_SEPARATOR_CLASS_RVA 0x0009DD20u",
+            "#define ARCANE_TITLE_SEPARATOR_CTOR_RVA 0x000A1090u",
+            "#define ARCANE_TITLE_SEPARATOR_DESC_PTR_RVA 0x0038F3D4u",
             "ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u",
             "arcane_title_favorite_is_title_window",
             "arcane_title_favorite_note_candidate",
@@ -6615,6 +6620,80 @@ mod tests {
                 && bridge.contains("checked_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA)")
                 && bridge.contains("unchecked_descriptor = checked_descriptor + 8"),
             "favorite controls must use the same generic graphic checkbox class and descriptors as the client title checkboxes",
+        );
+    }
+
+    #[test]
+    fn title_favorite_visible_rows_use_stock_active_checkbox_skin() {
+        let bridge = include_str!("../native/bridge.c");
+        let skin_function = bridge
+            .split("static void arcane_title_favorite_apply_button_skin")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_configure_button")
+                    .next()
+            })
+            .expect("title favorite checkbox skin function should exist");
+        let sync_function = bridge
+            .split("__declspec(dllexport) int arcane_sync_title_favorite_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_handle_click")
+                    .next()
+            })
+            .expect("title favorite native sync should exist");
+
+        assert!(
+            skin_function.contains("ARCANE_TITLE_FAVORITE_ACTIVE_CHECK_DESC_PTR_RVA")
+                && skin_function.contains("active_descriptor + 8")
+                && skin_function.contains("ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA")
+                && skin_function.contains("inactive_descriptor + 8"),
+            "visible favorite checkboxes must switch to the same active yellow descriptor sequence as stock title rows",
+        );
+        assert!(
+            sync_function.contains("arcane_title_favorite_apply_button_skin(button, visible)"),
+            "favorite sync must apply the stock active checkbox skin when a title row is visible/unlocked",
+        );
+    }
+
+    #[test]
+    fn title_favorite_adds_stock_separator_before_shifted_name_column() {
+        let bridge = include_str!("../native/bridge.c");
+        let separator_function = bridge
+            .split("static void arcane_title_favorite_configure_separator")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_reflow_widget")
+                    .next()
+            })
+            .expect("title favorite separator configuration should exist");
+        let attach_controls = bridge
+            .split("static int arcane_title_favorite_attach_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_try_attach_pending")
+                    .next()
+            })
+            .expect("title favorite attach function should exist");
+
+        for token in [
+            "ARCANE_TITLE_SEPARATOR_CLASS_RVA",
+            "ARCANE_TITLE_SEPARATOR_CTOR_RVA",
+            "ARCANE_TITLE_SEPARATOR_SET_STATE_COUNT_RVA",
+            "ARCANE_TITLE_SEPARATOR_DESC_PTR_RVA",
+            "ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT",
+            "ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_HEIGHT",
+        ] {
+            assert!(
+                separator_function.contains(token) || attach_controls.contains(token),
+                "title favorite separator path is missing {token}"
+            );
+        }
+        assert!(
+            attach_controls.contains("g_title_favorite_name_separator")
+                && attach_controls.contains("arcane_title_favorite_configure_separator")
+                && attach_controls.contains("ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT"),
+            "favorite attach must create the third stock separator between favorite and title name",
         );
     }
 
