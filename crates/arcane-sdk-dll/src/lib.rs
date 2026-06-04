@@ -6738,6 +6738,36 @@ mod tests {
     }
 
     #[test]
+    fn title_favorite_sync_uses_cached_click_state_before_packet_flag() {
+        let bridge = include_str!("../native/bridge.c");
+        let sync_function = bridge
+            .split("__declspec(dllexport) int arcane_sync_title_favorite_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_handle_click")
+                    .next()
+            })
+            .expect("title favorite native sync should exist");
+        let lookup_pos = sync_function
+            .find("if (arcane_title_favorite_state_lookup(title_id, &favorite))")
+            .expect("sync should check cached favorite state first");
+        let packet_flag_pos = sync_function
+            .find("(status & ARCANE_TITLE_FAVORITE_STATE_FLAG) != 0")
+            .expect("sync should still initialize from packet favorite flags");
+
+        assert!(
+            lookup_pos < packet_flag_pos,
+            "favorite sync must let click cache override stale packet flags until the window is rebuilt",
+        );
+        assert!(
+            sync_function.contains(
+                "else if (record != 0 && (status & ARCANE_TITLE_FAVORITE_STATE_FLAG) != 0)"
+            ),
+            "packet favorite flags should only initialize rows when there is no cached click state",
+        );
+    }
+
+    #[test]
     fn title_favorite_adds_stock_separator_before_shifted_name_column() {
         let bridge = include_str!("../native/bridge.c");
         let separator_function = bridge

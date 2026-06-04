@@ -2436,12 +2436,16 @@ __declspec(dllexport) int arcane_sync_title_favorite_controls(void)
             masked_status = status & ~ARCANE_TITLE_FAVORITE_STATE_FLAG;
             title_id = record != 0 ? *(int32_t*)(record + ARCANE_TITLE_RECORD_CLIENT_ID_OFFSET) : -1;
             favorite = 0;
-            if (record != 0 && (status & ARCANE_TITLE_FAVORITE_STATE_FLAG) != 0)
+            if (arcane_title_favorite_state_lookup(title_id, &favorite))
+            {
+                /* Cached click state wins until the title window is rebuilt from a fresh packet. */
+            }
+            else if (record != 0 && (status & ARCANE_TITLE_FAVORITE_STATE_FLAG) != 0)
             {
                 favorite = 1;
                 arcane_title_favorite_state_set(title_id, 1);
             }
-            else if (!arcane_title_favorite_state_lookup(title_id, &favorite))
+            else
             {
                 favorite = 0;
             }
