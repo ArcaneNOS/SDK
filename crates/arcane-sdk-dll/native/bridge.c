@@ -273,15 +273,15 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW 0xFFFFFFFFu
 #define ARCANE_TITLE_FAVORITE_ROW_COUNT 12u
 #define ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY 512u
-#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xE4u
+#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u
 #define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT 0xCEu
+#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT 0x5Du
 #define ARCANE_TITLE_FAVORITE_FILTER_LABEL_TOP 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT 0xE1u
+#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT 0x78u
 #define ARCANE_TITLE_FAVORITE_FILTER_LABEL_BOTTOM 0x2Cu
-#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0xE4u
+#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0x49u
 #define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_TOP 0x17u
 #define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u
 #define ARCANE_TITLE_WINDOW_LEFT_PANEL_OFFSET 0xB4u
@@ -2367,7 +2367,12 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
             favorite = cached_favorite == 0 ? 1 : 0;
             arcane_title_favorite_state_set(title_id, favorite != 0 ? 1 : 0);
         }
-        return arcane_title_favorite_native_clicked(title_id, favorite);
+        if (arcane_title_favorite_native_clicked(title_id, favorite) == 0)
+        {
+            return 0;
+        }
+        arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0);
+        return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -8376,12 +8381,9 @@ static void __stdcall arcane_dispatch_title_favorite_clicked(void)
 {
     __try
     {
-        if (arcane_title_favorite_handle_click(
-                g_title_favorite_click_parent,
-                g_title_favorite_click_button) != 0)
-        {
-            (void)arcane_sync_title_favorite_controls();
-        }
+        (void)arcane_title_favorite_handle_click(
+            g_title_favorite_click_parent,
+            g_title_favorite_click_button);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {

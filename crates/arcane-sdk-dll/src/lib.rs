@@ -6534,11 +6534,11 @@ mod tests {
             "#define ARCANE_TITLE_RECORD_STATUS_OFFSET 0x18u",
             "#define ARCANE_TITLE_RECORD_DISPLAY_INDEX_OFFSET 0x1Cu",
             "#define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u",
-            "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xE4u",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u",
-            "#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0xE4u",
+            "#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0x49u",
             "#define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u",
             "ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u",
             "arcane_title_favorite_is_title_window",
@@ -6593,6 +6593,53 @@ mod tests {
                 && attach_controls.contains("ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP")
                 && attach_controls.contains("ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT"),
             "favorite controls must use the stock title-list row geometry recovered from Ghidra",
+        );
+        assert!(
+            bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u")
+                && !bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xE4u"),
+            "favorite controls must be the third stock checkbox column, not a far-right overlay",
+        );
+        assert!(
+            attach_controls.contains("ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA")
+                && attach_controls.contains("ARCANE_COMMUNITY_QUEST_BUTTON_CTOR_RVA")
+                && bridge.contains("checked_descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA)")
+                && bridge.contains("unchecked_descriptor = checked_descriptor + 8"),
+            "favorite controls must use the same generic graphic checkbox class and descriptors as the client title checkboxes",
+        );
+    }
+
+    #[test]
+    fn title_favorite_row_click_updates_clicked_checkbox_without_full_sync() {
+        let bridge = include_str!("../native/bridge.c");
+        let click_handler = bridge
+            .split("static int arcane_title_favorite_handle_click")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_handle_filter_click")
+                    .next()
+            })
+            .expect("title favorite row click handler should exist");
+        let row_dispatch = bridge
+            .split("static void __stdcall arcane_dispatch_title_favorite_clicked")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void __stdcall arcane_dispatch_title_favorite_filter_clicked")
+                    .next()
+            })
+            .expect("title favorite row dispatch should exist");
+
+        assert!(
+            click_handler.contains(
+                "arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0)"
+            ),
+            "row toggles must update the clicked checkbox directly so unchecking does not wait on a full native list refresh",
+        );
+        assert!(
+            !row_dispatch.contains("arcane_sync_title_favorite_controls"),
+            "row toggles must not run the full title-list sync on the UI click path",
         );
     }
 
