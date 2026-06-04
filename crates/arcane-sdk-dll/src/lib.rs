@@ -6543,6 +6543,12 @@ mod tests {
             "#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u",
             "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT 0x49u",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_TOP 0x1Fu",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_SIZE 0x0Fu",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_KIND 0x12u",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_ID 0x7FEAu",
+            "#define ARCANE_TITLE_FAVORITE_HEADER_ICON_DESC_PTR_RVA 0x0038F0ECu",
             "#define ARCANE_TITLE_FAVORITE_TEXT_FRAME_LEFT 0x5Eu",
             "#define ARCANE_TITLE_FAVORITE_TEXT_LAYER_LEFT 0x62u",
             "#define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u",
@@ -6581,6 +6587,78 @@ mod tests {
                 "*(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET) = masked_status"
             ),
             "favorite sync must not mutate the stock title status word; the native title refresh owns that field",
+        );
+    }
+
+    #[test]
+    fn title_favorite_adds_stock_header_icon_for_third_column() {
+        let bridge = include_str!("../native/bridge.c");
+        let header_function = bridge
+            .split("static void arcane_title_favorite_configure_header_icon")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_reflow_widget")
+                    .next()
+            })
+            .expect("title favorite header icon configuration should exist");
+        let attach_controls = bridge
+            .split("static int arcane_title_favorite_attach_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_try_attach_pending")
+                    .next()
+            })
+            .expect("title favorite attach function should exist");
+        let clear_controls = bridge
+            .split("static void arcane_title_favorite_clear_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_note_candidate")
+                    .next()
+            })
+            .expect("title favorite clear function should exist");
+
+        for token in [
+            "ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA",
+            "ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA",
+            "ARCANE_COMMUNITY_QUEST_SHORTCUT_BUTTON_SET_PRIMARY_IMAGE_RVA",
+            "ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET",
+            "ARCANE_TITLE_FAVORITE_HEADER_ICON_KIND",
+            "ARCANE_TITLE_FAVORITE_HEADER_ICON_ID",
+            "ARCANE_TITLE_FAVORITE_HEADER_ICON_DESC_PTR_RVA",
+            "arcane_title_favorite_configure_header_icon",
+        ] {
+            assert!(
+                header_function.contains(token) || attach_controls.contains(token),
+                "title favorite header icon path is missing {token}"
+            );
+        }
+        assert!(
+            header_function
+                .contains("*(uint8_t*)(icon + 0xB4) = ARCANE_TITLE_FAVORITE_HEADER_ICON_KIND")
+                && header_function
+                    .contains("*(uint16_t*)(icon + 0xB8) = ARCANE_TITLE_FAVORITE_HEADER_ICON_ID")
+                && header_function.contains(
+                    "*(uint32_t*)(icon + 0x51) = ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET"
+                ),
+            "favorite header icon must use the same field contract as the stock title header icons",
+        );
+        assert!(
+            attach_controls.contains("g_title_favorite_header_icon")
+                && attach_controls
+                    .contains("left_panel_x + ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT")
+                && attach_controls.contains("left_panel_y + ARCANE_TITLE_FAVORITE_HEADER_ICON_TOP")
+                && attach_controls.contains("ARCANE_TITLE_FAVORITE_HEADER_ICON_SIZE"),
+            "favorite attach must align the third header icon over the third checkbox column",
+        );
+        assert!(
+            bridge.contains("#define ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT 0x49u")
+                && bridge.contains("#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0x49u"),
+            "favorite header icon and row checkbox must share the same x offset",
+        );
+        assert!(
+            clear_controls.contains("g_title_favorite_header_icon = 0"),
+            "favorite header icon must be reset with the title window owner",
         );
     }
 

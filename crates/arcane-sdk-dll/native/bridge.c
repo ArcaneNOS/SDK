@@ -276,6 +276,12 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT 0x49u
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_TOP 0x1Fu
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_SIZE 0x0Fu
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_KIND 0x12u
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_ID 0x7FEAu
+#define ARCANE_TITLE_FAVORITE_HEADER_ICON_DESC_PTR_RVA 0x0038F0ECu
 #define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT 0x61u
 #define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP 0x31u
 #define ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH 0x03u
@@ -460,6 +466,7 @@ static uintptr_t g_map_boss_widget_label = 0;
 static uintptr_t g_title_favorite_owner = 0;
 static uintptr_t g_title_favorite_buttons[ARCANE_TITLE_FAVORITE_ROW_COUNT];
 static uint8_t g_title_favorite_button_active_skin[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+static uintptr_t g_title_favorite_header_icon = 0;
 static uintptr_t g_title_favorite_name_separator = 0;
 static uintptr_t g_title_favorite_click_parent = 0;
 static uintptr_t g_title_favorite_click_button = 0;
@@ -1956,6 +1963,7 @@ static void arcane_title_favorite_clear_controls(void)
 {
     memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
     memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
+    g_title_favorite_header_icon = 0;
     g_title_favorite_name_separator = 0;
     g_title_favorite_owner = 0;
 }
@@ -2123,6 +2131,45 @@ static void arcane_title_favorite_configure_separator(uintptr_t separator)
     arcane_native_set_widget_interactive(separator, 0);
 }
 
+static void arcane_title_favorite_configure_header_icon(uintptr_t icon)
+{
+    uintptr_t exe_base;
+    uintptr_t set_primary_image_fn;
+    uintptr_t descriptor;
+
+    if (icon == 0)
+    {
+        return;
+    }
+    if (!arcane_native_pointer_is_writable_object(icon, 0xB8 + sizeof(uint16_t)))
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    set_primary_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SHORTCUT_BUTTON_SET_PRIMARY_IMAGE_RVA;
+    descriptor = *(uintptr_t*)(exe_base + ARCANE_TITLE_FAVORITE_HEADER_ICON_DESC_PTR_RVA);
+    *(uint8_t*)(icon + 0xB4) = ARCANE_TITLE_FAVORITE_HEADER_ICON_KIND;
+    *(uint16_t*)(icon + 0xB8) = ARCANE_TITLE_FAVORITE_HEADER_ICON_ID;
+    *(uint32_t*)(icon + 0x51) = ARCANE_COMMUNITY_QUEST_BUTTON_IMAGE_SHEET;
+    if (descriptor != 0 && arcane_native_pointer_is_executable(set_primary_image_fn))
+    {
+        __asm
+        {
+            mov edx, descriptor
+            mov eax, icon
+            call set_primary_image_fn
+        }
+    }
+
+    arcane_native_set_widget_interactive(icon, 0);
+}
+
 static void arcane_title_favorite_reflow_widget(
     uintptr_t widget,
     int16_t left,
@@ -2208,6 +2255,7 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
     {
         memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
         memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
+        g_title_favorite_header_icon = 0;
         g_title_favorite_name_separator = 0;
         g_title_favorite_owner = title_window;
         arcane_title_favorite_state_clear();
@@ -2238,6 +2286,28 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
         if (set_visible_fn != 0)
         {
             arcane_native_set_widget_visible(set_visible_fn, g_title_favorite_name_separator, 1);
+        }
+    }
+
+    if (g_title_favorite_header_icon == 0)
+    {
+        g_title_favorite_header_icon = arcane_community_quest_construct_widget(
+            ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA,
+            ARCANE_COMMUNITY_QUEST_SLOT_CTOR_RVA,
+            title_window);
+        arcane_title_favorite_configure_header_icon(g_title_favorite_header_icon);
+    }
+    if (g_title_favorite_header_icon != 0)
+    {
+        arcane_community_quest_set_bounds(
+            g_title_favorite_header_icon,
+            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT),
+            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_HEADER_ICON_TOP),
+            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_HEADER_ICON_LEFT + ARCANE_TITLE_FAVORITE_HEADER_ICON_SIZE),
+            (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_HEADER_ICON_TOP + ARCANE_TITLE_FAVORITE_HEADER_ICON_SIZE));
+        if (set_visible_fn != 0)
+        {
+            arcane_native_set_widget_visible(set_visible_fn, g_title_favorite_header_icon, 1);
         }
     }
 
