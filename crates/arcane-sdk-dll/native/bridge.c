@@ -273,15 +273,15 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW 0xFFFFFFFFu
 #define ARCANE_TITLE_FAVORITE_ROW_COUNT 12u
 #define ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY 512u
-#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xFCu
+#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xE4u
 #define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u
 #define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT 0xDAu
+#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_LEFT 0xCEu
 #define ARCANE_TITLE_FAVORITE_FILTER_LABEL_TOP 0x18u
-#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT 0xFAu
+#define ARCANE_TITLE_FAVORITE_FILTER_LABEL_RIGHT 0xE1u
 #define ARCANE_TITLE_FAVORITE_FILTER_LABEL_BOTTOM 0x2Cu
-#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0xFCu
+#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0xE4u
 #define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_TOP 0x17u
 #define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u
 #define ARCANE_TITLE_WINDOW_LEFT_PANEL_OFFSET 0xB4u
@@ -2013,10 +2013,10 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
     }
 
     *(uint8_t*)(button + 0xE0) = 1;
-    *(uintptr_t*)(button + 0xDC) = title_window;
-    *(uintptr_t*)(button + 0xD8) = (uintptr_t)arcane_title_favorite_button_click_handler;
-    *(uintptr_t*)(button + 0xD4) = title_window;
-    *(uintptr_t*)(button + 0xD0) = (uintptr_t)arcane_title_favorite_button_click_handler;
+    *(uintptr_t*)(button + 0xDC) = 0;
+    *(uintptr_t*)(button + 0xD8) = 0;
+    *(uintptr_t*)(button + 0xD4) = 0;
+    *(uintptr_t*)(button + 0xD0) = 0;
     *(uintptr_t*)(button + 0xBC) = title_window;
     *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_title_favorite_button_click_handler;
     *(uint32_t*)(button + 0x60) = row_index;
@@ -2076,10 +2076,10 @@ static void arcane_title_favorite_configure_filter_button(uintptr_t button, uint
     }
 
     *(uint8_t*)(button + 0xE0) = 1;
-    *(uintptr_t*)(button + 0xDC) = title_window;
-    *(uintptr_t*)(button + 0xD8) = (uintptr_t)arcane_title_favorite_filter_button_click_handler;
-    *(uintptr_t*)(button + 0xD4) = title_window;
-    *(uintptr_t*)(button + 0xD0) = (uintptr_t)arcane_title_favorite_filter_button_click_handler;
+    *(uintptr_t*)(button + 0xDC) = 0;
+    *(uintptr_t*)(button + 0xD8) = 0;
+    *(uintptr_t*)(button + 0xD4) = 0;
+    *(uintptr_t*)(button + 0xD0) = 0;
     *(uintptr_t*)(button + 0xBC) = title_window;
     *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_title_favorite_filter_button_click_handler;
     *(uint8_t*)(button + 0xCA) = 0;

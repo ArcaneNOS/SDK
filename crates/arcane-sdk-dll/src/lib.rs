@@ -110,6 +110,7 @@ const CONFIG_DAT_FILE_NAME: &str = "Config.dat";
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
+const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
@@ -1291,15 +1292,48 @@ fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
 #[derive(Default)]
 struct TitleFavoriteNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    last_sync_ms: AtomicU64,
 }
 
 impl TitleFavoriteNativeRuntimeState {
     fn replace(&self, gateway: ClientPacketGateway) {
         self.gateway.replace(gateway);
+        self.last_sync_ms.store(0, Ordering::Release);
     }
 
     fn clear(&self) {
         self.gateway.clear();
+        self.last_sync_ms.store(0, Ordering::Release);
+    }
+
+    fn poll_sync(&self) {
+        if !self.should_sync_at(sdk_monotonic_millis()) {
+            return;
+        }
+
+        unsafe {
+            let _ = arcane_sync_title_favorite_controls();
+        }
+    }
+
+    fn should_sync_at(&self, now_ms: u64) -> bool {
+        let mut last = self.last_sync_ms.load(Ordering::Acquire);
+        loop {
+            if last != 0 && now_ms.saturating_sub(last) < TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS
+            {
+                return false;
+            }
+
+            match self.last_sync_ms.compare_exchange_weak(
+                last,
+                now_ms,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => last = observed,
+            }
+        }
     }
 
     fn set_favorite(&self, title_id: i32, favorite: bool) -> bool {
@@ -3235,9 +3269,7 @@ unsafe extern "system" fn arcane_thread_message_filter(
         COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
         STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
-        unsafe {
-            let _ = arcane_sync_title_favorite_controls();
-        }
+        TITLE_FAVORITE_NATIVE_RUNTIME.poll_sync();
         PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
@@ -6502,7 +6534,12 @@ mod tests {
             "#define ARCANE_TITLE_RECORD_STATUS_OFFSET 0x18u",
             "#define ARCANE_TITLE_RECORD_DISPLAY_INDEX_OFFSET 0x1Cu",
             "#define ARCANE_TITLE_FAVORITE_STATE_FLAG 0x08u",
-            "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xFCu",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_LEFT 0xE4u",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_SIZE 0x0Fu",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP 0x36u",
+            "#define ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT 0x18u",
+            "#define ARCANE_TITLE_FAVORITE_FILTER_BUTTON_LEFT 0xE4u",
+            "#define ARCANE_TITLE_FAVORITE_CHECK_DESC_PTR_RVA 0x0038D168u",
             "ARCANE_TITLE_LIST_GET_RVA 0x0001CCF4u",
             "arcane_title_favorite_is_title_window",
             "arcane_title_favorite_note_candidate",
@@ -6532,6 +6569,81 @@ mod tests {
                 ),
             "favorite controls must track favorite flags but leave stock title status values valid",
         );
+    }
+
+    #[test]
+    fn title_favorite_controls_use_stock_checkbox_geometry() {
+        let bridge = include_str!("../native/bridge.c");
+        let attach_controls = bridge
+            .split("static int arcane_title_favorite_attach_controls")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_try_attach_pending")
+                    .next()
+            })
+            .expect("title favorite attach function should exist");
+
+        assert!(
+            attach_controls.contains("left_panel_x + ARCANE_TITLE_FAVORITE_BUTTON_LEFT")
+                && attach_controls.contains("left_panel_y + ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP"),
+            "favorite controls must use the same left-panel-relative frame as the stock title checkboxes",
+        );
+        assert!(
+            attach_controls.contains("ARCANE_TITLE_FAVORITE_BUTTON_LEFT")
+                && attach_controls.contains("ARCANE_TITLE_FAVORITE_BUTTON_ROW_TOP")
+                && attach_controls.contains("ARCANE_TITLE_FAVORITE_BUTTON_ROW_HEIGHT"),
+            "favorite controls must use the stock title-list row geometry recovered from Ghidra",
+        );
+    }
+
+    #[test]
+    fn title_favorite_buttons_only_handle_release_clicks() {
+        let bridge = include_str!("../native/bridge.c");
+        let row_configure = bridge
+            .split("static void arcane_title_favorite_configure_button")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_configure_filter_button")
+                    .next()
+            })
+            .expect("title favorite row button configuration should exist");
+        let filter_configure = bridge
+            .split("static void arcane_title_favorite_configure_filter_button")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic int arcane_title_favorite_attach_controls")
+                    .next()
+            })
+            .expect("title favorite filter button configuration should exist");
+
+        for (name, function, handler) in [
+            (
+                "row favorite",
+                row_configure,
+                "arcane_title_favorite_button_click_handler",
+            ),
+            (
+                "favorite filter",
+                filter_configure,
+                "arcane_title_favorite_filter_button_click_handler",
+            ),
+        ] {
+            assert!(
+                function.contains(&format!("*(uintptr_t*)(button + 0xBC) = title_window"))
+                    && function.contains(&format!(
+                        "*(uintptr_t*)(button + 0xB8) = (uintptr_t){handler}"
+                    )),
+                "{name} must use the title-window button release callback contract",
+            );
+            assert!(
+                !function.contains(&format!(
+                    "*(uintptr_t*)(button + 0xD8) = (uintptr_t){handler}"
+                )) && !function.contains(&format!(
+                    "*(uintptr_t*)(button + 0xD0) = (uintptr_t){handler}"
+                )),
+                "{name} must not bind hover/down callbacks because that toggles while hovering",
+            );
+        }
     }
 
     #[test]
@@ -6584,7 +6696,8 @@ mod tests {
 
         assert!(
             production.contains("fn arcane_sync_title_favorite_controls() -> i32;")
-                && production.contains("let _ = arcane_sync_title_favorite_controls();")
+                && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.poll_sync();")
+                && production.contains("TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS")
                 && production.contains("fn arcane_install_title_window_ctor_hook")
                 && production.contains("TitleWindowCreateCallsite")
                 && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone())")
