@@ -2231,9 +2231,9 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
     {
         arcane_community_quest_set_bounds(
             g_title_favorite_name_separator,
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT),
+            (int16_t)ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT,
             (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP),
-            (int16_t)(left_panel_x + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH),
+            (int16_t)(ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH),
             (int16_t)(left_panel_y + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_TOP + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_HEIGHT));
         if (set_visible_fn != 0)
         {
@@ -2370,7 +2370,6 @@ __declspec(dllexport) int arcane_sync_title_favorite_controls(void)
             {
                 favorite = 1;
                 arcane_title_favorite_state_set(title_id, 1);
-                *(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET) = masked_status;
             }
             else if (!arcane_title_favorite_state_lookup(title_id, &favorite))
             {
@@ -2443,7 +2442,6 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
         {
             return 0;
         }
-        arcane_title_favorite_apply_button_skin(button, 1);
         arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0);
         return 1;
     }

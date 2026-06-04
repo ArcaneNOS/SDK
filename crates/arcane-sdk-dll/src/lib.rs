@@ -6573,11 +6573,14 @@ mod tests {
             bridge.contains("*(int32_t*)(button + 0x60) = display_index")
                 && bridge.contains("visible = (masked_status & 1u) != 0 ? 1 : 0")
                 && bridge.contains("status & ARCANE_TITLE_FAVORITE_STATE_FLAG")
-                && bridge.contains("masked_status = status & ~ARCANE_TITLE_FAVORITE_STATE_FLAG")
-                && bridge.contains(
-                    "*(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET) = masked_status"
-                ),
-            "favorite controls must track favorite flags but leave stock title status values valid",
+                && bridge.contains("masked_status = status & ~ARCANE_TITLE_FAVORITE_STATE_FLAG"),
+            "favorite controls must track favorite flags while reading stock title status values",
+        );
+        assert!(
+            !bridge.contains(
+                "*(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET) = masked_status"
+            ),
+            "favorite sync must not mutate the stock title status word; the native title refresh owns that field",
         );
     }
 
@@ -6695,6 +6698,11 @@ mod tests {
                 && attach_controls.contains("ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT"),
             "favorite attach must create the third stock separator between favorite and title name",
         );
+        assert!(
+            attach_controls.contains("g_title_favorite_name_separator,\n            (int16_t)ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT")
+                && attach_controls.contains("ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_LEFT + ARCANE_TITLE_FAVORITE_NAME_SEPARATOR_WIDTH"),
+            "the third separator must use the same absolute title-window X coordinate model as the stock 0x26/0x43 separators",
+        );
     }
 
     #[test]
@@ -6791,6 +6799,10 @@ mod tests {
         assert!(
             !row_dispatch.contains("arcane_sync_title_favorite_controls"),
             "row toggles must not run the full title-list sync on the UI click path",
+        );
+        assert!(
+            !click_handler.contains("arcane_title_favorite_apply_button_skin(button, 1)"),
+            "row toggles must not re-skin the checkbox while the client is processing hover/release state",
         );
     }
 
