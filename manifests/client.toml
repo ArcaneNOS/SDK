@@ -107,6 +107,28 @@ deref_depth = 0
 ghidra_func = "FUN_0065124c"
 offset_in_func = 23744
 
+[symbols.TitleWindowRefreshCallsiteReset]
+resolved_va = 0x00668DDB
+deref_depth = 0
+ghidra_func = "FUN_00668d8c"
+offset_in_func = 79
+
+[symbols.TitleWindowRefreshCallsitePopulate]
+resolved_va = 0x00668F10
+deref_depth = 0
+ghidra_func = "FUN_00668df0"
+offset_in_func = 288
+
+[symbols.TitleWindowRefreshCallsiteScroll]
+resolved_va = 0x00669780
+deref_depth = 0
+
+[symbols.TitleWindowRefreshCallsitePacketUpdate]
+resolved_va = 0x0066A017
+deref_depth = 0
+ghidra_func = "FUN_00669ef0"
+offset_in_func = 295
+
 [symbols.CharInfoRightPanelX]
 resolved_va = 0x00651593
 deref_depth = 0
