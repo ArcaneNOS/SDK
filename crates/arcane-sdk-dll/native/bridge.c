@@ -6997,25 +6997,6 @@ __declspec(dllexport) int arcane_set_gold_eater_highlight_index(uint32_t reward_
     }
 }
 
-__declspec(dllexport) int arcane_set_gold_eater_visual_highlight_index(uint32_t reward_index)
-{
-    __try
-    {
-        if (reward_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
-        {
-            arcane_gold_eater_set_wheel_highlight(ARCANE_GOLD_EATER_NO_REWARD_INDEX);
-            return 1;
-        }
-
-        arcane_gold_eater_set_wheel_highlight(reward_index);
-        return 1;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return 0;
-    }
-}
-
 __declspec(dllexport) int arcane_set_gold_eater_status(const char* status)
 {
     __try
