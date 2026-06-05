@@ -266,8 +266,8 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D2838u
 #define ARCANE_GOLD_EATER_WINDOW_LEFT 120
 #define ARCANE_GOLD_EATER_WINDOW_TOP 55
-#define ARCANE_GOLD_EATER_WINDOW_WIDTH 380
-#define ARCANE_GOLD_EATER_WINDOW_HEIGHT 395
+#define ARCANE_GOLD_EATER_WINDOW_WIDTH 440
+#define ARCANE_GOLD_EATER_WINDOW_HEIGHT 430
 #define ARCANE_GOLD_EATER_WINDOW_DRAG_HEIGHT 28
 #define ARCANE_GOLD_EATER_REWARD_COUNT 10u
 #define ARCANE_GOLD_EATER_NO_REWARD_INDEX 0xFFFFFFFFu
@@ -275,13 +275,13 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_GOLD_EATER_WHEEL_SHEET 0x5F00010Cu
 #define ARCANE_GOLD_EATER_WHEEL_CLEAR_SHEET 0x5F000138u
 #define ARCANE_GOLD_EATER_WHEEL_HIGHLIGHT_SHEET_BASE 0x5F000110u
-#define ARCANE_GOLD_EATER_WHEEL_LEFT 22
-#define ARCANE_GOLD_EATER_WHEEL_TOP 26
+#define ARCANE_GOLD_EATER_WHEEL_LEFT 52
+#define ARCANE_GOLD_EATER_WHEEL_TOP 50
 #define ARCANE_GOLD_EATER_WHEEL_SIZE 320
-#define ARCANE_GOLD_EATER_SPIN_LEFT 118
-#define ARCANE_GOLD_EATER_SPIN_TOP 122
-#define ARCANE_GOLD_EATER_SPIN_RIGHT 246
-#define ARCANE_GOLD_EATER_SPIN_BOTTOM 250
+#define ARCANE_GOLD_EATER_SPIN_LEFT 148
+#define ARCANE_GOLD_EATER_SPIN_TOP 146
+#define ARCANE_GOLD_EATER_SPIN_RIGHT 276
+#define ARCANE_GOLD_EATER_SPIN_BOTTOM 274
 static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
@@ -423,6 +423,10 @@ static uintptr_t g_gold_eater_status_label = 0;
 static uintptr_t g_gold_eater_cost_label = 0;
 static uint32_t g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
 static ArcaneGoldEaterRewardSlot g_gold_eater_rewards[ARCANE_GOLD_EATER_REWARD_COUNT];
+static const int16_t g_gold_eater_reward_positions[ARCANE_GOLD_EATER_REWARD_COUNT][2] = {
+    {195, 90}, {256, 110}, {293, 161}, {293, 225}, {256, 276},
+    {195, 296}, {135, 276}, {97, 225}, {97, 161}, {135, 110}
+};
 static const uint16_t g_gold_eater_wheel_image_descriptor[4] = {
     0,
     0,
@@ -4446,10 +4450,6 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
     int16_t window_top;
     int16_t window_right;
     int16_t window_bottom;
-    static const int16_t reward_positions[ARCANE_GOLD_EATER_REWARD_COUNT][2] = {
-        {165, 67}, {225, 87}, {262, 138}, {262, 201}, {225, 252},
-        {165, 271}, {105, 252}, {68, 201}, {68, 138}, {105, 87}
-    };
 
     if (root_widget == 0)
     {
@@ -4535,11 +4535,11 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
     g_gold_eater_status_label = 0;
     g_gold_eater_cost_label = arcane_community_quest_create_label(
         g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
-        16,
-        10,
-        350,
-        28,
-        0xFFFFD46Au,
+        ARCANE_GOLD_EATER_WHEEL_LEFT,
+        15,
+        ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,
+        34,
+        0xFFFFFFFFu,
         "");
 
     g_gold_eater_wheel_base_panel = arcane_gold_eater_create_image_panel(
@@ -4577,8 +4577,8 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
 
     for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
     {
-        int16_t left = reward_positions[reward_index][0];
-        int16_t top = reward_positions[reward_index][1];
+        int16_t left = g_gold_eater_reward_positions[reward_index][0];
+        int16_t top = g_gold_eater_reward_positions[reward_index][1];
         g_gold_eater_rewards[reward_index].slice_panel = 0;
         g_gold_eater_rewards[reward_index].slot = arcane_community_quest_create_reward_slot(
             g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
@@ -5644,6 +5644,25 @@ __declspec(dllexport) int arcane_set_gold_eater_highlight_index(uint32_t reward_
             return 0;
         }
         arcane_gold_eater_set_reward_highlight(reward_index);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_set_gold_eater_visual_highlight_index(uint32_t reward_index)
+{
+    __try
+    {
+        if (reward_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
+        {
+            arcane_gold_eater_set_wheel_highlight(ARCANE_GOLD_EATER_NO_REWARD_INDEX);
+            return 1;
+        }
+
+        arcane_gold_eater_set_wheel_highlight(reward_index);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
