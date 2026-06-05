@@ -41,3 +41,6 @@
 **/*.Build.CppClean.log
 **/target/
 /scripts/modding
+!/scripts/modding/
+/scripts/modding/*
+!/scripts/modding/patch_title_favorite_header_star.py

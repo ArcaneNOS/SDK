@@ -76,7 +76,9 @@ impl Feature for RaidBoxDropFeature {
                 match RaidBoxDropSnapshot::decode(packet) {
                     Ok(snapshot) => self.state.replace(snapshot),
                     Err(error) => {
-                        log::warn!("Raid box drop feature ignored malformed rbxdrop packet: {error:#}")
+                        log::warn!(
+                            "Raid box drop feature ignored malformed rbxdrop packet: {error:#}"
+                        )
                     }
                 }
             }

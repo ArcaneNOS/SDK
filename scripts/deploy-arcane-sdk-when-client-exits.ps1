@@ -60,12 +60,18 @@ function Assert-ExistingFile {
     return Get-Item -LiteralPath $Path
 }
 
-Write-DeployLog 'Waiting for localhost.exe to exit before deploying Arcane SDK artifacts.'
+function Wait-ForClientExit {
+    Write-DeployLog 'Waiting for localhost.exe/NostaleClientX.exe to exit before deploying Arcane SDK artifacts.'
 
-while (Get-Process localhost -ErrorAction SilentlyContinue) {
-    Start-Sleep -Milliseconds 750
+    while (
+        (Get-Process localhost -ErrorAction SilentlyContinue) -or
+        (Get-Process NostaleClientX -ErrorAction SilentlyContinue)
+    ) {
+        Start-Sleep -Milliseconds 750
+    }
 }
 
+Wait-ForClientExit
 Start-Sleep -Milliseconds 500
 
 foreach ($item in $copies) {

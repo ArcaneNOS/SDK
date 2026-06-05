@@ -82,6 +82,15 @@ const SYMBOL_CHAR_CREATE_SELECTION_REQUIREMENT_PATCH: &[u8] = &[
     0xCF, 0xD6, 0xF2, 0xAD, 0xB7, 0x44, 0x7D, 0x02, 0x3C, 0xC4, 0xE9, 0x82, 0x94, 0xA9, 0x60, 0x72,
     0x02, 0x2A, 0xC4,
 ];
+const SYMBOL_CHAR_CREATE_SPECIAL_CLASS_UNLOCK_PATCH: &[u8] = &[
+    0xD5, 0x81, 0xAD, 0x5D, 0x41, 0x17, 0x1D, 0x3A, 0xCA, 0xF4, 0xA7, 0xA7, 0x4F, 0x6E, 0x09, 0x22,
+    0xCA, 0xFA, 0xF0, 0x9E, 0xA1, 0x46, 0x5D, 0x05, 0x22, 0xCE, 0xE7, 0x8C, 0xAA, 0xBC, 0x44, 0x70,
+    0x1E,
+];
+const CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW: [u8; 9] =
+    [0x80, 0xBE, 0x6C, 0x01, 0x00, 0x00, 0x00, 0x74, 0x67];
+const CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW: [u8; 9] =
+    [0x80, 0xBE, 0x6C, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90];
 const CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW: [u8; 24] = [
     0x6A, 0x01, 0x6A, 0x00, 0x6A, 0x00, 0x8D, 0x45, 0xF8, 0x50, 0xC7, 0x45, 0xF0, 0x50, 0x00, 0x00,
     0x00, 0xC6, 0x45, 0xF4, 0x00, 0x8D, 0x55, 0xF0,
@@ -363,6 +372,12 @@ pub struct CharacterCreationRequirementPatchResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterCreationClassButtonPatchResult {
+    pub patched_count: usize,
+    pub already_patched_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpgradeGuriBarDurationPatchResult {
     pub patched_count: usize,
     pub already_patched_count: usize,
@@ -599,6 +614,37 @@ impl CharacterCreationBindings {
             patched_count,
             already_patched_count,
         })
+    }
+
+    pub fn patch_special_class_button_unlocked(
+        &self,
+    ) -> Option<CharacterCreationClassButtonPatchResult> {
+        const PATCH: ExactBytePatch = ExactBytePatch {
+            symbol: SYMBOL_CHAR_CREATE_SPECIAL_CLASS_UNLOCK_PATCH,
+            expected: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW,
+            desired: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW,
+            scan_expected_window: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW,
+            scan_desired_window: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW,
+            scan_patch_offset: 0,
+        };
+
+        let (address, state) = self.resolve_exact_patch_address(PATCH)?;
+        match state {
+            ExactBytePatchState::Patch => {
+                if !unsafe { patch_memory(address, PATCH.desired) } {
+                    return None;
+                }
+
+                Some(CharacterCreationClassButtonPatchResult {
+                    patched_count: 1,
+                    already_patched_count: 0,
+                })
+            }
+            ExactBytePatchState::AlreadyPatched => Some(CharacterCreationClassButtonPatchResult {
+                patched_count: 0,
+                already_patched_count: 1,
+            }),
+        }
     }
 
     fn patch_utf16_literal(
@@ -1763,6 +1809,15 @@ fn i16_from_i32(value: i32) -> Option<i16> {
 mod companion_skill_bar_tests {
     use super::{CompanionSkillGridMetrics, WidgetBorder, merged_left_columns_layout};
 
+    fn production_source() -> String {
+        let source = include_str!("ui.rs");
+        source
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(source)
+            .replace("\r\n", "\n")
+    }
+
     #[test]
     fn companion_skill_bar_merge_expands_main_bar_left_for_pet_and_partner_columns() {
         let main = WidgetBorder {
@@ -1893,11 +1948,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_keeps_reparent_and_label_sync_idempotent() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
         assert!(
             production_source.contains("child_count_in_list"),
             "reparenting must inspect the target list before removing/appending companion widgets",
@@ -1919,11 +1970,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_uses_explicit_pet_and_partner_label_modes() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
 
         assert!(
             production_source.contains("enum CompanionSkillLabelMode"),
@@ -1948,11 +1995,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_does_not_double_shift_main_shortcut_edit_labels() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
 
         assert!(
             production_source.contains("is_main_shortcut_edit_label_overlay"),
@@ -1978,11 +2021,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_grows_main_shortcut_label_overlay_to_full_bar_height() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
         let sync_function = production_source
             .split("fn sync_main_shortcut_edit_label_overlays(")
             .nth(1)
@@ -1997,11 +2036,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_keeps_empty_companion_columns_visible() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
 
         assert!(
             production_source.contains("pub struct CompanionSkillSlotActivity")
@@ -2030,11 +2065,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_does_not_depend_on_transient_companion_dimensions() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
         let sync_function = production_source
             .split("pub fn sync_merged_layout(&self) -> Option<CompanionSkillBarLayoutResult> {")
             .nth(1)
@@ -2057,11 +2088,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_uses_fixed_stock_slot_pointers_and_clears_inactive_icons() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
 
         assert!(
             production_source.contains("COMPANION_SKILL_SLOT_WIDGETS_OFFSET: usize = 0xCC"),
@@ -2083,11 +2110,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_preserves_live_base_partner_skill_slots() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
         let slot_sync = production_source
             .split("for (index, child) in skill_slots.into_iter().enumerate()")
             .nth(1)
@@ -2110,11 +2133,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_repairs_no_sp_partner_quickslot_action_kind() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
         let slot_sync = production_source
             .split("for (index, child) in skill_slots.into_iter().enumerate()")
             .nth(1)
@@ -2147,11 +2166,7 @@ mod companion_skill_bar_tests {
 
     #[test]
     fn companion_skill_bar_merge_preserves_no_sp_partner_cast_ids_for_skill_info() {
-        let source = include_str!("ui.rs");
-        let production_source = source
-            .split("\n#[cfg(test)]\nmod companion_skill_bar_tests")
-            .next()
-            .unwrap_or(source);
+        let production_source = production_source();
 
         assert!(
             !production_source.contains("TNT_QUICK_SLOT_PARTNER_SKILL_SLOT_OFFSET"),
@@ -4660,7 +4675,11 @@ mod tests {
     }
 
     #[test]
-    fn character_creation_requirement_patch_rewrites_ctor_martial_threshold_to_56() {
+    fn character_creation_requirement_patch_keeps_ctor_martial_creation_level_at_56() {
+        assert_eq!(
+            &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_DESIRED_WINDOW[13..17],
+            &[0x38, 0x00, 0x00, 0x00]
+        );
         let patch = ExactBytePatch {
             symbol: &[],
             expected: &CHAR_CREATE_CTOR_MARTIAL_REQUIREMENT_EXPECTED_WINDOW,
@@ -4695,7 +4714,14 @@ mod tests {
     }
 
     #[test]
-    fn character_creation_requirement_patch_rewrites_selection_thresholds_to_56() {
+    fn character_creation_requirement_patch_keeps_selection_creation_levels_at_56() {
+        for range in [3..7, 10..14, 27..31, 34..38] {
+            assert_eq!(
+                &CHAR_CREATE_SELECTION_REQUIREMENT_DESIRED_WINDOW[range],
+                &[0x38, 0x00, 0x00, 0x00]
+            );
+        }
+
         let patch = ExactBytePatch {
             symbol: &[],
             expected: &CHAR_CREATE_SELECTION_REQUIREMENT_EXPECTED_WINDOW,
@@ -4744,6 +4770,68 @@ mod tests {
         assert!(
             !function.contains("symbol: &[]"),
             "character creation requirement patches should resolve by manifest symbol before falling back to full-image scans"
+        );
+    }
+
+    #[test]
+    fn character_creation_special_class_button_patch_forces_stock_unlocked_branch() {
+        assert_eq!(
+            CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW,
+            [0x80, 0xBE, 0x6C, 0x01, 0x00, 0x00, 0x00, 0x74, 0x67]
+        );
+        assert_eq!(
+            CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW,
+            [0x80, 0xBE, 0x6C, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90]
+        );
+        assert!(
+            !CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW
+                .windows(4)
+                .any(|window| window == [0x08, 0x01, 0x00, 0x5F])
+                && !CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW
+                    .windows(4)
+                    .any(|window| window == [0x0A, 0x01, 0x00, 0x5F]),
+            "the special class unlock must only force the stock unlocked branch, not rewrite class button art templates",
+        );
+
+        let patch = ExactBytePatch {
+            symbol: &[],
+            expected: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW,
+            desired: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW,
+            scan_expected_window: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW,
+            scan_desired_window: &CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW,
+            scan_patch_offset: 0,
+        };
+        let mut image = vec![0x90; 16];
+        let expected_offset = image.len();
+        image.extend_from_slice(&CHAR_CREATE_SPECIAL_CLASS_UNLOCK_EXPECTED_WINDOW);
+
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::Patch))
+        );
+
+        let mut image = vec![0x90; 16];
+        image.extend_from_slice(&CHAR_CREATE_SPECIAL_CLASS_UNLOCK_DESIRED_WINDOW);
+        assert_eq!(
+            find_exact_byte_patch_window(&image, patch),
+            Some((expected_offset, ExactBytePatchState::AlreadyPatched))
+        );
+    }
+
+    #[test]
+    fn character_creation_special_class_button_patch_uses_manifest_symbol() {
+        let source = include_str!("ui.rs");
+        let production_source = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let function = production_source
+            .split("pub fn patch_special_class_button_unlocked")
+            .nth(1)
+            .and_then(|tail| tail.split("fn patch_utf16_literal").next())
+            .expect("patch_special_class_button_unlocked should exist");
+
+        assert!(function.contains("SYMBOL_CHAR_CREATE_SPECIAL_CLASS_UNLOCK_PATCH"));
+        assert!(
+            !function.contains("symbol: &[]"),
+            "special class button unlock patch should resolve by manifest symbol before falling back to full-image scans"
         );
     }
 

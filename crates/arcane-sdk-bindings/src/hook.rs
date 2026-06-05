@@ -24,8 +24,6 @@ type NativePacketCallFn = unsafe extern "C" fn(
 ) -> i32;
 type NativeMotionListPushBackFn = unsafe extern "C" fn(list: *mut c_void, item: *mut c_void) -> i32;
 type NativeEmoteActivateFn = unsafe extern "C" fn(local_id: u8) -> i32;
-type NativeResolveCompanionSkillFn =
-    unsafe extern "C" fn(resolve_addr: *mut c_void, mode: i32, skill_id: i32) -> *mut c_void;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NativeBridgeError {
@@ -143,67 +141,6 @@ impl ClientPacketGateway {
     }
 }
 
-/// Partner SP skill auto-cast ("green dot") accessor. Resolves a partner skill struct by id through
-/// the client's skill registry (manifest symbol `PartnerSkillResolver` = `FUN_006e72a8`, mode 2) and
-/// reads/writes the auto-cast flag at `+0x91`. The struct lives in the client's own heap and the SDK
-/// runs in-process, so the resolved pointer is directly addressable. Returns/acts only when the
-/// skill is currently registered (e.g. an SP partner is summoned). See memory
-/// partner-skill-autocast-greendot.
-#[derive(Debug, Clone)]
-pub struct PartnerAutoCastAccessor {
-    resolve_address: usize,
-}
-
-impl PartnerAutoCastAccessor {
-    const PARTNER_SKILL_LIST_MODE: i32 = 2;
-    const AUTO_CAST_FLAG_OFFSET: usize = 0x91;
-
-    pub fn from_client(client: &VerifiedClient) -> Option<Self> {
-        let resolve_address = client.resolve_symbol("PartnerSkillResolver")?;
-        Some(Self { resolve_address })
-    }
-
-    fn resolve_struct(&self, skill_id: i32) -> Option<usize> {
-        let resolve = resolve_native_companion_skill().ok()?;
-        let ptr = unsafe {
-            resolve(
-                self.resolve_address as *mut c_void,
-                Self::PARTNER_SKILL_LIST_MODE,
-                skill_id,
-            )
-        };
-        if ptr.is_null() {
-            None
-        } else {
-            Some(ptr as usize)
-        }
-    }
-
-    /// Reads the live auto-cast flag for `skill_id`. `None` if the skill is not registered.
-    pub fn read(&self, skill_id: i32) -> Option<bool> {
-        let base = self.resolve_struct(skill_id)?;
-        let value =
-            unsafe { core::ptr::read_volatile((base + Self::AUTO_CAST_FLAG_OFFSET) as *const u8) };
-        Some(value != 0)
-    }
-
-    /// Writes the auto-cast flag for `skill_id` (1 = on, 0 = off). Returns `false` if the skill is
-    /// not currently registered. The auto-cast loop and the green-dot render both treat any non-zero
-    /// value as "on", so 0/1 is faithful.
-    pub fn write(&self, skill_id: i32, on: bool) -> bool {
-        let Some(base) = self.resolve_struct(skill_id) else {
-            return false;
-        };
-        unsafe {
-            core::ptr::write_volatile(
-                (base + Self::AUTO_CAST_FLAG_OFFSET) as *mut u8,
-                u8::from(on),
-            );
-        }
-        true
-    }
-}
-
 pub fn push_motion_list_item(
     list_address: usize,
     item_address: usize,
@@ -302,15 +239,6 @@ fn resolve_native_emote_activate() -> Result<NativeEmoteActivateFn, NativeBridge
         std::mem::transmute(resolve_export(
             b"arcane_activate_native_emote\0",
             "arcane_activate_native_emote",
-        )?)
-    })
-}
-
-fn resolve_native_companion_skill() -> Result<NativeResolveCompanionSkillFn, NativeBridgeError> {
-    Ok(unsafe {
-        std::mem::transmute(resolve_export(
-            b"arcane_resolve_companion_skill\0",
-            "arcane_resolve_companion_skill",
         )?)
     })
 }
