@@ -1292,21 +1292,38 @@ fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
 #[derive(Default)]
 struct TitleFavoriteNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     last_sync_ms: AtomicU64,
+    last_character_id: AtomicI32,
 }
 
 impl TitleFavoriteNativeRuntimeState {
-    fn replace(&self, gateway: ClientPacketGateway) {
+    fn replace(&self, gateway: ClientPacketGateway, player_state: Option<PlayerCharacterState>) {
         self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
         self.last_sync_ms.store(0, Ordering::Release);
+        self.last_character_id.store(i32::MIN, Ordering::Release);
+        let _ = self.sync_character_scope();
     }
 
     fn clear(&self) {
         self.gateway.clear();
+        self.player_state.clear();
         self.last_sync_ms.store(0, Ordering::Release);
+        self.last_character_id.store(i32::MIN, Ordering::Release);
+        unsafe {
+            arcane_set_title_favorite_character_id(0);
+        }
     }
 
     fn poll_sync(&self) {
+        if !self.sync_character_scope() {
+            return;
+        }
         if !self.should_sync_at(sdk_monotonic_millis()) {
             return;
         }
@@ -1336,7 +1353,28 @@ impl TitleFavoriteNativeRuntimeState {
         }
     }
 
+    fn sync_character_scope(&self) -> bool {
+        let character_id = if let Some(player_state) = self.player_state.get() {
+            player_state.refresh();
+            player_state.snapshot().character_id.unwrap_or(0)
+        } else {
+            0
+        };
+
+        if self.last_character_id.swap(character_id, Ordering::AcqRel) != character_id {
+            unsafe {
+                arcane_set_title_favorite_character_id(character_id);
+            }
+            self.last_sync_ms.store(0, Ordering::Release);
+        }
+
+        character_id > 0
+    }
+
     fn set_favorite(&self, title_id: i32, favorite: bool) -> bool {
+        if !self.sync_character_scope() {
+            return false;
+        }
         let Some(gateway) = self.gateway.get() else {
             return false;
         };
@@ -1347,6 +1385,9 @@ impl TitleFavoriteNativeRuntimeState {
     }
 
     fn set_favorites_only(&self, favorites_only: bool) -> bool {
+        if !self.sync_character_scope() {
+            return false;
+        }
         let Some(gateway) = self.gateway.get() else {
             return false;
         };
@@ -2784,6 +2825,7 @@ unsafe extern "C" {
     fn arcane_handle_status_timer_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_sync_title_favorite_controls() -> i32;
+    fn arcane_set_title_favorite_character_id(character_id: i32);
     fn arcane_set_raid_box_drop_window_visible(visible: i32) -> i32;
     fn arcane_hide_existing_raid_box_drop_window() -> i32;
     fn arcane_clear_raid_box_drop_window_rows() -> i32;
@@ -4049,7 +4091,7 @@ impl ArcaneHost {
         if let Some(gateway) = packet_gateway.clone() {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
-            TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone());
+            TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
@@ -6837,6 +6879,34 @@ mod tests {
     }
 
     #[test]
+    fn title_favorite_cached_click_state_is_scoped_to_active_character() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            production.contains("player_state: RuntimeSnapshotCell<PlayerCharacterState>")
+                && production.contains(
+                    "TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone())"
+                )
+                && production.contains("fn sync_character_scope(&self) -> bool")
+                && production.contains("arcane_set_title_favorite_character_id(character_id)"),
+            "title favorite runtime must publish the active player character id into native state",
+        );
+        assert!(
+            bridge.contains("static int32_t g_title_favorite_character_id = 0;")
+                && bridge.contains("static int32_t g_title_favorite_state_character_id = 0;")
+                && bridge.contains(
+                    "__declspec(dllexport) void arcane_set_title_favorite_character_id(int32_t character_id)"
+                )
+                && bridge.contains(
+                    "if (g_title_favorite_state_character_id != g_title_favorite_character_id)"
+                )
+                && bridge.contains("arcane_title_favorite_state_clear();"),
+            "native favorite cache must be invalidated when the active character changes",
+        );
+    }
+
+    #[test]
     fn title_favorite_sync_applies_checked_state_only_when_it_changes() {
         let bridge = include_str!("../native/bridge.c");
         let sync_function = bridge
@@ -6982,10 +7052,11 @@ mod tests {
             "title favorite scroll sync should read visible rows directly from the backing title list slots",
         );
         assert!(
-            sync_function
-                .contains("record = arcane_title_favorite_visible_record_at(title_window, display_index);")
-                && !sync_function.contains("arcane_title_favorite_collect_visible_records")
-                && !sync_function.contains("uintptr_t visible_records[ARCANE_TITLE_FAVORITE_ROW_COUNT];"),
+            sync_function.contains(
+                "record = arcane_title_favorite_visible_record_at(title_window, display_index);"
+            ) && !sync_function.contains("arcane_title_favorite_collect_visible_records")
+                && !sync_function
+                    .contains("uintptr_t visible_records[ARCANE_TITLE_FAVORITE_ROW_COUNT];"),
             "scroll sync must touch only the 12 visible title slots instead of scanning the whole title list",
         );
         assert!(
@@ -7027,8 +7098,9 @@ mod tests {
 
         assert!(
             order_helper.contains("uintptr_t* item_slots;")
-                && order_helper
-                    .contains("uintptr_t ordered_records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];")
+                && order_helper.contains(
+                    "uintptr_t ordered_records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];"
+                )
                 && order_helper.contains("desired_favorite = 1")
                 && order_helper.contains("desired_favorite = 0")
                 && order_helper.contains("item_slots[write_index] = ordered_records[write_index];"),
@@ -7053,8 +7125,11 @@ mod tests {
             .expect("title-window refresh call hook should exist");
 
         assert!(
-            bridge.contains("static void __cdecl arcane_dispatch_title_window_refreshing(void* widget);")
-                && bridge.contains("static void __cdecl arcane_dispatch_title_window_refreshing(void* widget)\n{"),
+            bridge.contains(
+                "static void __cdecl arcane_dispatch_title_window_refreshing(void* widget);"
+            ) && bridge.contains(
+                "static void __cdecl arcane_dispatch_title_window_refreshing(void* widget)\n{"
+            ),
             "refreshing dispatch takes one stack argument and the naked hook cleans it, so it must use cdecl",
         );
         assert!(
@@ -7064,7 +7139,9 @@ mod tests {
             "the naked pre-refresh dispatch must clean exactly the one argument it pushed",
         );
         assert!(
-            !bridge.contains("static void __stdcall arcane_dispatch_title_window_refreshing(void* widget)"),
+            !bridge.contains(
+                "static void __stdcall arcane_dispatch_title_window_refreshing(void* widget)"
+            ),
             "one-argument stdcall dispatch would also pop the argument and corrupt the hook's saved register frame",
         );
     }
@@ -7129,9 +7206,11 @@ mod tests {
             "the clean-order fast path must know which backing list array it is validating",
         );
         assert!(
-            order_helper.contains("g_title_favorite_order_signature == (uint32_t)(uintptr_t)item_slots")
-                && order_helper
-                    .contains("g_title_favorite_order_signature = (uint32_t)(uintptr_t)item_slots;"),
+            order_helper
+                .contains("g_title_favorite_order_signature == (uint32_t)(uintptr_t)item_slots")
+                && order_helper.contains(
+                    "g_title_favorite_order_signature = (uint32_t)(uintptr_t)item_slots;"
+                ),
             "favorite order cache must invalidate when the title window swaps in a same-sized backing list",
         );
     }
@@ -7440,7 +7519,9 @@ mod tests {
                 && production.contains("TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS")
                 && production.contains("fn arcane_install_title_window_ctor_hook")
                 && production.contains("TitleWindowCreateCallsite")
-                && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone())")
+                && production.contains(
+                    "TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone())"
+                )
                 && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.clear()"),
             "SDK must install and poll the title favorite native runtime",
         );

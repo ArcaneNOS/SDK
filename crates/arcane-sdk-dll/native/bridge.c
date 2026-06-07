@@ -485,6 +485,8 @@ static uint32_t g_title_favorite_pending_attempts = 0;
 static int32_t g_title_favorite_state_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint8_t g_title_favorite_state_values[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint32_t g_title_favorite_state_count = 0;
+static int32_t g_title_favorite_character_id = 0;
+static int32_t g_title_favorite_state_character_id = 0;
 static uintptr_t g_title_favorite_order_owner = 0;
 static uint32_t g_title_favorite_order_signature = 0;
 static uint32_t g_title_favorite_order_count = 0;
@@ -1821,10 +1823,35 @@ static void arcane_title_favorite_state_clear(void)
     memset(g_title_favorite_state_ids, 0, sizeof(g_title_favorite_state_ids));
     memset(g_title_favorite_state_values, 0, sizeof(g_title_favorite_state_values));
     g_title_favorite_state_count = 0;
+    g_title_favorite_state_character_id = g_title_favorite_character_id;
     g_title_favorite_order_owner = 0;
     g_title_favorite_order_signature = 0;
     g_title_favorite_order_count = 0;
     g_title_favorite_order_dirty = 1;
+}
+
+static void arcane_title_favorite_ensure_character_scope(void)
+{
+    if (g_title_favorite_state_character_id != g_title_favorite_character_id)
+    {
+        arcane_title_favorite_state_clear();
+    }
+}
+
+__declspec(dllexport) void arcane_set_title_favorite_character_id(int32_t character_id)
+{
+    if (character_id < 0)
+    {
+        character_id = 0;
+    }
+    if (g_title_favorite_character_id == character_id)
+    {
+        return;
+    }
+
+    g_title_favorite_character_id = character_id;
+    arcane_title_favorite_state_clear();
+    memset(g_title_favorite_button_checked_state, 0xFF, sizeof(g_title_favorite_button_checked_state));
 }
 
 static uint8_t arcane_title_favorite_state_lookup(int32_t title_id, uint8_t* favorite)
@@ -1832,6 +1859,11 @@ static uint8_t arcane_title_favorite_state_lookup(int32_t title_id, uint8_t* fav
     uint32_t index;
 
     if (title_id < 0 || favorite == NULL)
+    {
+        return 0;
+    }
+    arcane_title_favorite_ensure_character_scope();
+    if (g_title_favorite_character_id <= 0)
     {
         return 0;
     }
@@ -1854,6 +1886,11 @@ static void arcane_title_favorite_state_set(int32_t title_id, uint8_t favorite)
     uint8_t normalized_favorite;
 
     if (title_id < 0)
+    {
+        return;
+    }
+    arcane_title_favorite_ensure_character_scope();
+    if (g_title_favorite_character_id <= 0)
     {
         return;
     }
