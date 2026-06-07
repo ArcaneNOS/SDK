@@ -7104,11 +7104,40 @@ mod tests {
                 && order_helper.contains("desired_favorite = 1")
                 && order_helper.contains("desired_favorite = 0")
                 && order_helper.contains("item_slots[write_index] = ordered_records[write_index];"),
-            "favorite ordering must stable-partition the backing title list slots, not only transient display indices",
+            "favorite ordering must rewrite the backing title list slots, not only transient display indices",
         );
         assert!(
             pre_refresh_pos < stock_refresh_pos && stock_refresh_pos < post_refresh_pos,
             "favorite order must be applied before the stock title list paints, then custom controls sync after",
+        );
+    }
+
+    #[test]
+    fn title_favorite_ordering_restores_stock_title_id_order_after_character_cache_clear() {
+        let bridge = include_str!("../native/bridge.c");
+        let order_helper = bridge
+            .split("static int arcane_title_favorite_apply_favorite_order")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("\n}\n\nstatic void arcane_title_favorite_set_button_checked")
+                    .next()
+            })
+            .expect("favorite-first display-index ordering helper should exist");
+
+        assert!(
+            order_helper.contains("int32_t title_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];")
+                && order_helper.contains("title_ids[index] = title_id;")
+                && bridge.contains("static uint8_t arcane_title_favorite_order_candidate_matches(")
+                && bridge
+                    .contains("static uint32_t arcane_title_favorite_select_next_ordered_index("),
+            "favorite ordering must retain each row's stock title id and select from that canonical order",
+        );
+        assert!(
+            bridge.contains("title_ids[candidate_index] < title_ids[best_index]")
+                && order_helper.contains("desired_favorite = 1")
+                && order_helper.contains("desired_favorite = 0")
+                && order_helper.contains("ordered[index] = 1;"),
+            "after a character cache clear, empty favorite state must restore stock title-id order instead of preserving stale favorite-sorted slots",
         );
     }
 
@@ -7147,7 +7176,7 @@ mod tests {
     }
 
     #[test]
-    fn title_favorite_ordering_stays_allocation_free_and_linear() {
+    fn title_favorite_ordering_stays_allocation_free_and_off_scroll_hot_path() {
         let bridge = include_str!("../native/bridge.c");
         let order_helper = bridge
             .split("static int arcane_title_favorite_apply_favorite_order")

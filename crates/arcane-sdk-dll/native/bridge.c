@@ -2023,15 +2023,89 @@ static uintptr_t arcane_title_favorite_record_for_display_index(uintptr_t title_
     return arcane_title_favorite_visible_record_at(title_window, display_index);
 }
 
+static uint8_t arcane_title_favorite_order_candidate_matches(
+    const uint8_t* present,
+    const uint8_t* displayable,
+    const uint8_t* favorites,
+    const uint8_t* ordered,
+    uint32_t candidate_index,
+    int desired_favorite,
+    uint8_t require_displayable)
+{
+    if (present == NULL || displayable == NULL || favorites == NULL || ordered == NULL)
+    {
+        return 0;
+    }
+    if (ordered[candidate_index] != 0 || present[candidate_index] == 0)
+    {
+        return 0;
+    }
+    if (require_displayable != 0)
+    {
+        if (displayable[candidate_index] == 0)
+        {
+            return 0;
+        }
+        return favorites[candidate_index] == (uint8_t)desired_favorite ? 1 : 0;
+    }
+
+    return displayable[candidate_index] == 0 ? 1 : 0;
+}
+
+static uint32_t arcane_title_favorite_select_next_ordered_index(
+    const uint8_t* present,
+    const uint8_t* displayable,
+    const uint8_t* favorites,
+    const uint8_t* ordered,
+    const int32_t* title_ids,
+    uint32_t count,
+    int desired_favorite,
+    uint8_t require_displayable)
+{
+    uint32_t candidate_index;
+    uint32_t best_index;
+
+    if (present == NULL || displayable == NULL || favorites == NULL || ordered == NULL || title_ids == NULL)
+    {
+        return count;
+    }
+
+    best_index = count;
+    for (candidate_index = 0; candidate_index < count; ++candidate_index)
+    {
+        if (arcane_title_favorite_order_candidate_matches(
+                present,
+                displayable,
+                favorites,
+                ordered,
+                candidate_index,
+                desired_favorite,
+                require_displayable) == 0)
+        {
+            continue;
+        }
+        if (best_index == count ||
+            title_ids[candidate_index] < title_ids[best_index] ||
+            (title_ids[candidate_index] == title_ids[best_index] && candidate_index < best_index))
+        {
+            best_index = candidate_index;
+        }
+    }
+
+    return best_index;
+}
+
 static int arcane_title_favorite_apply_favorite_order(uintptr_t title_window)
 {
     uintptr_t list;
     uintptr_t* item_slots;
     uintptr_t records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
     uintptr_t ordered_records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
+    int32_t title_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
     uint8_t present[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
     uint8_t displayable[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
     uint8_t favorites[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
+    uint8_t ordered[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
     uint32_t count;
     uint32_t index;
     uint32_t write_index;
@@ -2081,9 +2155,11 @@ static int arcane_title_favorite_apply_favorite_order(uintptr_t title_window)
 
         records[index] = 0;
         ordered_records[index] = 0;
+        title_ids[index] = 0x7FFFFFFF;
         present[index] = 0;
         displayable[index] = 0;
         favorites[index] = 0;
+        ordered[index] = 0;
 
         record = item_slots[index];
         records[index] = record;
@@ -2094,6 +2170,7 @@ static int arcane_title_favorite_apply_favorite_order(uintptr_t title_window)
 
         status = *(uint32_t*)(record + ARCANE_TITLE_RECORD_STATUS_OFFSET);
         title_id = *(int32_t*)(record + ARCANE_TITLE_RECORD_CLIENT_ID_OFFSET);
+        title_ids[index] = title_id;
         cached_favorite = 0;
         favorite = 0;
         if (arcane_title_favorite_state_lookup(title_id, &cached_favorite))
@@ -2113,29 +2190,72 @@ static int arcane_title_favorite_apply_favorite_order(uintptr_t title_window)
 
     write_index = 0;
     desired_favorite = 1;
-    for (index = 0; index < count; ++index)
+    for (;;)
     {
-        if (present[index] != 0 && displayable[index] != 0 && favorites[index] == (uint8_t)desired_favorite)
+        index = arcane_title_favorite_select_next_ordered_index(
+            present,
+            displayable,
+            favorites,
+            ordered,
+            title_ids,
+            count,
+            desired_favorite,
+            1);
+        if (index >= count)
         {
-            ordered_records[write_index] = records[index];
-            ++write_index;
+            break;
         }
+        ordered[index] = 1;
+        ordered_records[write_index] = records[index];
+        ++write_index;
     }
 
     desired_favorite = 0;
-    for (index = 0; index < count; ++index)
+    for (;;)
     {
-        if (present[index] != 0 && displayable[index] != 0 && favorites[index] == (uint8_t)desired_favorite)
+        index = arcane_title_favorite_select_next_ordered_index(
+            present,
+            displayable,
+            favorites,
+            ordered,
+            title_ids,
+            count,
+            desired_favorite,
+            1);
+        if (index >= count)
         {
-            ordered_records[write_index] = records[index];
-            ++write_index;
+            break;
         }
+        ordered[index] = 1;
+        ordered_records[write_index] = records[index];
+        ++write_index;
+    }
+
+    for (;;)
+    {
+        index = arcane_title_favorite_select_next_ordered_index(
+            present,
+            displayable,
+            favorites,
+            ordered,
+            title_ids,
+            count,
+            desired_favorite,
+            0);
+        if (index >= count)
+        {
+            break;
+        }
+        ordered[index] = 1;
+        ordered_records[write_index] = records[index];
+        ++write_index;
     }
 
     for (index = 0; index < count; ++index)
     {
-        if (present[index] == 0 || displayable[index] == 0)
+        if (ordered[index] == 0)
         {
+            ordered[index] = 1;
             ordered_records[write_index] = records[index];
             ++write_index;
         }
