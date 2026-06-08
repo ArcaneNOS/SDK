@@ -1,39 +1,41 @@
 #!/usr/bin/env python3
-r"""Make combo follow-up skills (CastId>10, e.g. Double Ripper Combo 1933) perform
-the client-predicted dash, exactly like their base dash skill (Double Ripper 1342).
+r"""Make combo follow-up dash skills (CastId>10, e.g. Double Ripper Combo 1933)
+perform the client-predicted dash, exactly like their base dash skill.
 
-Root cause (confirmed via Ghidra, see memory combo-dash-selfmove):
-A skill cast is armed by FUN_0072d5c0(session, record, param_3). param_3 is computed
-in the cast dispatcher FUN_0072f164 at VA 0x0072F285:
+Root cause confirmed via Ghidra:
 
-    0072F285  83 78 24 00   cmp dword [eax+0x24], 0   ; eax = command object
-    0072F289  0F 94 C1      setz cl                   ; param_3 = (cmdObj+0x24 == 0)
-    0072F28C  8B 50 08      mov edx, [eax+0x8]        ; edx = skill record
-    0072F28F  8B C6         mov eax, esi              ; eax = session
-    0072F291  E8 ..         call 0x0072D5C0
+* The player packet sender is FUN_00727734. Its 4th argument controls whether the
+  u_s packet includes MapX/MapY. With that flag false, the client does not perform
+  the self-slide dash.
+* Skill casts are armed by FUN_0072d5c0(session, encryptedRecord, param_3).
+  Normal casts call it with param_3=1; combo follow-ups call it with param_3=0.
+* FUN_0072d5c0 decrypts the skill record into EBX, then immediately skips the
+  arming block when param_3==0:
 
-When param_3 != 0, FUN_0072d5c0 runs its arming block: for AttackType==5 (dash)
-skills it sets the player-action dash flag [action+0x9a]=1 -> the cast FSM
-FUN_00563d88 takes the FUN_00727734(arg4=1, MapX, MapY) branch (u_s WITH dash
-coords + self-slide).
+    0072D60E  80 3C 24 00      cmp byte [esp], 0
+    0072D612  0F 84 30 05 00   jz  0072DB48
 
-cmdObj+0x24 is the "combo available" marker: the 'sr' handler FUN_006F7298 sets it
-to a NONZERO tick only for a combo follow-up (sr token -10), and clears it to 0
-otherwise. So for a combo, cmdObj+0x24 != 0 -> param_3 == 0 -> arming SKIPPED ->
-[action+0x9a] stays stale -> the FSM emits u_s WITHOUT coords and the player never
-slides (only the server moves it, hence the server-side TryGetDashFallbackPosition).
+  The arming block is where AttackType==5 writes [action+0x9a]=1, which later makes
+  FUN_00563d88 call FUN_00727734(..., hasMapCoords=1, mapX, mapY). Therefore dash
+  combos stay as normal u_s casts without self-slide.
 
-FIX (Option B, surgical): force param_3=1 ONLY for dash skills (record AttackType==5),
-so dash combos arm exactly like normal dashes while NON-dash skills/combos keep stock
-behaviour (the +0x24 gate is untouched for them -- important: it also gates the
-generic non-dash combos like the martial-artist chains):
+The previous caller-side patch at 0072F285 was wrong: at that point [cmd+0x8] is
+still an encrypted skill-record pointer, so reading [record+0x20] as AttackType
+reads the wrong memory. This patch restores that caller gate, then patches inside
+FUN_0072d5c0 after decryption:
 
-    param_3 = (cmdObj+0x24 == 0) || (record.AttackType == 5)
+    if param_3 != 0: arm normally
+    else if decryptedRecord.AttackType == 5: arm anyway
+    else: keep stock combo behavior
 
-This needs more than the original 7 bytes, and this client has NO usable in-file
-code cave (CODE has no zero/int3/nop padding -- its zero runs are live data tables),
-so the detour lives in a freshly APPENDED executable section. Cooldown is NOT
-bypassed: the real timing gate lives in the FSM (FUN_00563d88), not in this arm call.
+* There is a second gate inside the arming block: the stock switch at 0072D7EA
+  only arms dash for record modes 0..3. Combo follow-ups fall through at
+  0072D806 before AttackType==5 can set [action+0x9a]=1. This patch also detours
+  that fall-through: dash combo records jump into the same dash-arm case, while
+  non-dash combo records keep the original fall-through.
+
+This keeps non-dash combos untouched while letting dash combos build the same u_s
+with MapX/MapY and client-side self-slide as normal dash skills.
 
 DYNAMICBASE is off (image base always 0x00400000), so VAs are stable. The detour
 uses only EIP-relative jumps and register-relative memory, so no relocations are
@@ -58,12 +60,26 @@ from pathlib import Path
 
 DEFAULT_EXE = Path(r"C:\Arcane\NostaleClientX.exe")
 
-GATE_VA = 0x0072F285          # cmp dword [eax+0x24],0 ; setz cl
-RETURN_VA = 0x0072F28C        # mov edx,[eax+0x8] (instruction right after the gate)
-GATE_LEN = 7                  # cmp dword [eax+0x24],0 (4) + setz cl (3)
-EXPECT_ORIG = bytes([0x83, 0x78, 0x24, 0x00, 0x0F, 0x94, 0xC1])
-CAVE_LEN = 25                 # bytes the detour occupies
-SEC_NAME = b".arcdash"
+CALLER_GATE_VA = 0x0072F285
+CALLER_GATE_LEN = 7
+CALLER_EXPECT_ORIG = bytes([0x83, 0x78, 0x24, 0x00, 0x0F, 0x94, 0xC1])
+
+ARM_GATE_VA = 0x0072D60E
+ARM_RETURN_VA = 0x0072D618
+ARM_SKIP_VA = 0x0072DB48
+ARM_GATE_LEN = 10
+ARM_EXPECT_ORIG = bytes([0x80, 0x3C, 0x24, 0x00, 0x0F, 0x84, 0x30, 0x05, 0x00, 0x00])
+ARM_CAVE_LEN = 22
+
+SWITCH_GATE_VA = 0x0072D806
+SWITCH_GATE_LEN = 5
+SWITCH_EXPECT_ORIG = bytes([0xE9, 0x7F, 0x03, 0x00, 0x00])
+SWITCH_DASH_BRANCH_VA = 0x0072D80B
+SWITCH_END_VA = 0x0072DB8A
+SWITCH_CAVE_LEN = 16
+
+ARM_SEC_NAME = b".arcds2"
+SWITCH_SEC_NAME = b".arcds3"
 SEC_CHARS = 0x60000020        # CNT_CODE | MEM_EXECUTE | MEM_READ
 
 
@@ -107,33 +123,39 @@ def sha256_hex(data) -> str:
 
 
 def build_cave(cave_va: int) -> bytes:
-    """Detour body. param_3(CL) = (cmdObj+0x24==0) || (record.AttackType==5).
-    eax = command object (preserved); edx is scratch (reloaded at RETURN_VA);
-    only CL of ecx is written (it is the param_3 the call reads)."""
-    #  0: 8B 50 08          mov edx,[eax+0x8]        ; edx = skill record
-    #  3: 83 7A 20 05       cmp dword [edx+0x20],5    ; AttackType == 5 ?
-    #  7: 74 09             jz  +9  -> set1 (off 18)
-    #  9: 83 78 24 00       cmp dword [eax+0x24],0    ; original gate
-    # 13: 0F 94 C1          setz cl
-    # 16: EB 02             jmp +2  -> back (off 20)
-    # 18: B1 01             mov cl,1                  ; set1
-    # 20: E9 <rel32>        jmp RETURN_VA             ; back
+    """Detour body at FUN_0072d5c0 after the skill record is decrypted in EBX."""
+    #  0: 80 3C 24 00       cmp byte [esp],0         ; original param_3 check
+    #  4: 75 0B             jne continue             ; normal cast: arm
+    #  6: 83 7B 20 05       cmp dword [ebx+0x20],5   ; decrypted AttackType
+    # 10: 74 05             je continue              ; dash combo: arm too
+    # 12: E9 <rel32>        jmp ARM_SKIP_VA          ; non-dash combo: stock skip
+    # 17: E9 <rel32>        jmp ARM_RETURN_VA        ; continue arming block
     body = bytes([
-        0x8B, 0x50, 0x08,
-        0x83, 0x7A, 0x20, 0x05,
-        0x74, 0x09,
-        0x83, 0x78, 0x24, 0x00,
-        0x0F, 0x94, 0xC1,
-        0xEB, 0x02,
-        0xB1, 0x01,
+        0x80, 0x3C, 0x24, 0x00,
+        0x75, 0x0B,
+        0x83, 0x7B, 0x20, 0x05,
+        0x74, 0x05,
     ])
-    assert len(body) == 20
-    body += b"\xE9" + struct.pack("<i", RETURN_VA - (cave_va + 20 + 5))
-    assert len(body) == CAVE_LEN
+    body += b"\xE9" + struct.pack("<i", ARM_SKIP_VA - (cave_va + len(body) + 5))
+    body += b"\xE9" + struct.pack("<i", ARM_RETURN_VA - (cave_va + len(body) + 5))
+    assert len(body) == ARM_CAVE_LEN
     return body
 
 
-def append_exec_section(data: bytearray, body_len: int):
+def build_switch_cave(cave_va: int) -> bytes:
+    """Detour body for the 0072D806 combo fall-through inside FUN_0072d5c0."""
+    #  0: 83 7B 20 05       cmp dword [ebx+0x20],5   ; decrypted AttackType
+    #  4: 74 05             je dash_arm               ; dash combo: use stock dash arm case
+    #  6: E9 <rel32>        jmp SWITCH_END_VA         ; non-dash combo: stock fall-through
+    # 11: E9 <rel32>        jmp SWITCH_DASH_BRANCH_VA ; stock case that writes action+0x9a
+    body = bytes([0x83, 0x7B, 0x20, 0x05, 0x74, 0x05])
+    body += b"\xE9" + struct.pack("<i", SWITCH_END_VA - (cave_va + len(body) + 5))
+    body += b"\xE9" + struct.pack("<i", SWITCH_DASH_BRANCH_VA - (cave_va + len(body) + 5))
+    assert len(body) == SWITCH_CAVE_LEN
+    return body
+
+
+def append_exec_section(data: bytearray, body_len: int, section_name: bytes):
     """Append a new executable section big enough for `body_len` bytes.
     Returns (new_section_VA, file_offset_to_write_body). Mutates `data`."""
     coff, opt, optsz = _pe_offsets(data)
@@ -165,7 +187,7 @@ def append_exec_section(data: bytearray, body_len: int):
     data += b"\x00" * (raw_ptr - len(data))          # pad to file alignment
     data += b"\x00" * raw_size                        # reserve raw space (body written by caller)
 
-    hdr = SEC_NAME.ljust(8, b"\x00")[:8]
+    hdr = section_name.ljust(8, b"\x00")[:8]
     hdr += struct.pack("<IIII", body_len, new_rva, raw_size, raw_ptr)  # vsize, va, rawsize, rawptr
     hdr += struct.pack("<IIHH", 0, 0, 0, 0)           # relocs/linenums
     hdr += struct.pack("<I", SEC_CHARS)
@@ -192,34 +214,66 @@ def main() -> int:
 
     data = bytearray(exe.read_bytes())
     before = sha256_hex(data)
-    gate_off = va_to_file_off(data, GATE_VA)
-    cur = bytes(data[gate_off:gate_off + GATE_LEN])
+    caller_gate_off = va_to_file_off(data, CALLER_GATE_VA)
+    caller_cur = bytes(data[caller_gate_off:caller_gate_off + CALLER_GATE_LEN])
+    arm_gate_off = va_to_file_off(data, ARM_GATE_VA)
+    arm_cur = bytes(data[arm_gate_off:arm_gate_off + ARM_GATE_LEN])
+    switch_gate_off = va_to_file_off(data, SWITCH_GATE_VA)
+    switch_cur = bytes(data[switch_gate_off:switch_gate_off + SWITCH_GATE_LEN])
     out: Path = args.out or exe
 
     print(f"target      : {exe}")
     print(f"size        : {len(data)} bytes")
     print(f"sha256      : {before}")
-    print(f"gate VA     : 0x{GATE_VA:08X}  file 0x{gate_off:08X}  bytes={cur.hex()}")
+    print(f"caller gate : 0x{CALLER_GATE_VA:08X}  file 0x{caller_gate_off:08X}  bytes={caller_cur.hex()}")
+    print(f"arm gate    : 0x{ARM_GATE_VA:08X}  file 0x{arm_gate_off:08X}  bytes={arm_cur.hex()}")
+    print(f"switch gate : 0x{SWITCH_GATE_VA:08X}  file 0x{switch_gate_off:08X}  bytes={switch_cur.hex()}")
 
-    is_patched = cur[0] == 0xE9  # our entry jmp
+    caller_is_old_patch = caller_cur[0] == 0xE9
+    arm_is_patched = arm_cur[0] == 0xE9
+    switch_is_patched = switch_cur != SWITCH_EXPECT_ORIG
 
     if args.revert:
-        if not is_patched:
-            print("Gate not patched; nothing to do (use the .precombodash.bak for a full restore).")
+        changed = False
+        if caller_is_old_patch:
+            data[caller_gate_off:caller_gate_off + CALLER_GATE_LEN] = CALLER_EXPECT_ORIG
+            changed = True
+        if arm_is_patched:
+            data[arm_gate_off:arm_gate_off + ARM_GATE_LEN] = ARM_EXPECT_ORIG
+            changed = True
+        if switch_is_patched:
+            data[switch_gate_off:switch_gate_off + SWITCH_GATE_LEN] = SWITCH_EXPECT_ORIG
+            changed = True
+        if not changed:
+            print("No referenced combo dash patch found; nothing to do (use the .bak for a byte-identical restore).")
             return 0
-        data[gate_off:gate_off + GATE_LEN] = EXPECT_ORIG
         out.write_bytes(data)
-        print(f"REVERTED gate -> {EXPECT_ORIG.hex()} (appended section left unreferenced; "
+        print(f"REVERTED gates (appended section(s) left unreferenced; "
               f"use the .bak to fully restore size+hash).")
         print(f"  new sha256 = {sha256_hex(data)}  -> {out}")
         return 0
 
-    if is_patched:
-        print("Already patched; nothing to do (idempotent).")
+    if arm_is_patched and switch_is_patched:
+        if caller_is_old_patch:
+            data[caller_gate_off:caller_gate_off + CALLER_GATE_LEN] = CALLER_EXPECT_ORIG
+            out.write_bytes(data)
+            print("Arm gate already patched; restored obsolete caller detour.")
+            print(f"  new sha256 = {sha256_hex(data)}  -> {out}")
+        else:
+            print("Already patched; nothing to do (idempotent).")
         return 0
 
-    if cur != EXPECT_ORIG:
-        print(f"ERROR: refusing to patch -- gate bytes != {EXPECT_ORIG.hex()} (got {cur.hex()}). "
+    if caller_cur != CALLER_EXPECT_ORIG and not caller_is_old_patch:
+        print(f"ERROR: refusing to patch -- caller gate bytes != {CALLER_EXPECT_ORIG.hex()} "
+              f"(got {caller_cur.hex()}). Wrong client/offset.", file=sys.stderr)
+        return 3
+
+    if arm_cur != ARM_EXPECT_ORIG and not arm_is_patched:
+        print(f"ERROR: refusing to patch -- arm gate bytes != {ARM_EXPECT_ORIG.hex()} (got {arm_cur.hex()}). "
+              f"Wrong client/offset.", file=sys.stderr)
+        return 3
+    if switch_cur != SWITCH_EXPECT_ORIG and switch_cur[0] != 0xE9:
+        print(f"ERROR: refusing to patch -- switch gate bytes != {SWITCH_EXPECT_ORIG.hex()} (got {switch_cur.hex()}). "
               f"Wrong client/offset.", file=sys.stderr)
         return 3
 
@@ -231,24 +285,53 @@ def main() -> int:
         else:
             print(f"backup      : {bak} (already exists, kept)")
 
-    cave_va, cave_off = append_exec_section(data, CAVE_LEN)
-    cave = build_cave(cave_va)
-    data[cave_off:cave_off + CAVE_LEN] = cave
+    if not arm_is_patched:
+        cave_va, cave_off = append_exec_section(data, ARM_CAVE_LEN, ARM_SEC_NAME)
+        cave = build_cave(cave_va)
+        data[cave_off:cave_off + ARM_CAVE_LEN] = cave
 
-    entry = b"\xE9" + struct.pack("<i", cave_va - (GATE_VA + 5)) + b"\x90\x90"  # jmp cave ; nop ; nop
-    assert len(entry) == GATE_LEN
-    data[gate_off:gate_off + GATE_LEN] = entry
+        entry = b"\xE9" + struct.pack("<i", cave_va - (ARM_GATE_VA + 5)) + b"\x90" * (ARM_GATE_LEN - 5)
+        assert len(entry) == ARM_GATE_LEN
+        data[arm_gate_off:arm_gate_off + ARM_GATE_LEN] = entry
+    else:
+        cave_va = cave_off = None
+        cave = b""
+        entry = arm_cur
+
+    if not switch_is_patched:
+        switch_cave_va, switch_cave_off = append_exec_section(data, SWITCH_CAVE_LEN, SWITCH_SEC_NAME)
+        switch_cave = build_switch_cave(switch_cave_va)
+        data[switch_cave_off:switch_cave_off + SWITCH_CAVE_LEN] = switch_cave
+        switch_entry = b"\xE9" + struct.pack("<i", switch_cave_va - (SWITCH_GATE_VA + 5))
+        assert len(switch_entry) == SWITCH_GATE_LEN
+        data[switch_gate_off:switch_gate_off + SWITCH_GATE_LEN] = switch_entry
+    else:
+        switch_cave_va = switch_cave_off = None
+        switch_cave = b""
+        switch_entry = switch_cur
+
+    if caller_is_old_patch:
+        data[caller_gate_off:caller_gate_off + CALLER_GATE_LEN] = CALLER_EXPECT_ORIG
+        print("restored    : obsolete caller-side detour at 0x0072F285")
 
     out.write_bytes(data)
 
     # verify round-trip
     chk = bytearray(out.read_bytes())
-    assert bytes(chk[gate_off:gate_off + GATE_LEN]) == entry
-    assert bytes(chk[cave_off:cave_off + CAVE_LEN]) == cave
-    print(f"new section : {SEC_NAME.decode()}  VA 0x{cave_va:08X}  file 0x{cave_off:08X}  ({CAVE_LEN} bytes)")
-    print(f"entry       : {entry.hex()}  (jmp 0x{cave_va:08X} ; nop ; nop)")
-    print(f"cave bytes  : {cave.hex()}")
-    print("PATCHED (Option B: dash combos arm like normal dashes; non-dash skills/combos unchanged).")
+    assert bytes(chk[arm_gate_off:arm_gate_off + ARM_GATE_LEN]) == entry
+    assert bytes(chk[switch_gate_off:switch_gate_off + SWITCH_GATE_LEN]) == switch_entry
+    assert bytes(chk[caller_gate_off:caller_gate_off + CALLER_GATE_LEN]) == CALLER_EXPECT_ORIG
+    if cave_va is not None:
+        assert bytes(chk[cave_off:cave_off + ARM_CAVE_LEN]) == cave
+        print(f"new section : {ARM_SEC_NAME.decode()}  VA 0x{cave_va:08X}  file 0x{cave_off:08X}  ({ARM_CAVE_LEN} bytes)")
+        print(f"arm entry   : {entry.hex()}  (jmp 0x{cave_va:08X} ; nop ; nop)")
+        print(f"arm cave    : {cave.hex()}")
+    if switch_cave_va is not None:
+        assert bytes(chk[switch_cave_off:switch_cave_off + SWITCH_CAVE_LEN]) == switch_cave
+        print(f"new section : {SWITCH_SEC_NAME.decode()}  VA 0x{switch_cave_va:08X}  file 0x{switch_cave_off:08X}  ({SWITCH_CAVE_LEN} bytes)")
+        print(f"switch entry: {switch_entry.hex()}  (jmp 0x{switch_cave_va:08X})")
+        print(f"switch cave : {switch_cave.hex()}")
+    print("PATCHED (dash combos pass param_3 and record-mode gates; non-dash combos unchanged).")
     print(f"  size {len(data)} bytes; new sha256 = {sha256_hex(chk)}  -> {out}")
     print("  NEXT: set client.toml [fingerprint].sha256 to the new hash, rebuild + redeploy the")
     print("        SDK DLL (cargo build --target i686-pc-windows-msvc), and refresh the launcher")
