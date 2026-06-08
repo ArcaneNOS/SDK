@@ -1292,21 +1292,38 @@ fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
 #[derive(Default)]
 struct TitleFavoriteNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     last_sync_ms: AtomicU64,
+    last_character_id: AtomicI32,
 }
 
 impl TitleFavoriteNativeRuntimeState {
-    fn replace(&self, gateway: ClientPacketGateway) {
+    fn replace(&self, gateway: ClientPacketGateway, player_state: Option<PlayerCharacterState>) {
         self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
         self.last_sync_ms.store(0, Ordering::Release);
+        self.last_character_id.store(i32::MIN, Ordering::Release);
+        let _ = self.sync_character_scope();
     }
 
     fn clear(&self) {
         self.gateway.clear();
+        self.player_state.clear();
         self.last_sync_ms.store(0, Ordering::Release);
+        self.last_character_id.store(i32::MIN, Ordering::Release);
+        unsafe {
+            arcane_set_title_favorite_character_id(0);
+        }
     }
 
     fn poll_sync(&self) {
+        if !self.sync_character_scope() {
+            return;
+        }
         if !self.should_sync_at(sdk_monotonic_millis()) {
             return;
         }
@@ -1336,7 +1353,28 @@ impl TitleFavoriteNativeRuntimeState {
         }
     }
 
+    fn sync_character_scope(&self) -> bool {
+        let character_id = if let Some(player_state) = self.player_state.get() {
+            player_state.refresh();
+            player_state.snapshot().character_id.unwrap_or(0)
+        } else {
+            0
+        };
+
+        if self.last_character_id.swap(character_id, Ordering::AcqRel) != character_id {
+            unsafe {
+                arcane_set_title_favorite_character_id(character_id);
+            }
+            self.last_sync_ms.store(0, Ordering::Release);
+        }
+
+        character_id > 0
+    }
+
     fn set_favorite(&self, title_id: i32, favorite: bool) -> bool {
+        if !self.sync_character_scope() {
+            return false;
+        }
         let Some(gateway) = self.gateway.get() else {
             return false;
         };
@@ -1347,6 +1385,9 @@ impl TitleFavoriteNativeRuntimeState {
     }
 
     fn set_favorites_only(&self, favorites_only: bool) -> bool {
+        if !self.sync_character_scope() {
+            return false;
+        }
         let Some(gateway) = self.gateway.get() else {
             return false;
         };
@@ -2784,6 +2825,7 @@ unsafe extern "C" {
     fn arcane_handle_status_timer_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_sync_title_favorite_controls() -> i32;
+    fn arcane_set_title_favorite_character_id(character_id: i32);
     fn arcane_set_raid_box_drop_window_visible(visible: i32) -> i32;
     fn arcane_hide_existing_raid_box_drop_window() -> i32;
     fn arcane_clear_raid_box_drop_window_rows() -> i32;
@@ -4049,7 +4091,7 @@ impl ArcaneHost {
         if let Some(gateway) = packet_gateway.clone() {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
-            TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone());
+            TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
@@ -6517,6 +6559,68 @@ mod tests {
     }
 
     #[test]
+    fn wing_overrides_only_apply_to_player_visual_entities() {
+        let catalog = WingDisplayCatalog {
+            source: Some("test".to_owned()),
+            raw_overrides_by_raw_id: BTreeMap::from([(12_345, 54_321)]),
+            style_level_overrides: BTreeMap::from([(222, BTreeMap::from([(10, 65_432)]))]),
+        };
+        WING_DISPLAY_RUNTIME.replace_from_catalog(&catalog);
+
+        let mut wing = [0i32; 5];
+        wing[4] = 12_345;
+        let wing_ptr = wing.as_mut_ptr().cast::<c_void>();
+
+        let mut player_owner = [0u8; ROLE_VISUAL_ENTITY_TYPE_OFFSET + 1];
+        player_owner[ROLE_VISUAL_ENTITY_TYPE_OFFSET] = ROLE_VISUAL_ENTITY_PLAYER_TYPE;
+        let player_owner_ptr = player_owner.as_mut_ptr().cast::<c_void>();
+
+        let mut monster_owner = [0u8; ROLE_VISUAL_ENTITY_TYPE_OFFSET + 1];
+        monster_owner[ROLE_VISUAL_ENTITY_TYPE_OFFSET] = 3;
+        let monster_owner_ptr = monster_owner.as_mut_ptr().cast::<c_void>();
+
+        assert_eq!(
+            arcane_resolve_wing_override(wing_ptr, player_owner_ptr),
+            54_321
+        );
+        assert_eq!(
+            arcane_resolve_wing_pre_override(wing_ptr, player_owner_ptr, 222, 10),
+            65_432
+        );
+        assert_eq!(
+            arcane_resolve_wing_override(wing_ptr, monster_owner_ptr),
+            i32::MIN
+        );
+        assert_eq!(
+            arcane_resolve_wing_pre_override(wing_ptr, monster_owner_ptr, 222, 10),
+            i32::MIN
+        );
+    }
+
+    #[test]
+    fn native_wing_hooks_pass_visual_owner_to_resolver() {
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
+
+        assert!(
+            bridge.contains(
+                "extern int arcane_resolve_wing_pre_override(void* wing, void* owner, int style_id, int level);"
+            ) && bridge.contains("extern int arcane_resolve_wing_override(void* wing, void* owner);"),
+            "native wing resolver declarations must include the visual owner"
+        );
+        assert!(
+            bridge
+                .contains("push esi\n        push ebx\n        call arcane_dispatch_wing_override"),
+            "wing display hook must pass ESI owner before the wing pointer"
+        );
+        assert!(
+            bridge.contains(
+                "push ecx\n        push eax\n        push esi\n        push ebx\n        call arcane_dispatch_wing_pre_override"
+            ),
+            "wing pre-resolve hook must pass ESI owner with style and level"
+        );
+    }
+
+    #[test]
     fn space_target_block_packet_explicitly_toggles_candidate_filter() {
         clear_space_target_blocks();
 
@@ -6837,6 +6941,34 @@ mod tests {
     }
 
     #[test]
+    fn title_favorite_cached_click_state_is_scoped_to_active_character() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            production.contains("player_state: RuntimeSnapshotCell<PlayerCharacterState>")
+                && production.contains(
+                    "TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone())"
+                )
+                && production.contains("fn sync_character_scope(&self) -> bool")
+                && production.contains("arcane_set_title_favorite_character_id(character_id)"),
+            "title favorite runtime must publish the active player character id into native state",
+        );
+        assert!(
+            bridge.contains("static int32_t g_title_favorite_character_id = 0;")
+                && bridge.contains("static int32_t g_title_favorite_state_character_id = 0;")
+                && bridge.contains(
+                    "__declspec(dllexport) void arcane_set_title_favorite_character_id(int32_t character_id)"
+                )
+                && bridge.contains(
+                    "if (g_title_favorite_state_character_id != g_title_favorite_character_id)"
+                )
+                && bridge.contains("arcane_title_favorite_state_clear();"),
+            "native favorite cache must be invalidated when the active character changes",
+        );
+    }
+
+    #[test]
     fn title_favorite_sync_applies_checked_state_only_when_it_changes() {
         let bridge = include_str!("../native/bridge.c");
         let sync_function = bridge
@@ -6982,10 +7114,11 @@ mod tests {
             "title favorite scroll sync should read visible rows directly from the backing title list slots",
         );
         assert!(
-            sync_function
-                .contains("record = arcane_title_favorite_visible_record_at(title_window, display_index);")
-                && !sync_function.contains("arcane_title_favorite_collect_visible_records")
-                && !sync_function.contains("uintptr_t visible_records[ARCANE_TITLE_FAVORITE_ROW_COUNT];"),
+            sync_function.contains(
+                "record = arcane_title_favorite_visible_record_at(title_window, display_index);"
+            ) && !sync_function.contains("arcane_title_favorite_collect_visible_records")
+                && !sync_function
+                    .contains("uintptr_t visible_records[ARCANE_TITLE_FAVORITE_ROW_COUNT];"),
             "scroll sync must touch only the 12 visible title slots instead of scanning the whole title list",
         );
         assert!(
@@ -7027,8 +7160,9 @@ mod tests {
 
         assert!(
             order_helper.contains("uintptr_t* item_slots;")
-                && order_helper
-                    .contains("uintptr_t ordered_records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];")
+                && order_helper.contains(
+                    "uintptr_t ordered_records[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];"
+                )
                 && order_helper.contains("desired_favorite = 1")
                 && order_helper.contains("desired_favorite = 0")
                 && order_helper.contains("item_slots[write_index] = ordered_records[write_index];"),
@@ -7053,8 +7187,11 @@ mod tests {
             .expect("title-window refresh call hook should exist");
 
         assert!(
-            bridge.contains("static void __cdecl arcane_dispatch_title_window_refreshing(void* widget);")
-                && bridge.contains("static void __cdecl arcane_dispatch_title_window_refreshing(void* widget)\n{"),
+            bridge.contains(
+                "static void __cdecl arcane_dispatch_title_window_refreshing(void* widget);"
+            ) && bridge.contains(
+                "static void __cdecl arcane_dispatch_title_window_refreshing(void* widget)\n{"
+            ),
             "refreshing dispatch takes one stack argument and the naked hook cleans it, so it must use cdecl",
         );
         assert!(
@@ -7064,7 +7201,9 @@ mod tests {
             "the naked pre-refresh dispatch must clean exactly the one argument it pushed",
         );
         assert!(
-            !bridge.contains("static void __stdcall arcane_dispatch_title_window_refreshing(void* widget)"),
+            !bridge.contains(
+                "static void __stdcall arcane_dispatch_title_window_refreshing(void* widget)"
+            ),
             "one-argument stdcall dispatch would also pop the argument and corrupt the hook's saved register frame",
         );
     }
@@ -7129,9 +7268,11 @@ mod tests {
             "the clean-order fast path must know which backing list array it is validating",
         );
         assert!(
-            order_helper.contains("g_title_favorite_order_signature == (uint32_t)(uintptr_t)item_slots")
-                && order_helper
-                    .contains("g_title_favorite_order_signature = (uint32_t)(uintptr_t)item_slots;"),
+            order_helper
+                .contains("g_title_favorite_order_signature == (uint32_t)(uintptr_t)item_slots")
+                && order_helper.contains(
+                    "g_title_favorite_order_signature = (uint32_t)(uintptr_t)item_slots;"
+                ),
             "favorite order cache must invalidate when the title window swaps in a same-sized backing list",
         );
     }
@@ -7343,9 +7484,9 @@ mod tests {
 
         assert!(
             click_handler.contains(
-                "arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0)"
+                "arcane_title_favorite_set_button_checked_if_changed((uint32_t)row_index, button, favorite != 0 ? 1 : 0)"
             ),
-            "row toggles must update the clicked checkbox directly so unchecking does not wait on a full native list refresh",
+            "row toggles must update the clicked checkbox through the owned-button checked-state guard",
         );
         assert!(
             !row_dispatch.contains("arcane_sync_title_favorite_controls"),
@@ -7399,6 +7540,16 @@ mod tests {
     #[test]
     fn title_favorite_checked_state_calls_client_setter_with_button_self() {
         let bridge = include_str!("../native/bridge.c");
+        let validator = bridge
+            .split("static uint8_t arcane_title_favorite_button_has_expected_class")
+            .nth(1)
+            .and_then(|tail| tail.split("\n}\n\nstatic uint8_t arcane_title_favorite_button_is_owned").next())
+            .expect("title favorite button class validator should exist");
+        let owned_validator = bridge
+            .split("static uint8_t arcane_title_favorite_button_is_owned")
+            .nth(1)
+            .and_then(|tail| tail.split("\n}\n\nstatic void arcane_title_favorite_set_button_checked").next())
+            .expect("title favorite owned-button validator should exist");
         let function = bridge
             .split("static void arcane_title_favorite_set_button_checked")
             .nth(1)
@@ -7409,8 +7560,22 @@ mod tests {
             .expect("title favorite checked-state bridge should exist");
 
         assert!(
-            function.contains("arcane_native_pointer_is_writable_object(button, 0xCC)"),
-            "the client selected-state setter writes button+0xC8, so the bridge must verify that object range",
+            validator.contains("arcane_native_pointer_is_executable(button)")
+                && validator.contains("arcane_native_pointer_is_writable_object(button, 0xE4)")
+                && validator.contains("expected_vtable = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA);")
+                && validator.contains("vtable != expected_vtable"),
+            "title favorite buttons must reject executable/class pointers and require the exact custom button VMT",
+        );
+        assert!(
+            owned_validator.contains("button + 0xB8")
+                && owned_validator.contains("arcane_title_favorite_button_click_handler")
+                && owned_validator.contains("button + 0xBC")
+                && owned_validator.contains("g_title_favorite_owner"),
+            "title favorite checked state must only touch buttons owned by the current title window hook",
+        );
+        assert!(
+            function.contains("arcane_title_favorite_button_is_owned(button)"),
+            "the client selected-state setter writes button+0xC8, so the bridge must reject stale or class-address pointers before calling it",
         );
         assert!(
             function.contains("mov eax, button")
@@ -7440,7 +7605,9 @@ mod tests {
                 && production.contains("TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS")
                 && production.contains("fn arcane_install_title_window_ctor_hook")
                 && production.contains("TitleWindowCreateCallsite")
-                && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone())")
+                && production.contains(
+                    "TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone())"
+                )
                 && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.clear()"),
             "SDK must install and poll the title favorite native runtime",
         );
@@ -9727,7 +9894,16 @@ pub extern "C" fn arcane_clear_role_ark_image_id() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arcane_resolve_wing_pre_override(style_id: i32, level: i32) -> i32 {
+pub extern "C" fn arcane_resolve_wing_pre_override(
+    wing: *mut c_void,
+    owner: *mut c_void,
+    style_id: i32,
+    level: i32,
+) -> i32 {
+    if wing.is_null() || !wing_override_owner_is_player(owner) {
+        return i32::MIN;
+    }
+
     let Some(catalog) = WING_DISPLAY_RUNTIME.catalog() else {
         return i32::MIN;
     };
@@ -9735,8 +9911,8 @@ pub extern "C" fn arcane_resolve_wing_pre_override(style_id: i32, level: i32) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arcane_resolve_wing_override(wing: *mut c_void) -> i32 {
-    if wing.is_null() {
+pub extern "C" fn arcane_resolve_wing_override(wing: *mut c_void, owner: *mut c_void) -> i32 {
+    if wing.is_null() || !wing_override_owner_is_player(owner) {
         return i32::MIN;
     }
 
@@ -9745,6 +9921,15 @@ pub extern "C" fn arcane_resolve_wing_override(wing: *mut c_void) -> i32 {
     };
     let raw_wing_id = unsafe { *((wing as usize + 0x10) as *const i32) };
     catalog.resolve(raw_wing_id).unwrap_or(i32::MIN)
+}
+
+fn wing_override_owner_is_player(owner: *mut c_void) -> bool {
+    if owner.is_null() {
+        return false;
+    }
+
+    let entity_type = unsafe { *((owner as usize + ROLE_VISUAL_ENTITY_TYPE_OFFSET) as *const u8) };
+    entity_type == ROLE_VISUAL_ENTITY_PLAYER_TYPE
 }
 
 #[unsafe(no_mangle)]

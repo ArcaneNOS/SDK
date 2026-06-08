@@ -19,8 +19,8 @@ extern void arcane_apply_battle_pass_row(uintptr_t widget_address, void* row, ui
 extern void arcane_post_create_standard_info_widget(void* widget);
 extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player_object);
 extern void arcane_draw_extra_left_reputation_icon(uint32_t layout_pointer, uint32_t player_object);
-extern int arcane_resolve_wing_pre_override(int style_id, int level);
-extern int arcane_resolve_wing_override(void* wing);
+extern int arcane_resolve_wing_pre_override(void* wing, void* owner, int style_id, int level);
+extern int arcane_resolve_wing_override(void* wing, void* owner);
 extern void arcane_community_quest_native_button_clicked(void);
 extern void arcane_community_quest_native_window_closed(void);
 extern void arcane_community_quest_native_tab_changed(uint32_t tab_index);
@@ -485,6 +485,8 @@ static uint32_t g_title_favorite_pending_attempts = 0;
 static int32_t g_title_favorite_state_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint8_t g_title_favorite_state_values[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint32_t g_title_favorite_state_count = 0;
+static int32_t g_title_favorite_character_id = 0;
+static int32_t g_title_favorite_state_character_id = 0;
 static uintptr_t g_title_favorite_order_owner = 0;
 static uint32_t g_title_favorite_order_signature = 0;
 static uint32_t g_title_favorite_order_count = 0;
@@ -1734,6 +1736,15 @@ static uintptr_t arcane_community_quest_construct_widget(uintptr_t class_rva, ui
         mov widget, eax
     }
 
+    if (widget == 0 || widget == class_ptr || arcane_native_pointer_is_executable(widget))
+    {
+        return 0;
+    }
+    if (!arcane_native_pointer_is_writable_object(widget, 0x20))
+    {
+        return 0;
+    }
+
     return widget;
 }
 
@@ -1821,10 +1832,35 @@ static void arcane_title_favorite_state_clear(void)
     memset(g_title_favorite_state_ids, 0, sizeof(g_title_favorite_state_ids));
     memset(g_title_favorite_state_values, 0, sizeof(g_title_favorite_state_values));
     g_title_favorite_state_count = 0;
+    g_title_favorite_state_character_id = g_title_favorite_character_id;
     g_title_favorite_order_owner = 0;
     g_title_favorite_order_signature = 0;
     g_title_favorite_order_count = 0;
     g_title_favorite_order_dirty = 1;
+}
+
+static void arcane_title_favorite_ensure_character_scope(void)
+{
+    if (g_title_favorite_state_character_id != g_title_favorite_character_id)
+    {
+        arcane_title_favorite_state_clear();
+    }
+}
+
+__declspec(dllexport) void arcane_set_title_favorite_character_id(int32_t character_id)
+{
+    if (character_id < 0)
+    {
+        character_id = 0;
+    }
+    if (g_title_favorite_character_id == character_id)
+    {
+        return;
+    }
+
+    g_title_favorite_character_id = character_id;
+    arcane_title_favorite_state_clear();
+    memset(g_title_favorite_button_checked_state, 0xFF, sizeof(g_title_favorite_button_checked_state));
 }
 
 static uint8_t arcane_title_favorite_state_lookup(int32_t title_id, uint8_t* favorite)
@@ -1832,6 +1868,11 @@ static uint8_t arcane_title_favorite_state_lookup(int32_t title_id, uint8_t* fav
     uint32_t index;
 
     if (title_id < 0 || favorite == NULL)
+    {
+        return 0;
+    }
+    arcane_title_favorite_ensure_character_scope();
+    if (g_title_favorite_character_id <= 0)
     {
         return 0;
     }
@@ -1854,6 +1895,11 @@ static void arcane_title_favorite_state_set(int32_t title_id, uint8_t favorite)
     uint8_t normalized_favorite;
 
     if (title_id < 0)
+    {
+        return;
+    }
+    arcane_title_favorite_ensure_character_scope();
+    if (g_title_favorite_character_id <= 0)
     {
         return;
     }
@@ -2119,19 +2165,61 @@ static int arcane_title_favorite_apply_favorite_order(uintptr_t title_window)
     return 1;
 }
 
+static uint8_t arcane_title_favorite_button_has_expected_class(uintptr_t button)
+{
+    uintptr_t vtable;
+    uintptr_t expected_vtable;
+    uintptr_t exe_base;
+
+    if (button == 0 || arcane_native_pointer_is_executable(button))
+    {
+        return 0;
+    }
+    if (!arcane_native_pointer_is_writable_object(button, 0xE4))
+    {
+        return 0;
+    }
+    vtable = *(uintptr_t*)button;
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 ||
+        !arcane_native_pointer_is_readable_object(exe_base + ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA, sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+    expected_vtable = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_BUTTON_CLASS_RVA);
+    if (vtable != expected_vtable)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+static uint8_t arcane_title_favorite_button_is_owned(uintptr_t button)
+{
+    if (!arcane_title_favorite_button_has_expected_class(button))
+    {
+        return 0;
+    }
+    if (*(uintptr_t*)(button + 0xB8) != (uintptr_t)arcane_title_favorite_button_click_handler ||
+        *(uintptr_t*)(button + 0xBC) != g_title_favorite_owner)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
 static void arcane_title_favorite_set_button_checked(uintptr_t button, uint8_t checked)
 {
     uintptr_t vtable;
     uint32_t checked_value;
 
-    if (button == 0)
+    if (!arcane_title_favorite_button_is_owned(button))
     {
         return;
     }
-    if (!arcane_native_pointer_is_writable_object(button, 0xCC))
-    {
-        return;
-    }
+
     vtable = *(uintptr_t*)button;
     if (!arcane_native_pointer_is_readable_object(vtable, 0x54) ||
         !arcane_native_pointer_is_executable(*(uintptr_t*)(vtable + 0x50)))
@@ -2154,6 +2242,11 @@ static int32_t arcane_title_favorite_row_index_for_button(uintptr_t button)
     uint32_t row_index;
 
     if (button == 0)
+    {
+        return -1;
+    }
+
+    if (!arcane_title_favorite_button_is_owned(button))
     {
         return -1;
     }
@@ -2230,7 +2323,7 @@ static void arcane_title_favorite_apply_button_skin(uintptr_t button, uint8_t vi
     uintptr_t state_zero_descriptor;
     uintptr_t state_one_descriptor;
 
-    if (button == 0)
+    if (!arcane_title_favorite_button_has_expected_class(button))
     {
         return;
     }
@@ -2283,7 +2376,7 @@ static void arcane_title_favorite_configure_button(uintptr_t button, uintptr_t t
     uintptr_t checked_descriptor;
     uintptr_t unchecked_descriptor;
 
-    if (button == 0 || title_window == 0)
+    if (button == 0 || title_window == 0 || !arcane_title_favorite_button_has_expected_class(button))
     {
         return;
     }
@@ -2741,10 +2834,11 @@ __declspec(dllexport) int arcane_sync_title_favorite_controls(void)
             {
                 continue;
             }
-            if (!arcane_native_pointer_is_writable_object(button, 0x64))
+            if (!arcane_title_favorite_button_is_owned(button))
             {
                 g_title_favorite_buttons[row_index] = 0;
                 g_title_favorite_button_active_skin[row_index] = 0;
+                g_title_favorite_button_checked_state[row_index] = 0xFFu;
                 continue;
             }
 
@@ -2807,7 +2901,12 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
 
     __try
     {
-        if (!arcane_native_pointer_is_writable_object(button, 0x64))
+        if (!arcane_title_favorite_button_is_owned(button))
+        {
+            return 0;
+        }
+        row_index = arcane_title_favorite_row_index_for_button(button);
+        if (row_index < 0)
         {
             return 0;
         }
@@ -2838,15 +2937,7 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
         {
             return 0;
         }
-        row_index = arcane_title_favorite_row_index_for_button(button);
-        if (row_index >= 0)
-        {
-            arcane_title_favorite_set_button_checked_if_changed((uint32_t)row_index, button, favorite != 0 ? 1 : 0);
-        }
-        else
-        {
-            arcane_title_favorite_set_button_checked(button, favorite != 0 ? 1 : 0);
-        }
+        arcane_title_favorite_set_button_checked_if_changed((uint32_t)row_index, button, favorite != 0 ? 1 : 0);
         (void)arcane_title_favorite_refresh_title_window(title_window);
         return 1;
     }
@@ -8986,15 +9077,14 @@ static int __cdecl arcane_try_handle_custom_emote_dispatch(
     return 1;
 }
 
-static int __cdecl arcane_dispatch_wing_override(void* wing)
+static int __cdecl arcane_dispatch_wing_override(void* wing, void* owner)
 {
-    return arcane_resolve_wing_override(wing);
+    return arcane_resolve_wing_override(wing, owner);
 }
 
-static int __cdecl arcane_dispatch_wing_pre_override(void* wing, int style_id, int level)
+static int __cdecl arcane_dispatch_wing_pre_override(void* wing, void* owner, int style_id, int level)
 {
-    (void)wing;
-    return arcane_resolve_wing_pre_override(style_id, level);
+    return arcane_resolve_wing_pre_override(wing, owner, style_id, level);
 }
 
 __declspec(naked) void arcane_nscli_capture_hook(void)
@@ -9759,9 +9849,10 @@ __declspec(naked) void arcane_wing_display_hook(void)
         pushad
         pushfd
 
+        push esi
         push ebx
         call arcane_dispatch_wing_override
-        add esp, 4
+        add esp, 8
         mov g_wing_override_result, eax
 
         popfd
@@ -9796,9 +9887,10 @@ __declspec(naked) void arcane_wing_pre_resolve_hook(void)
 
         push ecx
         push eax
+        push esi
         push ebx
         call arcane_dispatch_wing_pre_override
-        add esp, 12
+        add esp, 16
         mov g_wing_pre_override_result, eax
 
         popfd
