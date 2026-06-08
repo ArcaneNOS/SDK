@@ -7933,7 +7933,7 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn status_timer_button_replaces_stock_crossed_sword_states_on_loaded_ui_atlas() {
+    fn status_timer_button_uses_dedicated_loaded_ui_sheet_without_replacing_reputation_icons() {
         let bridge = include_str!("../native/bridge.c");
         let patch_script = include_str!("../../../scripts/modding/patch_status_timer_icon.py");
         let status_button = bridge
@@ -7949,9 +7949,9 @@ preferred_base_address = 0x00400000
             .expect("status timer button section should exist");
 
         assert!(
-            bridge.contains("ARCANE_STATUS_TIMER_BUTTON_IMAGE_SHEET 0x5F000108u")
-                && patch_script.contains("TARGET_ENTRY_ID = 0x5F000108"),
-            "status timer button must use the same loaded NStpu UI atlas as the working community quest button",
+            bridge.contains("ARCANE_STATUS_TIMER_BUTTON_IMAGE_SHEET 0x5F00013Cu")
+                && patch_script.contains("TARGET_ENTRY_ID = 0x5F00013C"),
+            "status timer button must use its dedicated loaded NStpu sheet instead of overwriting the stock reputation atlas",
         );
         assert!(
             bridge.contains("{0, 0, 30, 30}")
@@ -7960,7 +7960,7 @@ preferred_base_address = 0x00400000
                 && !bridge.contains("{490, 454, 30, 30}")
                 && !bridge.contains("{520, 454, 30, 30}")
                 && !bridge.contains("{550, 454, 30, 30}"),
-            "status timer button should draw the three stock crossed-sword state slots after the patcher replaces them",
+            "status timer button should draw the three states from its own 90x30 sheet",
         );
         assert!(
             patch_script.contains("TARGET_RECTS")
@@ -7968,9 +7968,10 @@ preferred_base_address = 0x00400000
                     .contains("DEFAULT_ICON = Path(__file__).resolve().parents[2] / \"config\" / \"status_timer_icon.png\"")
                 && patch_script.contains("(60, 0, 30, 30)")
                 && patch_script.contains("atlas.paste")
+                && patch_script.contains("Image.new(\"RGBA\", (90, 30)")
                 && patch_script.contains("NStpuData*00.NOS")
                 && !patch_script.contains("NSipData.NOS"),
-            "status timer patcher should replace normal/hover/pressed states in the known-loaded UI NStpu atlas, not an unrelated NSip archive",
+            "status timer patcher should create a dedicated normal/hover/pressed NStpu sheet, not touch an unrelated NSip archive",
         );
         assert!(
             status_button.contains("ARCANE_STATUS_TIMER_BUTTON_IMAGE_SHEET")
