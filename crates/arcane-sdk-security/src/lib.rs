@@ -21,6 +21,9 @@ use windows_sys::Win32::Foundation::HMODULE;
 
 const SECURITY_VERIFY_KEY: &str = "security.verify";
 const STATIC_ONLY_RUNTIME_SCAN_INTERVAL_MS: u64 = 2_500;
+// Full .text SHA-256 is the expensive part of the runtime scan; cheap guards
+// (debugger, modules, 16-byte code windows) keep running every scan tick.
+const TEXT_INTEGRITY_VERIFY_INTERVAL_MS: u64 = 7_500;
 const PROTECTED_CODE_WINDOW_SIZE: usize = 16;
 const SYMBOL_WINSOCK_SEND: &[u8] = &[
     0xC1, 0x80, 0xA2, 0x5C, 0x6D, 0x06, 0x13, 0x08, 0xDB, 0xFF, 0x90,
@@ -42,6 +45,7 @@ pub struct SecurityFeature {
     guards: ProcessGuards,
     integrity: Vec<IntegrityTarget>,
     protected_code: Vec<ProtectedCodeTarget>,
+    last_text_section_verify: Option<Instant>,
 }
 
 impl SecurityFeature {
@@ -51,11 +55,18 @@ impl SecurityFeature {
             config,
             integrity: Vec::new(),
             protected_code: Vec::new(),
+            last_text_section_verify: None,
         }
     }
 
     fn verify_integrity(&mut self, phase: &str) -> anyhow::Result<()> {
+        self.verify_text_sections(phase)?;
+        self.verify_protected_code(phase)
+    }
+
+    fn verify_text_sections(&mut self, phase: &str) -> anyhow::Result<()> {
         let now = Instant::now();
+        self.last_text_section_verify = Some(now);
         let mut disabled_targets = Vec::new();
         for (index, target) in self.integrity.iter_mut().enumerate() {
             if !target.monitor.verify() {
@@ -98,6 +109,10 @@ impl SecurityFeature {
         for index in disabled_targets.into_iter().rev() {
             self.integrity.remove(index);
         }
+        Ok(())
+    }
+
+    fn verify_protected_code(&self, phase: &str) -> anyhow::Result<()> {
         for target in &self.protected_code {
             if !target.monitor.verify() {
                 anyhow::bail!(
@@ -107,6 +122,12 @@ impl SecurityFeature {
             }
         }
         Ok(())
+    }
+
+    fn text_section_verify_due(&self, now: Instant) -> bool {
+        self.last_text_section_verify.is_none_or(|last| {
+            now.duration_since(last) >= Duration::from_millis(TEXT_INTEGRITY_VERIFY_INTERVAL_MS)
+        })
     }
 
     fn runtime_scan_interval(&self) -> Duration {
@@ -189,14 +210,15 @@ impl Feature for SecurityFeature {
         if matches!(event, SdkEvent::Lifecycle(LifecycleEvent::RuntimeStarted)) {
             fail_closed((|| {
                 log::warn!(
-                    "Security module enabled (verify_on_start={}, block_debugger={}, block_suspicious_modules={}, block_new_modules={}, block_virtual_machine={}, scan_interval_ms={}, module_baseline_warmup_ms={})",
+                    "Security module enabled (verify_on_start={}, block_debugger={}, block_suspicious_modules={}, block_new_modules={}, block_virtual_machine={}, scan_interval_ms={}, module_baseline_warmup_ms={}, text_integrity_interval_ms={})",
                     self.config.verify_on_start,
                     self.config.block_debugger,
                     self.config.block_suspicious_modules,
                     self.config.block_new_modules,
                     self.config.block_virtual_machine,
                     self.config.scan_interval_ms,
-                    self.config.module_baseline_warmup_ms
+                    self.config.module_baseline_warmup_ms,
+                    TEXT_INTEGRITY_VERIFY_INTERVAL_MS
                 );
                 if self.config.verify_on_start {
                     self.verify_integrity("startup")?;
@@ -213,7 +235,10 @@ impl Feature for SecurityFeature {
     fn scheduled_work(&mut self, ctx: &GameContext, work: &ScheduledWork) -> anyhow::Result<()> {
         if work.key == SECURITY_VERIFY_KEY {
             fail_closed((|| {
-                self.verify_integrity("runtime")?;
+                self.verify_protected_code("runtime")?;
+                if self.text_section_verify_due(Instant::now()) {
+                    self.verify_text_sections("runtime")?;
+                }
                 self.guards.enforce_runtime()?;
                 ctx.scheduler()
                     .schedule_in(work.clone(), self.runtime_scan_interval())?;
@@ -300,5 +325,27 @@ mod tests {
         config.block_debugger = true;
         let feature = SecurityFeature::new(config);
         assert_eq!(feature.runtime_scan_interval(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn text_section_hash_is_throttled_independently_of_guard_ticks() {
+        let mut feature = SecurityFeature::new(SecurityConfig::default());
+
+        let now = Instant::now();
+        assert!(
+            feature.text_section_verify_due(now),
+            "first runtime tick must hash when startup verification never ran"
+        );
+
+        feature.last_text_section_verify = Some(now);
+        assert!(!feature.text_section_verify_due(now + Duration::from_millis(500)));
+        assert!(!feature.text_section_verify_due(
+            now + Duration::from_millis(TEXT_INTEGRITY_VERIFY_INTERVAL_MS - 1)
+        ));
+        assert!(
+            feature.text_section_verify_due(
+                now + Duration::from_millis(TEXT_INTEGRITY_VERIFY_INTERVAL_MS)
+            )
+        );
     }
 }
