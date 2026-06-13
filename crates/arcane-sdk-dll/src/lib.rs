@@ -112,6 +112,9 @@ const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
 const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
+const GUARD_TALKABLE_PACKET_HEADER: &str = "arc_gtalk";
+const CLIENT_INTERNAL_MONSTER_VISUAL_TYPE: i32 = 2;
+const WIRE_MONSTER_VISUAL_TYPE: i32 = 3;
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
 const ROLE_NO_IMAGE_OVERRIDE: u16 = 0xFFFF;
@@ -250,6 +253,14 @@ static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
     Lazy::new(PacketCaptureRuntimeState::default);
 static SPACE_TARGET_BLOCKS: Lazy<ParkingMutex<BTreeSet<(i32, i32)>>> =
     Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
+// Server-pushed id list of the Act4 faction guard monsters (Libel/Harpago) the client may talk to.
+// The TargetApply asm hook only injects `npc_req` for ids present here, scoping it to the two guards.
+static ACT4_GUARD_TALKABLE_IDS: Lazy<ParkingMutex<BTreeSet<i32>>> =
+    Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
+// Cloned packet gateway captured at bootstrap so the free `arcane_on_target_apply` export (called from
+// naked asm) can send `npc_req` back to the server without threading a handle through the hook.
+static ACT4_GUARD_GATEWAY: Lazy<ParkingMutex<Option<ClientPacketGateway>>> =
+    Lazy::new(|| ParkingMutex::new(None));
 static PENDING_STANDARD_INFO_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_MESSAGE_FILTER: Lazy<WindowMessageFilterState> =
     Lazy::new(WindowMessageFilterState::default);
@@ -2579,6 +2590,50 @@ fn clear_space_target_blocks() {
     SPACE_TARGET_BLOCKS.lock().clear();
 }
 
+fn parse_guard_talkable_packet(packet: &str) -> Option<(i32, bool)> {
+    let mut parts = packet.split_ascii_whitespace();
+    if parts.next()? != GUARD_TALKABLE_PACKET_HEADER {
+        return None;
+    }
+
+    let entity_id = parts.next()?.parse::<i32>().ok()?;
+    let talkable = parts.next()?.parse::<i32>().ok()? != 0;
+    if entity_id <= 0 {
+        return None;
+    }
+
+    Some((entity_id, talkable))
+}
+
+fn handle_guard_talkable_packet(packet: &str) {
+    let Some((entity_id, talkable)) = parse_guard_talkable_packet(packet) else {
+        return;
+    };
+
+    let mut ids = ACT4_GUARD_TALKABLE_IDS.lock();
+    if talkable {
+        ids.insert(entity_id);
+    } else {
+        ids.remove(&entity_id);
+    }
+    log::warn!("Act4 guard talkable updated entity_id={entity_id} talkable={talkable}");
+}
+
+fn clear_guard_talkable_ids() {
+    ACT4_GUARD_TALKABLE_IDS.lock().clear();
+}
+
+fn guard_talk_npc_req_packet(visual_type: i32, entity_id: i32) -> Option<String> {
+    if visual_type != CLIENT_INTERNAL_MONSTER_VISUAL_TYPE || entity_id <= 0 {
+        return None;
+    }
+    if !ACT4_GUARD_TALKABLE_IDS.lock().contains(&entity_id) {
+        return None;
+    }
+
+    Some(format!("npc_req {WIRE_MONSTER_VISUAL_TYPE} {entity_id}"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompanionSkillBarSlotUpdate {
     Pet([bool; 3]),
@@ -3987,6 +4042,7 @@ impl ArcaneHost {
                 let gateway = ClientPacketGateway::from_client(bootstrap.verified_client.as_ref())
                     .context("failed preparing packet gateway")?;
                 services.insert(gateway.clone());
+                *ACT4_GUARD_GATEWAY.lock() = Some(gateway.clone());
                 Some(gateway)
             } else {
                 bootstrap_log!(
@@ -6326,6 +6382,15 @@ pub extern "C" fn arcane_is_space_target_entity_blocked(visual_type: i32, entity
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_on_target_apply(visual_type: i32, entity_id: i32) {
+    if let Some(packet) = guard_talk_npc_req_packet(visual_type, entity_id) {
+        if let Some(gateway) = ACT4_GUARD_GATEWAY.lock().as_ref() {
+            let _ = gateway.send(&packet);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
@@ -6466,6 +6531,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_raid_box_drop_state = received_header.is_some_and(|header| header == b"rbxdrop");
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
     let is_space_target_block_state = received_header.is_some_and(|header| header == b"arc_tblk");
+    let is_guard_talkable = received_header.is_some_and(|header| header == b"arc_gtalk");
     let is_space_target_block_clear =
         received_header.is_some_and(|header| header == b"c_map" || header == b"mapclear");
     let is_companion_skill_bar_state =
@@ -6509,6 +6575,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_raid_box_drop_state
             && !is_ftpt_state
             && !is_space_target_block_state
+            && !is_guard_talkable
             && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
@@ -6539,8 +6606,12 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         if is_space_target_block_state {
             handle_space_target_block_packet(packet.as_str());
         }
+        if is_guard_talkable {
+            handle_guard_talkable_packet(packet.as_str());
+        }
         if is_space_target_block_clear {
             clear_space_target_blocks();
+            clear_guard_talkable_ids();
         }
     }
 }
@@ -6665,6 +6736,24 @@ mod tests {
             !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
             "TargetApply must not skip blocked entities just because the client visual type is not 3"
         );
+    }
+
+    #[test]
+    fn guard_talk_npc_req_is_only_built_for_internal_monster_targets() {
+        clear_guard_talkable_ids();
+        handle_guard_talkable_packet("arc_gtalk 1234 1");
+
+        assert_eq!(
+            guard_talk_npc_req_packet(2, 1234).as_deref(),
+            Some("npc_req 3 1234")
+        );
+        assert_eq!(guard_talk_npc_req_packet(1, 1234), None);
+        assert_eq!(guard_talk_npc_req_packet(3, 1234), None);
+        assert_eq!(guard_talk_npc_req_packet(4, 1234), None);
+        assert_eq!(guard_talk_npc_req_packet(2, 4321), None);
+        assert_eq!(guard_talk_npc_req_packet(2, 0), None);
+
+        clear_guard_talkable_ids();
     }
 
     #[test]

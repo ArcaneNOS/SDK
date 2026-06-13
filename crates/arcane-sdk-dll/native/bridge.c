@@ -15,6 +15,7 @@ extern int arcane_handle_motion_dispatch_from_ptr(void* item_wrapper);
 extern int arcane_handle_motion_skill_event_from_ptr(void* skill_struct);
 extern int arcane_is_space_target_blocked(int visual_type, int entity_id);
 extern int arcane_is_space_target_entity_blocked(int visual_type, int entity_id);
+extern void arcane_on_target_apply(int visual_type, int entity_id);
 extern void arcane_apply_battle_pass_row(uintptr_t widget_address, void* row, uintptr_t row_index);
 extern void arcane_post_create_standard_info_widget(void* widget);
 extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player_object);
@@ -9572,6 +9573,17 @@ __declspec(naked) void arcane_target_apply_block_hook(void)
         pop edx
         pop ecx
         pop eax
+        test edx, edx
+        jz arcane_target_apply_skip_notify
+        pushad
+        mov eax, dword ptr [edx + 8]      ; entity id
+        push eax
+        movzx eax, byte ptr [edx + 4]     ; visual type
+        push eax
+        call arcane_on_target_apply
+        add esp, 8
+        popad
+    arcane_target_apply_skip_notify:
         push ebp
         mov ebp, esp
         add esp, -0x4C
