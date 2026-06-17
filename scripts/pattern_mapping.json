@@ -305,6 +305,21 @@
   "CharCreateRefreshLevel81Literal": {
     "resolved_va": "0x00771480"
   },
+  "CharCreateSpecialClassUnlockPatch": {
+    "ghidra_func": "FUN_0076f684",
+    "offset_in_func": 7322,
+    "resolved_va": "0x0077131E"
+  },
+  "CharCreateCtorMartialRequirementPatch": {
+    "ghidra_func": "FUN_0076f684",
+    "offset_in_func": 3158,
+    "resolved_va": "0x007702DA"
+  },
+  "CharCreateSelectionRequirementPatch": {
+    "ghidra_func": "FUN_0076f684",
+    "offset_in_func": 5652,
+    "resolved_va": "0x00770C98"
+  },
   "_struct_offsets": {
     "NewCharacterStandardInfoWidget": {
       "source_file": "scripts/pattern_mapping.json",

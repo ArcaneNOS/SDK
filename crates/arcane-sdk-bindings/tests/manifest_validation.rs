@@ -29,3 +29,20 @@ fn manifest_contains_direct_character_creation_requirement_patch_symbols() {
         assert_eq!(symbol.deref_depth, 0, "{name} must be a direct patch VA");
     }
 }
+
+#[test]
+fn manifest_contains_transport_winsock_wrapper_symbols() {
+    let manifest = ClientManifest::load(manifest_path()).expect("manifest should load");
+
+    for (name, expected_va) in [
+        ("WinsockRecv", 0x004D_AD3C),
+        ("WinsockSend", 0x004D_AD84),
+        ("WinsockSelect", 0x004D_AED0),
+    ] {
+        let symbol = manifest
+            .symbol(name)
+            .unwrap_or_else(|| panic!("missing {name} symbol"));
+        assert_eq!(symbol.resolved_va, expected_va, "{name} VA changed");
+        assert_eq!(symbol.deref_depth, 0, "{name} must be a wrapper function entry");
+    }
+}

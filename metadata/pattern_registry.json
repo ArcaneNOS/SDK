@@ -411,6 +411,16 @@
       "deref_depth": 0
     },
     {
+      "address_id": "Hook_WinsockSelect",
+      "name": "WinsockSelect",
+      "required": true,
+      "bytes": "\\x53\\x56\\x57\\x81\\xC4\\xF0\\xFD\\xFF\\xFF\\x8B\\xD8\\x80\\xBB\\x34\\x43\\x00\\x00\\x00",
+      "mask": "xxxxxxxxxxxxxxxxxx",
+      "offset": 0,
+      "start_after": "_COUNT",
+      "deref_depth": 0
+    },
+    {
       "address_id": "Func_ScrollBarNext",
       "name": "ScrollBarNext",
       "required": false,
