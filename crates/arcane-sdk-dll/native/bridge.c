@@ -9554,27 +9554,12 @@ __declspec(naked) void arcane_target_apply_block_hook(void)
         push ecx
         push edx
 
+        cmp byte ptr [esp + 0x18], 0
+        jz arcane_target_apply_allow_target
         test edx, edx
-        jz allow_target
-        mov eax, dword ptr [edx + 0x8]
-        push eax
-        movzx eax, byte ptr [edx + 0x4]
-        push eax
-        call arcane_is_space_target_entity_blocked
-        add esp, 8
-        test eax, eax
-        jz allow_target
+        jz arcane_target_apply_allow_target
 
-        add esp, 12
-        xor eax, eax
-        ret 0x0C
-
-    allow_target:
-        pop edx
-        pop ecx
-        pop eax
-        test edx, edx
-        jz arcane_target_apply_skip_notify
+        mov edx, dword ptr [esp]
         pushad
         mov eax, dword ptr [edx + 8]      ; entity id
         push eax
@@ -9583,7 +9568,11 @@ __declspec(naked) void arcane_target_apply_block_hook(void)
         call arcane_on_target_apply
         add esp, 8
         popad
-    arcane_target_apply_skip_notify:
+
+    arcane_target_apply_allow_target:
+        pop edx
+        pop ecx
+        pop eax
         push ebp
         mov ebp, esp
         add esp, -0x4C

@@ -254,11 +254,12 @@ static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
 static SPACE_TARGET_BLOCKS: Lazy<ParkingMutex<BTreeSet<(i32, i32)>>> =
     Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
 // Server-pushed id list of the Act4 faction guard monsters (Libel/Harpago) the client may talk to.
-// The TargetApply asm hook only injects `npc_req` for ids present here, scoping it to the two guards.
+// The TargetApply asm hook injects `npc_req` on interaction clicks while still letting the original
+// client target selection run, so hp/name inspection continues to behave like a normal monster target.
 static ACT4_GUARD_TALKABLE_IDS: Lazy<ParkingMutex<BTreeSet<i32>>> =
     Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
-// Cloned packet gateway captured at bootstrap so the free `arcane_on_target_apply` export (called from
-// naked asm) can send `npc_req` back to the server without threading a handle through the hook.
+// Cloned packet gateway captured at bootstrap so the free `arcane_on_target_apply` export can send
+// `npc_req` back to the server from the native hook.
 static ACT4_GUARD_GATEWAY: Lazy<ParkingMutex<Option<ClientPacketGateway>>> =
     Lazy::new(|| ParkingMutex::new(None));
 static PENDING_STANDARD_INFO_WIDGET: AtomicUsize = AtomicUsize::new(0);
@@ -6735,6 +6736,40 @@ mod tests {
         assert!(
             !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
             "TargetApply must not skip blocked entities just because the client visual type is not 3"
+        );
+    }
+
+    #[test]
+    fn target_apply_injects_guard_npc_req_without_blocking_original_selection() {
+        let bridge = include_str!("../native/bridge.c");
+        let hook = bridge
+            .split("__declspec(naked) void arcane_target_apply_block_hook(void)")
+            .nth(1)
+            .expect("target apply hook should exist")
+            .split("__declspec(naked) void arcane_motion_dispatch_hook(void)")
+            .next()
+            .expect("target apply hook should end before motion dispatch hook");
+        assert!(
+            !hook.contains("ret 0x0C") && !hook.contains("xor eax, eax"),
+            "TargetApply hook must not swallow normal target selection; the client needs it for ncif/hp/name"
+        );
+        assert!(
+            !hook.contains("call arcane_is_space_target_entity_blocked"),
+            "space-target blocking is handled by SpaceTargetCandidateFilter, not by normal click TargetApply"
+        );
+        let interaction_flag = hook
+            .find("cmp byte ptr [esp + 0x18], 0")
+            .expect("TargetApply hook should only inject npc_req on the client interaction flag");
+        let notify = hook
+            .find("call arcane_on_target_apply")
+            .expect("talkable guard target should notify Rust");
+        let allow_target = hook
+            .find("arcane_target_apply_allow_target:")
+            .expect("target apply hook must keep an allow branch");
+
+        assert!(
+            interaction_flag < notify && notify < allow_target,
+            "TargetApply should inject npc_req before continuing the original client selection path"
         );
     }
 

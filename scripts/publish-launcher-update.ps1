@@ -124,48 +124,57 @@ function Verify-CdnFileHash {
     )
 
     $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $LocalPath).Hash.ToLowerInvariant()
-    $client = New-Object System.Net.WebClient
-    $client.Headers.Add('Cache-Control', 'no-cache')
-    $client.Headers.Add('Pragma', 'no-cache')
-    try {
-        $lastError = $null
-        for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
-            try {
-                $bytes = $client.DownloadData($Url)
-                $actualHash = Get-Sha256Hex -Bytes $bytes
-                $versionOk = $true
-                $actualVersion = $null
-
-                if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
-                    $text = [System.Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
-                    $actualVersion = ($text | ConvertFrom-Json).version
-                    $versionOk = $actualVersion -eq $ExpectedVersion
-                }
-
-                if ($actualHash -eq $expectedHash -and $versionOk) {
-                    return [pscustomobject]@{
-                        Url = $Url
-                        Hash = $actualHash
-                        Version = $actualVersion
-                        Bytes = $bytes.Length
-                        Attempt = $attempt
-                    }
-                }
-
-                $lastError = "hash/version mismatch: hash=$actualHash expected=$expectedHash version=$actualVersion expectedVersion=$ExpectedVersion"
-            } catch {
-                $lastError = $_.Exception.Message
+    $lastError = $null
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        $tempFile = [System.IO.Path]::GetTempFileName()
+        try {
+            $status = (& curl.exe -L -sS -o $tempFile -w '%{http_code}' $Url) -join ''
+            $curlExit = $LASTEXITCODE
+            if ($curlExit -ne 0) {
+                throw "curl failed with exit code $curlExit and HTTP status $status"
             }
 
-            if ($attempt -lt $Attempts) {
-                Start-Sleep -Seconds $DelaySeconds
+            if ($status -ne '200') {
+                throw "HTTP status $status"
+            }
+
+            $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tempFile).Hash.ToLowerInvariant()
+            $versionOk = $true
+            $actualVersion = $null
+            $bytes = (Get-Item -LiteralPath $tempFile).Length
+
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+                $text = Get-Content -Raw -LiteralPath $tempFile
+                $text = $text.TrimStart([char]0xFEFF)
+                $actualVersion = ($text | ConvertFrom-Json).version
+                $versionOk = $actualVersion -eq $ExpectedVersion
+            }
+
+            if ($actualHash -eq $expectedHash -and $versionOk) {
+                return [pscustomobject]@{
+                    Url = $Url
+                    Hash = $actualHash
+                    Version = $actualVersion
+                    Bytes = $bytes
+                    Attempt = $attempt
+                }
+            }
+
+            $lastError = "hash/version mismatch: hash=$actualHash expected=$expectedHash version=$actualVersion expectedVersion=$ExpectedVersion"
+        } catch {
+            $lastError = $_.Exception.Message
+        } finally {
+            if (Test-Path -LiteralPath $tempFile) {
+                Remove-Item -LiteralPath $tempFile -Force
             }
         }
 
-        throw "CDN verification failed for $Url after $Attempts attempts. Last error: $lastError"
-    } finally {
-        $client.Dispose()
+        if ($attempt -lt $Attempts) {
+            Start-Sleep -Seconds $DelaySeconds
+        }
     }
+
+    throw "CDN verification failed for $Url after $Attempts attempts. Last error: $lastError"
 }
 
 function Invoke-CloudflareFilePurge {
