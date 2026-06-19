@@ -55,21 +55,25 @@ CUSTOM_RENDER_SCALE_BOOST = 1.35
 CUSTOM_RENDER_SCALE_BOOST_BY_STAGE = {
     "5-8": 1.20,
 }
+# Ghidra FUN_00498c14 applies child+0x60 through FUN_004987dc before drawing
+# child+0x10; FUN_004987dc reads independent float triplets, so depth can be
+# reduced without changing visible width/height.
+CUSTOM_RENDER_Z_SCALE_FACTOR = 0.72
 CUSTOM_RENDER_X_SCALE_BOOST_BY_STAGE = {
     "9-10": 1.85,
     "11": 1.90,
-    "12": 1.95,
-    "13": 2.05,
-    "14": 2.10,
-    "15-20": 2.15,
+    "12": 1.90,
+    "13": 1.95,
+    "14": 1.98,
+    "15-20": 1.78,
 }
 CUSTOM_RENDER_YZ_SCALE_BOOST_BY_STAGE = {
     "9-10": 1.20,
     "11": 1.20,
     "12": 1.20,
-    "13": 1.18,
-    "14": 1.16,
-    "15-20": 1.12,
+    "13": 1.14,
+    "14": 1.12,
+    "15-20": 1.04,
 }
 CUSTOM_GEOMETRY_ANCHOR_STAGE_BY_STAGE = {
     "1-4": "1-4",
@@ -725,7 +729,7 @@ def main() -> None:
         render_scale_xyz = (
             base_scale * x_scale_boost,
             base_scale * yz_scale_boost,
-            base_scale * yz_scale_boost,
+            base_scale * yz_scale_boost * CUSTOM_RENDER_Z_SCALE_FACTOR,
         )
         template_center = tuple(float(value) for value in template_summary["render_center"])
         geometry_by_effect[patch.target_effect_id] = {
@@ -892,6 +896,11 @@ def main() -> None:
             scale_x, scale_y, scale_z = (float(value) for value in render_summary["scale"])
             width = float(render_summary["render_width"])
             height = float(render_summary["render_height"])
+            max_width_by_effect = {
+                7163: 2.90,
+                7164: 3.05,
+                7165: 3.25,
+            }
             if scale_x <= scale_y:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} is still using uniform/tall scale: "
@@ -905,6 +914,11 @@ def main() -> None:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} depth scale grew unexpectedly: "
                     f"scale_z={scale_z:.6f}, scale_y={scale_y:.6f}"
+                )
+            if patch.target_effect_id in max_width_by_effect and width > max_width_by_effect[patch.target_effect_id]:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} is too wide: "
+                    f"width={width:.6f}, max={max_width_by_effect[patch.target_effect_id]:.6f}"
                 )
         verify[str(patch.target_effect_id)] = {
             "children": len(effect["children"]),
