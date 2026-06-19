@@ -42,11 +42,11 @@ VERTEX_ARRAY_OFFSET = 0x36
 VERTEX_POSITION_STRIDE = 12
 SIDE_LOCAL_HALF_SIZE = 0.24
 COMPOSITE_LOCAL_HALF_WIDTH = 0.42
-GEOMETRY_DEPTH_SCALE = 0.12
+GEOMETRY_DEPTH_SCALE = 0.04
 TEXTURE_EDGE_MARGIN = 16
 TEXTURE_BOTTOM_MARGIN = 24
 MIN_UV_COVERAGE = 32000
-MIN_GEOMETRY_DEPTH = 0.01
+MIN_GEOMETRY_DEPTH = 0.003
 
 
 @dataclass(frozen=True)
@@ -265,10 +265,14 @@ def update_geometry_header_bounds(patched: bytearray, original_payload: bytes) -
     struct.pack_into("<f", patched, 0x24, max(struct.unpack_from("<f", original_payload, 0x24)[0], radius))
 
 
-def uv_coverage(payload: bytes) -> dict[str, int]:
+def nstge_uvs(payload: bytes) -> list[tuple[int, int]]:
     vertex_count = struct.unpack_from("<H", payload, VERTEX_COUNT_OFFSET)[0]
     uv_offset = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE
-    uvs = [struct.unpack_from("<hh", payload, uv_offset + index * 4) for index in range(vertex_count)]
+    return [struct.unpack_from("<hh", payload, uv_offset + index * 4) for index in range(vertex_count)]
+
+
+def uv_coverage(payload: bytes) -> dict[str, int]:
+    uvs = nstge_uvs(payload)
     u_values = [u for u, _ in uvs]
     v_values = [v for _, v in uvs]
     return {
@@ -277,50 +281,77 @@ def uv_coverage(payload: bytes) -> dict[str, int]:
     }
 
 
+def triangle_normal_z(point_a: tuple[float, float, float], point_b: tuple[float, float, float], point_c: tuple[float, float, float]) -> float:
+    ab = tuple(point_b[axis] - point_a[axis] for axis in range(3))
+    ac = tuple(point_c[axis] - point_a[axis] for axis in range(3))
+    normal_z = ab[0] * ac[1] - ab[1] * ac[0]
+    length = math.sqrt(
+        (ab[1] * ac[2] - ab[2] * ac[1]) ** 2
+        + (ab[2] * ac[0] - ab[0] * ac[2]) ** 2
+        + normal_z**2
+    )
+    if length == 0:
+        return 0.0
+    return normal_z / length
+
+
+def nstge_triangle_normal_z_values(payload: bytes) -> list[float]:
+    vertex_count = struct.unpack_from("<H", payload, VERTEX_COUNT_OFFSET)[0]
+    positions = [
+        struct.unpack_from("<fff", payload, VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE)
+        for index in range(vertex_count)
+    ]
+    cursor = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE + vertex_count * 4 + vertex_count * 3
+    group_count = payload[cursor]
+    cursor += 2
+    values: list[float] = []
+    for _ in range(group_count):
+        index_count = struct.unpack_from("<H", payload, cursor)[0]
+        cursor += 2
+        indices = list(struct.unpack_from("<" + "H" * index_count, payload, cursor))
+        cursor += index_count * 2
+        for index in range(0, len(indices) - 2, 3):
+            first, second, third = indices[index : index + 3]
+            if first >= vertex_count or second >= vertex_count or third >= vertex_count:
+                continue
+            values.append(triangle_normal_z(positions[first], positions[second], positions[third]))
+    return values
+
+
 def patch_full_wing_geometry(payload: bytes, *, texture_key: int) -> bytes:
     patched = bytearray(bind_geometry_to_texture(payload, texture_key))
     vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
     if vertex_count != 12:
         raise ValueError(f"expected stock Golden geometry with 12 vertices, got {vertex_count}")
 
-    left = -COMPOSITE_LOCAL_HALF_WIDTH
-    right = COMPOSITE_LOCAL_HALF_WIDTH
-    top = SIDE_LOCAL_HALF_SIZE
-    bottom = -SIDE_LOCAL_HALF_SIZE
-    mid = 0.0
-    stock_z = [
-        struct.unpack_from("<fff", payload, VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE)[2]
+    stock_positions = [
+        struct.unpack_from("<fff", payload, VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE)
         for index in range(vertex_count)
     ]
-    center_z = sum(stock_z) / len(stock_z)
-    flattened_z = [center_z + (z_pos - center_z) * GEOMETRY_DEPTH_SCALE for z_pos in stock_z]
-    positions = [
-        (right, top, flattened_z[0]),
-        (left, top, flattened_z[1]),
-        (right, bottom, flattened_z[2]),
-        (left, bottom, flattened_z[3]),
-        (right, mid, flattened_z[4]),
-        (left, mid, flattened_z[5]),
-        (right, bottom, flattened_z[6]),
-        (left, top, flattened_z[7]),
-        (right, top, flattened_z[8]),
-        (left, bottom, flattened_z[9]),
-        (right, mid, flattened_z[10]),
-        (left, mid, flattened_z[11]),
-    ]
+    source_bounds = nstge_bounds(payload)
+    scale_x = (COMPOSITE_LOCAL_HALF_WIDTH * 2.0) / float(source_bounds["width_x"])
+    scale_y = (SIDE_LOCAL_HALF_SIZE * 2.0) / float(source_bounds["height_y"])
+    positions = []
+    for x_pos, y_pos, z_pos in stock_positions:
+        positions.append(
+            (
+                (x_pos - float(source_bounds["center_x"])) * scale_x,
+                (y_pos - float(source_bounds["center_y"])) * scale_y,
+                float(source_bounds["center_z"]) + (z_pos - float(source_bounds["center_z"])) * GEOMETRY_DEPTH_SCALE,
+            )
+        )
+
+    stock_uvs = nstge_uvs(payload)
+    min_u = min(u for u, _ in stock_uvs)
+    max_u = max(u for u, _ in stock_uvs)
+    min_v = min(v for _, v in stock_uvs)
+    max_v = max(v for _, v in stock_uvs)
     uvs = [
-        (UV_COORD_MAX, 0),
-        (0, 0),
-        (UV_COORD_MAX, UV_COORD_MAX),
-        (0, UV_COORD_MAX),
-        (UV_COORD_MAX, UV_COORD_MAX // 2),
-        (0, UV_COORD_MAX // 2),
-        (UV_COORD_MAX, UV_COORD_MAX),
-        (0, 0),
-        (UV_COORD_MAX, 0),
-        (0, UV_COORD_MAX),
-        (UV_COORD_MAX, UV_COORD_MAX // 2),
-        (0, UV_COORD_MAX // 2),
+        (
+            round((u - min_u) * UV_COORD_MAX / (max_u - min_u)),
+            round((v - min_v) * UV_COORD_MAX / (max_v - min_v)),
+        )
+        for u, v in stock_uvs
     ]
 
     for index, position in enumerate(positions):
@@ -337,6 +368,8 @@ def patch_full_wing_geometry(payload: bytes, *, texture_key: int) -> bytes:
     bounds = nstge_bounds(bytes(patched))
     if float(bounds["depth_z"]) < MIN_GEOMETRY_DEPTH:
         raise AssertionError(f"Golden Wings geometry depth is too small: {bounds['depth_z']}")
+    if any(value < 0.65 for value in nstge_triangle_normal_z_values(bytes(patched))):
+        raise AssertionError("Golden Wings generated mesh has back-facing triangles; keep stock winding")
     return bytes(patched)
 
 
