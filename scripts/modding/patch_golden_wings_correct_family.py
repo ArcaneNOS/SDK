@@ -61,6 +61,10 @@ CUSTOM_RENDER_SCALE_BOOST_BY_STAGE = {
     "14": 1.50,
     "15-20": 1.50,
 }
+CUSTOM_GEOMETRY_ANCHOR_STAGE_BY_STAGE = {
+    "1-4": "1-4",
+    "5-8": "1-4",
+}
 CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
 
@@ -680,6 +684,9 @@ def main() -> None:
     geometry_replacements: dict[int, bytes] = {}
     geometry_by_effect: dict[int, dict[str, object]] = {}
     layout_by_stage: dict[str, dict[str, object]] = {}
+    first_patch_by_stage: dict[str, EffectPatch] = {}
+    for patch in GOLDEN_WING_EFFECTS:
+        first_patch_by_stage.setdefault(patch.stage_label, patch)
 
     for patch in GOLDEN_WING_EFFECTS:
         template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
@@ -687,7 +694,15 @@ def main() -> None:
         source_render_key = int(template_child["raw_u32_10"])
         source_payload = nstge_archive.get_record(source_render_key).payload
         source_bounds = nstge_bounds(source_payload)
-        custom_payload = patch_one_body_geometry(source_payload, texture_key=patch.texture_key)
+        geometry_stage_label = CUSTOM_GEOMETRY_ANCHOR_STAGE_BY_STAGE.get(patch.stage_label, patch.stage_label)
+        geometry_anchor_patch = first_patch_by_stage[geometry_stage_label]
+        geometry_template_effect = decode_nseff_effect(
+            nseff_archive.get_record(geometry_anchor_patch.template_effect_id),
+            export=True,
+        )
+        geometry_source_render_key = int(geometry_template_effect["children"][0]["raw_u32_10"])
+        geometry_source_payload = nstge_archive.get_record(geometry_source_render_key).payload
+        custom_payload = patch_one_body_geometry(geometry_source_payload, texture_key=patch.texture_key)
         custom_bounds = nstge_bounds(custom_payload)
         geometry_replacements[patch.render_key] = custom_payload
 
@@ -700,6 +715,7 @@ def main() -> None:
         geometry_by_effect[patch.target_effect_id] = {
             "template_effect": template_effect,
             "source_render_key": source_render_key,
+            "geometry_source_render_key": geometry_source_render_key,
             "render_key": patch.render_key,
             "texture_key": patch.texture_key,
             "custom_bounds": custom_bounds,
@@ -803,6 +819,7 @@ def main() -> None:
                 "template_effect_id": patch.template_effect_id,
                 "stage": patch.stage_label,
                 "source_render_key": f"0x{geometry['source_render_key']:08X}",
+                "geometry_source_render_key": f"0x{geometry['geometry_source_render_key']:08X}",
                 "custom_render_key": f"0x{patch.render_key:08X}",
                 "texture_key": f"0x{patch.texture_key:08X}",
             }
@@ -815,6 +832,7 @@ def main() -> None:
 
     verify_archive = NtDataArchive.from_path(nseff_output)
     verify = {}
+    low_upgrade_body_ratios: dict[int, float] = {}
     for patch in GOLDEN_WING_EFFECTS:
         effect = decode_nseff_effect(verify_archive.get_record(patch.target_effect_id), export=True)
         if len(effect["children"]) != 1:
@@ -840,6 +858,8 @@ def main() -> None:
         native_bounds = nstge_bounds(verify_nstge_archive.get_record(child["raw_u32_10"]).payload)
         native_uv_bbox = uv_pixel_bbox(verify_nstge_archive.get_record(child["raw_u32_10"]).payload, (256, 256))
         render_summary = rendered_child_summary(child, native_bounds)
+        if patch.target_effect_id in {7156, 7157, 7158, 7159}:
+            low_upgrade_body_ratios[patch.target_effect_id] = float(native_bounds["height_y"]) / float(native_bounds["width_x"])
         if native_uv_bbox[2] - native_uv_bbox[0] < 240 or native_uv_bbox[3] - native_uv_bbox[1] < 230:
             raise AssertionError(f"effect {patch.target_effect_id} UV footprint is too small: {native_uv_bbox}")
         if patch.target_effect_id == 7156:
@@ -861,6 +881,13 @@ def main() -> None:
                 if isinstance(value, (int, float))
             },
         }
+    low_upgrade_anchor_ratio = low_upgrade_body_ratios[7156]
+    for effect_id, ratio in sorted(low_upgrade_body_ratios.items()):
+        if ratio > low_upgrade_anchor_ratio + 0.10:
+            raise AssertionError(
+                f"effect {effect_id} low-upgrade body became vertical: ratio {ratio:.3f}, "
+                f"anchor {low_upgrade_anchor_ratio:.3f}"
+            )
 
     preview_path = output_dir / "preview.png"
     make_preview(preview_rows, preview_path)
