@@ -73,14 +73,14 @@ class EffectPatch:
 # Texture/geometry keys use the same NStpe modulo slots as the Golden Eagle
 # family, but are isolated from the stock 0x4FB070xx records.
 TEXTURE_STAGES: tuple[TextureStage, ...] = (
-    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 1.38, (0.38, 0.17, 0.18), (-0.38, 0.17, 0.18)),
-    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 1.48, (0.41, 0.18, 0.18), (-0.41, 0.18, 0.18)),
-    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 1.58, (0.44, 0.19, 0.18), (-0.44, 0.19, 0.18)),
-    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 1.66, (0.46, 0.20, 0.18), (-0.46, 0.20, 0.18)),
-    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 1.74, (0.48, 0.20, 0.18), (-0.48, 0.20, 0.18)),
-    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 1.82, (0.50, 0.21, 0.18), (-0.50, 0.21, 0.18)),
-    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 1.90, (0.52, 0.21, 0.18), (-0.52, 0.21, 0.18)),
-    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 1.98, (0.54, 0.22, 0.18), (-0.54, 0.22, 0.18)),
+    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 1.38, (0.38, 0.12, -0.13), (-0.38, 0.12, -0.13)),
+    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 1.48, (0.41, 0.13, -0.13), (-0.41, 0.13, -0.13)),
+    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 1.58, (0.44, 0.14, -0.13), (-0.44, 0.14, -0.13)),
+    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 1.66, (0.46, 0.14, -0.13), (-0.46, 0.14, -0.13)),
+    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 1.74, (0.48, 0.15, -0.13), (-0.48, 0.15, -0.13)),
+    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 1.82, (0.50, 0.15, -0.13), (-0.50, 0.15, -0.13)),
+    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 1.90, (0.52, 0.15, -0.13), (-0.52, 0.15, -0.13)),
+    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 1.98, (0.54, 0.16, -0.13), (-0.54, 0.16, -0.13)),
 )
 
 
@@ -393,6 +393,28 @@ def retune_child_scale_to_center(
     }
 
 
+def rendered_child_summary(child: dict[str, object], bounds: dict[str, float | int]) -> dict[str, object]:
+    scale_segment = fixup_segment(child, "fixup_60", "fixup_60.part1")
+    offset_segment = fixup_segment(child, "fixup_60", "fixup_60.part2")
+    if scale_segment is None or offset_segment is None:
+        raise ValueError("Golden Wings child is missing scale/offset fixups")
+
+    scale = average_triplet(triplets(segment_payload(scale_segment)))
+    offset = average_triplet(triplets(segment_payload(offset_segment)))
+    center = (
+        float(bounds["center_x"]) * scale[0] + offset[0],
+        float(bounds["center_y"]) * scale[1] + offset[1],
+        float(bounds["center_z"]) * scale[2] + offset[2],
+    )
+    return {
+        "scale": [round(value, 6) for value in scale],
+        "offset": [round(value, 6) for value in offset],
+        "render_center": [round(value, 6) for value in center],
+        "render_bottom_y": round(float(bounds["min_y"]) * scale[1] + offset[1], 6),
+        "blend_flags_0c_0f": bytes.fromhex(str(child["raw_prefix_hex"]))[0x0C:0x10].hex(" ", 1),
+    }
+
+
 def patch_child_render_key(child: dict[str, object], value: int) -> None:
     prefix = bytearray(bytes.fromhex(str(child["raw_prefix_hex"])))
     struct.pack_into("<I", prefix, 0x10, value)
@@ -471,8 +493,10 @@ def main() -> None:
     left_geometry = nstge_archive.get_record(STOCK_LEFT_GEOMETRY_KEY)
 
     for stage in TEXTURE_STAGES:
-        right_ref = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
-        left_ref = Image.open(args.reference_dir / f"{stage.source_prefix} left.png").convert("RGBA")
+        # Ghidra confirms the effect transform groups are applied per child;
+        # the live client screenshot showed this positive-X assignment inverted.
+        right_ref = Image.open(args.reference_dir / f"{stage.source_prefix} left.png").convert("RGBA")
+        left_ref = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
         right_image = fit_reference_to_layout(
             right_ref,
             target_height=stage.target_height,
@@ -584,6 +608,8 @@ def main() -> None:
             "left_material_ref": f"0x{left_material_ref:08X}",
             "right_bounds": {key: round(float(value), 6) for key, value in right_bounds.items() if isinstance(value, (int, float))},
             "left_bounds": {key: round(float(value), 6) for key, value in left_bounds.items() if isinstance(value, (int, float))},
+            "right_render": rendered_child_summary(effect["children"][0], right_bounds),
+            "left_render": rendered_child_summary(effect["children"][1], left_bounds),
         }
 
     preview_path = output_dir / "preview.png"
@@ -592,7 +618,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit left/right rendered center so the halves no longer overlap at x=0.",
+                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit rendered center; custom Golden artwork is assigned to the viewer side used by the client transform, and Z depth is aligned back toward the stock Golden body depth.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
