@@ -52,6 +52,7 @@ UV_BOTTOM_MARGIN = 10
 CUSTOM_GEOMETRY_X_SCALE = 0.55
 CUSTOM_GEOMETRY_Z_SCALE = 0.55
 CUSTOM_RENDER_SCALE_BOOST = 1.35
+CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
 
 @dataclass(frozen=True)
@@ -685,6 +686,7 @@ def main() -> None:
         template_scale = template_summary["scale"]
         base_scale = sum(float(value) for value in template_scale) / 3.0
         render_scale = base_scale * CUSTOM_RENDER_SCALE_BOOST
+        template_center = tuple(float(value) for value in template_summary["render_center"])
         geometry_by_effect[patch.target_effect_id] = {
             "template_effect": template_effect,
             "source_render_key": source_render_key,
@@ -692,7 +694,11 @@ def main() -> None:
             "texture_key": patch.texture_key,
             "custom_bounds": custom_bounds,
             "render_scale": render_scale,
-            "target_center": tuple(float(value) for value in template_summary["render_center"]),
+            "target_center": (
+                template_center[0],
+                template_center[1] + CUSTOM_RENDER_CENTER_Y_LIFT,
+                template_center[2],
+            ),
             "uv_bbox": uv_pixel_bbox(custom_payload, (256, 256)),
         }
 
