@@ -6631,7 +6631,7 @@ mod tests {
     }
 
     #[test]
-    fn wing_overrides_only_apply_to_player_visual_entities() {
+    fn wing_raw_override_keeps_owner_guard_but_pre_resolve_uses_style_level_only() {
         let catalog = WingDisplayCatalog {
             source: Some("test".to_owned()),
             raw_overrides_by_raw_id: BTreeMap::from([(12_345, 54_321)]),
@@ -6665,7 +6665,7 @@ mod tests {
         );
         assert_eq!(
             arcane_resolve_wing_pre_override(wing_ptr, monster_owner_ptr, 222, 10),
-            i32::MIN
+            65_432
         );
     }
 
@@ -10020,11 +10020,11 @@ pub extern "C" fn arcane_clear_role_ark_image_id() {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_resolve_wing_pre_override(
     wing: *mut c_void,
-    owner: *mut c_void,
+    _owner: *mut c_void,
     style_id: i32,
     level: i32,
 ) -> i32 {
-    if wing.is_null() || !wing_override_owner_is_player(owner) {
+    if wing.is_null() {
         return i32::MIN;
     }
 
