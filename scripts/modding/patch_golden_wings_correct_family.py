@@ -79,6 +79,12 @@ CUSTOM_GEOMETRY_ANCHOR_STAGE_BY_STAGE = {
     "1-4": "1-4",
     "5-8": "1-4",
 }
+CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
+    "12": 0.16,
+    "13": 0.22,
+    "14": 0.30,
+    "15-20": 0.38,
+}
 CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
 
@@ -357,6 +363,27 @@ def nstge_uvs(payload: bytes) -> list[tuple[int, int]]:
     vertex_count = struct.unpack_from("<H", payload, VERTEX_COUNT_OFFSET)[0]
     uv_offset = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE
     return [struct.unpack_from("<hh", payload, uv_offset + index * 4) for index in range(vertex_count)]
+
+
+def extend_bottom_uv_rows(payload: bytes, *, bottom_extension: float) -> bytes:
+    patched = bytearray(payload)
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+    uvs = nstge_uvs(payload)
+    min_v = min(v for _, v in uvs)
+    max_v = max(v for _, v in uvs)
+    lower_band_start = min_v + (max_v - min_v) * 0.75
+
+    for index, (_, v_pos) in enumerate(uvs):
+        if v_pos <= lower_band_start:
+            continue
+        weight = (v_pos - lower_band_start) / max(1.0, max_v - lower_band_start)
+        offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
+        x_pos, y_pos, z_pos = struct.unpack_from("<fff", patched, offset)
+        y_pos -= bottom_extension * (weight ** 1.15)
+        struct.pack_into("<fff", patched, offset, x_pos, y_pos, z_pos)
+
+    update_geometry_header_bounds(patched, payload)
+    return bytes(patched)
 
 
 def uv_coverage(payload: bytes) -> dict[str, int]:
@@ -717,6 +744,10 @@ def main() -> None:
         geometry_source_render_key = int(geometry_template_effect["children"][0]["raw_u32_10"])
         geometry_source_payload = nstge_archive.get_record(geometry_source_render_key).payload
         custom_payload = patch_one_body_geometry(geometry_source_payload, texture_key=patch.texture_key)
+        placement_bounds = nstge_bounds(custom_payload)
+        bottom_extension = CUSTOM_BOTTOM_EXTENSION_BY_STAGE.get(patch.stage_label, 0.0)
+        if bottom_extension > 0:
+            custom_payload = extend_bottom_uv_rows(custom_payload, bottom_extension=bottom_extension)
         custom_bounds = nstge_bounds(custom_payload)
         geometry_replacements[patch.render_key] = custom_payload
 
@@ -739,6 +770,8 @@ def main() -> None:
             "render_key": patch.render_key,
             "texture_key": patch.texture_key,
             "custom_bounds": custom_bounds,
+            "placement_bounds": placement_bounds,
+            "bottom_extension": bottom_extension,
             "render_scale_xyz": render_scale_xyz,
             "scale_boost": scale_boost,
             "x_scale_boost": x_scale_boost,
@@ -831,7 +864,7 @@ def main() -> None:
             target_effect_id=patch.target_effect_id,
             render_key=patch.render_key,
             texture_key=patch.texture_key,
-            geometry_bounds=geometry["custom_bounds"],
+            geometry_bounds=geometry["placement_bounds"],
             render_scale_xyz=geometry["render_scale_xyz"],
             target_center=geometry["target_center"],
         )
@@ -845,6 +878,7 @@ def main() -> None:
                 "custom_render_key": f"0x{patch.render_key:08X}",
                 "texture_key": f"0x{patch.texture_key:08X}",
                 "render_scale_xyz": [round(float(value), 6) for value in geometry["render_scale_xyz"]],
+                "bottom_extension": round(float(geometry["bottom_extension"]), 6),
                 "x_scale_boost": round(float(geometry["x_scale_boost"]), 6),
                 "yz_scale_boost": round(float(geometry["yz_scale_boost"]), 6),
             }
@@ -883,6 +917,10 @@ def main() -> None:
         native_bounds = nstge_bounds(verify_nstge_archive.get_record(child["raw_u32_10"]).payload)
         native_uv_bbox = uv_pixel_bbox(verify_nstge_archive.get_record(child["raw_u32_10"]).payload, (256, 256))
         render_summary = rendered_child_summary(child, native_bounds)
+        geometry = geometry_by_effect[patch.target_effect_id]
+        bottom_extension = float(geometry["bottom_extension"])
+        if bottom_extension > 0 and float(native_bounds["min_y"]) >= float(geometry["placement_bounds"]["min_y"]):
+            raise AssertionError(f"effect {patch.target_effect_id} bottom rows were not extended")
         if patch.target_effect_id in {7156, 7157, 7158, 7159}:
             low_upgrade_body_ratios[patch.target_effect_id] = float(native_bounds["height_y"]) / float(native_bounds["width_x"])
         if native_uv_bbox[2] - native_uv_bbox[0] < 240 or native_uv_bbox[3] - native_uv_bbox[1] < 230:
