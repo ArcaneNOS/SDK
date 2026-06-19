@@ -47,6 +47,8 @@ TEXTURE_EDGE_MARGIN = 16
 TEXTURE_BOTTOM_MARGIN = 24
 MIN_UV_COVERAGE = 32000
 MIN_GEOMETRY_DEPTH = 0.003
+UV_MARGIN = 4
+UV_BOTTOM_MARGIN = 10
 
 
 @dataclass(frozen=True)
@@ -90,16 +92,16 @@ TEXTURE_STAGES: tuple[TextureStage, ...] = (
 # +7/+8 -> 0x1BF7, +9/+10 -> 0x1BF8, +11 -> 0x1BF9,
 # +12 -> 0x1BFA, +13 -> 0x1BFB, +14 -> 0x1BFC, +15..20 -> 0x1BFD.
 GOLDEN_WING_EFFECTS: tuple[EffectPatch, ...] = (
-    EffectPatch(7156, 8118, "1-4", 0x4FB07406),
-    EffectPatch(7157, 8117, "1-4", 0x4FB07406),
-    EffectPatch(7158, 8116, "5-8", 0x4FB0740E),
-    EffectPatch(7159, 8115, "5-8", 0x4FB0740E),
-    EffectPatch(7160, 8114, "9-10", 0x4FB07416),
-    EffectPatch(7161, 8113, "11", 0x4FB0741E),
-    EffectPatch(7162, 8112, "12", 0x4FB07426),
-    EffectPatch(7163, 8111, "13", 0x4FB0742E),
-    EffectPatch(7164, 8110, "14", 0x4FB07436),
-    EffectPatch(7165, 8109, "15-20", 0x4FB0743E),
+    EffectPatch(7156, 8159, "1-4", 0x4FB07406),
+    EffectPatch(7157, 8160, "1-4", 0x4FB07406),
+    EffectPatch(7158, 8161, "5-8", 0x4FB0740E),
+    EffectPatch(7159, 8162, "5-8", 0x4FB0740E),
+    EffectPatch(7160, 8163, "9-10", 0x4FB07416),
+    EffectPatch(7161, 8164, "11", 0x4FB0741E),
+    EffectPatch(7162, 8165, "12", 0x4FB07426),
+    EffectPatch(7163, 8166, "13", 0x4FB0742E),
+    EffectPatch(7164, 8167, "14", 0x4FB07436),
+    EffectPatch(7165, 8168, "15-20", 0x4FB0743E),
 )
 
 
@@ -153,29 +155,69 @@ def prepare_reference(image: Image.Image) -> Image.Image:
 def fit_reference_to_layout(
     source: Image.Image,
     *,
-    target_height: int,
+    target_bbox: tuple[int, int, int, int],
     vertical_offset: int,
 ) -> Image.Image:
     source = prepare_reference(source)
     crop = source.crop(strong_alpha_bbox(source))
-    max_width = 256 - (TEXTURE_EDGE_MARGIN * 2)
-    max_height = min(target_height, 256 - TEXTURE_EDGE_MARGIN - TEXTURE_BOTTOM_MARGIN)
-    scale = min(max_width / crop.width, max_height / crop.height)
+    left, top, right, bottom = shift_bbox_down(target_bbox, vertical_offset)
+    target_width = right - left
+    target_height = bottom - top
+    scale = min(target_width / crop.width, target_height / crop.height)
     resized = crop.resize(
         (max(1, round(crop.width * scale)), max(1, round(crop.height * scale))),
         Image.Resampling.LANCZOS,
     )
 
     canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    x_pos = (canvas.width - resized.width) // 2
-    y_pos = min(
-        canvas.height - resized.height - TEXTURE_BOTTOM_MARGIN,
-        max(TEXTURE_EDGE_MARGIN, (canvas.height - resized.height) // 2),
-    ) + vertical_offset
+    x_pos = left + (target_width - resized.width) // 2
+    y_pos = top + (target_height - resized.height) // 2
     x_pos = max(0, min(canvas.width - resized.width, x_pos))
-    y_pos = max(TEXTURE_EDGE_MARGIN, min(canvas.height - resized.height - TEXTURE_BOTTOM_MARGIN, y_pos))
+    y_pos = max(0, min(canvas.height - resized.height, y_pos))
     canvas.alpha_composite(resized, (x_pos, y_pos))
     return canvas
+
+
+def shift_bbox_down(bbox: tuple[int, int, int, int], amount: int, *, canvas_height: int = 256) -> tuple[int, int, int, int]:
+    left, top, right, bottom = bbox
+    clamped = max(-top, min(amount, canvas_height - bottom))
+    return left, top + clamped, right, bottom + clamped
+
+
+def uv_pixel_bbox(payload: bytes, texture_size: tuple[int, int]) -> tuple[int, int, int, int]:
+    width, height = texture_size
+    uvs = nstge_uvs(payload)
+    xs = [round(max(0, min(UV_COORD_MAX, u)) / UV_COORD_MAX * (width - 1)) for u, _ in uvs]
+    ys = [round(max(0, min(UV_COORD_MAX, v)) / UV_COORD_MAX * (height - 1)) for _, v in uvs]
+    return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+
+
+def inset_bbox(bbox: tuple[int, int, int, int], *, width: int, height: int) -> tuple[int, int, int, int]:
+    left, top, right, bottom = bbox
+    left = max(0, left + UV_MARGIN)
+    top = max(0, top + UV_MARGIN)
+    right = min(width, right - UV_MARGIN)
+    bottom = min(height, bottom - UV_BOTTOM_MARGIN)
+    if right <= left or bottom <= top:
+        raise ValueError(f"invalid UV bbox after inset: {bbox}")
+    return left, top, right, bottom
+
+
+def union_bboxes(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+    if not boxes:
+        raise ValueError("cannot union empty bbox list")
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+
+
+def bbox_inside(inner: tuple[int, int, int, int] | None, outer: tuple[int, int, int, int]) -> bool:
+    if inner is None:
+        return False
+    return inner[0] >= outer[0] and inner[1] >= outer[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
 
 
 def update_texture(
@@ -542,19 +584,54 @@ def main() -> None:
     preview_rows: list[tuple[str, Image.Image, Image.Image]] = []
     texture_manifest: list[dict[str, object]] = []
 
+    nseff_path = args.data_dir / "NSeffData.NOS"
+    nseff_archive = NtDataArchive.from_path(nseff_path)
+    nstge_archive = NtDataArchive.from_path(args.data_dir / "NStgeData.NOS")
+    layout_by_stage: dict[str, dict[str, object]] = {}
     for stage in TEXTURE_STAGES:
+        uv_boxes: list[tuple[int, int, int, int]] = []
+        render_keys: list[int] = []
+        template_effect_ids: list[int] = []
+        for patch in GOLDEN_WING_EFFECTS:
+            if patch.stage_label != stage.label:
+                continue
+            template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
+            child = template_effect["children"][0]
+            render_key = int(child["raw_u32_10"])
+            render_keys.append(render_key)
+            template_effect_ids.append(patch.template_effect_id)
+            uv_boxes.append(uv_pixel_bbox(nstge_archive.get_record(render_key).payload, (256, 256)))
+        uv_bbox = union_bboxes(uv_boxes)
+        target_bbox = inset_bbox(uv_bbox, width=256, height=256)
+        layout_by_stage[stage.label] = {
+            "template_effect_ids": template_effect_ids,
+            "render_keys": render_keys,
+            "uv_bbox": uv_bbox,
+            "target_bbox": target_bbox,
+        }
+
+    for stage in TEXTURE_STAGES:
+        layout = layout_by_stage[stage.label]
+        target_bbox = layout["target_bbox"]
         right_ref = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
         left_ref = Image.open(args.reference_dir / f"{stage.source_prefix} left.png").convert("RGBA")
         right_image = fit_reference_to_layout(
             right_ref,
-            target_height=stage.target_height,
+            target_bbox=target_bbox,
             vertical_offset=args.vertical_offset,
         )
         left_image = fit_reference_to_layout(
             left_ref,
-            target_height=stage.target_height,
+            target_bbox=target_bbox,
             vertical_offset=args.vertical_offset,
         )
+        shifted_target_bbox = shift_bbox_down(target_bbox, args.vertical_offset)
+        right_alpha_bbox = right_image.getchannel("A").getbbox()
+        left_alpha_bbox = left_image.getchannel("A").getbbox()
+        if not bbox_inside(right_alpha_bbox, shifted_target_bbox):
+            raise AssertionError(f"{stage.label} right texture bbox {right_alpha_bbox} escapes UV target {shifted_target_bbox}")
+        if not bbox_inside(left_alpha_bbox, shifted_target_bbox):
+            raise AssertionError(f"{stage.label} left texture bbox {left_alpha_bbox} escapes UV target {shifted_target_bbox}")
 
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.right_key, template_key=stage.template_right_key, image=right_image)
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.left_key, template_key=stage.template_left_key, image=left_image)
@@ -569,9 +646,14 @@ def main() -> None:
                 "left_key": f"0x{stage.left_key:08X}",
                 "source_prefix": stage.source_prefix,
                 "target_height": stage.target_height,
+                "template_effect_ids": layout["template_effect_ids"],
+                "render_keys": [f"0x{key:08X}" for key in layout["render_keys"]],
+                "uv_bbox": list(layout["uv_bbox"]),
+                "target_bbox": list(target_bbox),
+                "shifted_target_bbox": list(shifted_target_bbox),
                 "vertical_offset_px": args.vertical_offset,
-                "right_alpha_bbox": list(right_image.getchannel("A").getbbox() or ()),
-                "left_alpha_bbox": list(left_image.getchannel("A").getbbox() or ()),
+                "right_alpha_bbox": list(right_alpha_bbox or ()),
+                "left_alpha_bbox": list(left_alpha_bbox or ()),
             }
         )
 
@@ -582,9 +664,6 @@ def main() -> None:
         outputs[source_path.name] = str(output_path)
         print(f"Wrote {output_path}")
 
-    nseff_path = args.data_dir / "NSeffData.NOS"
-    nseff_archive = NtDataArchive.from_path(nseff_path)
-    nstge_archive = NtDataArchive.from_path(args.data_dir / "NStgeData.NOS")
     replacements: dict[int, bytes] = {}
     effect_manifest: list[dict[str, object]] = []
     for patch in GOLDEN_WING_EFFECTS:
