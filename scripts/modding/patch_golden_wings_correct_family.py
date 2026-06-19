@@ -86,11 +86,13 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "15-20": 0.38,
 }
 # Native Onyx 7146 uses child+0x60 scale 0.15,0.10,0.12 on body
-# 0x4FB000C6, which renders as roughly this footprint in client space. Use
-# that as the high-tier Golden footprint instead of letting the tall custom
-# body keep growing with upgrade level.
+# 0x4FB000C6. Ghidra FUN_004987dc feeds those triplets into the render
+# matrix, so keep the same transform ratios instead of using an extreme
+# X/Y scale split that makes the wing look skewed during motion.
 ONYX_REFERENCE_RENDER_WIDTH = 2.534190
-ONYX_REFERENCE_RENDER_HEIGHT = 1.035139
+GOLDEN_ONYX_RATIO_RENDER_HEIGHT = 1.20
+ONYX_REFERENCE_SCALE_XY_RATIO = 1.5
+ONYX_REFERENCE_SCALE_ZY_RATIO = 1.2
 ONYX_FOOTPRINT_STAGES = {"9-10", "11", "12", "13", "14", "15-20"}
 CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
@@ -387,6 +389,25 @@ def extend_bottom_uv_rows(payload: bytes, *, bottom_extension: float) -> bytes:
         offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
         x_pos, y_pos, z_pos = struct.unpack_from("<fff", patched, offset)
         y_pos -= bottom_extension * (weight ** 1.15)
+        struct.pack_into("<fff", patched, offset, x_pos, y_pos, z_pos)
+
+    update_geometry_header_bounds(patched, payload)
+    return bytes(patched)
+
+
+def scale_geometry_y_to_height(payload: bytes, *, target_height: float, anchor_y: float) -> bytes:
+    patched = bytearray(payload)
+    bounds = nstge_bounds(payload)
+    current_height = float(bounds["height_y"])
+    if current_height <= 0:
+        raise ValueError("cannot normalize Golden Wings geometry with empty Y bounds")
+    factor = target_height / current_height
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+
+    for index in range(vertex_count):
+        offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
+        x_pos, y_pos, z_pos = struct.unpack_from("<fff", patched, offset)
+        y_pos = anchor_y + (y_pos - anchor_y) * factor
         struct.pack_into("<fff", patched, offset, x_pos, y_pos, z_pos)
 
     update_geometry_header_bounds(patched, payload)
@@ -755,6 +776,20 @@ def main() -> None:
         bottom_extension = CUSTOM_BOTTOM_EXTENSION_BY_STAGE.get(patch.stage_label, 0.0)
         if bottom_extension > 0:
             custom_payload = extend_bottom_uv_rows(custom_payload, bottom_extension=bottom_extension)
+        geometry_y_scale_factor = 1.0
+        if patch.stage_label in ONYX_FOOTPRINT_STAGES:
+            pre_normalize_bounds = nstge_bounds(custom_payload)
+            onyx_ratio_scale_y = (
+                ONYX_REFERENCE_RENDER_WIDTH / float(pre_normalize_bounds["width_x"])
+            ) / ONYX_REFERENCE_SCALE_XY_RATIO
+            target_geometry_height = GOLDEN_ONYX_RATIO_RENDER_HEIGHT / onyx_ratio_scale_y
+            custom_payload = scale_geometry_y_to_height(
+                custom_payload,
+                target_height=target_geometry_height,
+                anchor_y=float(pre_normalize_bounds["min_y"]),
+            )
+            normalized_bounds = nstge_bounds(custom_payload)
+            geometry_y_scale_factor = float(normalized_bounds["height_y"]) / float(pre_normalize_bounds["height_y"])
         custom_bounds = nstge_bounds(custom_payload)
         geometry_replacements[patch.render_key] = custom_payload
 
@@ -767,8 +802,9 @@ def main() -> None:
         if patch.stage_label in ONYX_FOOTPRINT_STAGES:
             render_scale_xyz = (
                 ONYX_REFERENCE_RENDER_WIDTH / float(custom_bounds["width_x"]),
-                ONYX_REFERENCE_RENDER_HEIGHT / float(custom_bounds["height_y"]),
-                (ONYX_REFERENCE_RENDER_HEIGHT / float(custom_bounds["height_y"])) * CUSTOM_RENDER_Z_SCALE_FACTOR,
+                GOLDEN_ONYX_RATIO_RENDER_HEIGHT / float(custom_bounds["height_y"]),
+                (GOLDEN_ONYX_RATIO_RENDER_HEIGHT / float(custom_bounds["height_y"]))
+                * ONYX_REFERENCE_SCALE_ZY_RATIO,
             )
             x_scale_boost = render_scale_xyz[0] / base_scale
             yz_scale_boost = render_scale_xyz[1] / base_scale
@@ -788,6 +824,7 @@ def main() -> None:
             "custom_bounds": custom_bounds,
             "placement_bounds": placement_bounds,
             "bottom_extension": bottom_extension,
+            "geometry_y_scale_factor": geometry_y_scale_factor,
             "render_scale_xyz": render_scale_xyz,
             "scale_boost": scale_boost,
             "x_scale_boost": x_scale_boost,
@@ -895,6 +932,7 @@ def main() -> None:
                 "texture_key": f"0x{patch.texture_key:08X}",
                 "render_scale_xyz": [round(float(value), 6) for value in geometry["render_scale_xyz"]],
                 "bottom_extension": round(float(geometry["bottom_extension"]), 6),
+                "geometry_y_scale_factor": round(float(geometry["geometry_y_scale_factor"]), 6),
                 "x_scale_boost": round(float(geometry["x_scale_boost"]), 6),
                 "yz_scale_boost": round(float(geometry["yz_scale_boost"]), 6),
             }
@@ -959,23 +997,35 @@ def main() -> None:
                 7165: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
             }
             max_height_by_effect = {
-                7160: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
-                7161: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
-                7162: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
-                7163: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
-                7164: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
-                7165: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7160: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
+                7161: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
+                7162: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
+                7163: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
+                7164: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
+                7165: GOLDEN_ONYX_RATIO_RENDER_HEIGHT + 0.05,
             }
+            scale_xy_ratio = scale_x / scale_y
+            scale_zy_ratio = scale_z / scale_y
             if scale_x <= scale_y:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} is still using uniform/tall scale: "
                     f"scale_x={scale_x:.6f}, scale_y={scale_y:.6f}"
                 )
+            if patch.stage_label in ONYX_FOOTPRINT_STAGES and abs(scale_xy_ratio - ONYX_REFERENCE_SCALE_XY_RATIO) > 0.05:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} has skewed X/Y scale ratio: "
+                    f"{scale_xy_ratio:.6f}"
+                )
+            if patch.stage_label in ONYX_FOOTPRINT_STAGES and abs(scale_zy_ratio - ONYX_REFERENCE_SCALE_ZY_RATIO) > 0.05:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} has non-Onyx Z/Y scale ratio: "
+                    f"{scale_zy_ratio:.6f}"
+                )
             if width <= height * 1.15:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} is not wide enough: width={width:.6f}, height={height:.6f}"
                 )
-            if scale_z > scale_y + 0.0001:
+            if patch.stage_label not in ONYX_FOOTPRINT_STAGES and scale_z > scale_y + 0.0001:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} depth scale grew unexpectedly: "
                     f"scale_z={scale_z:.6f}, scale_y={scale_y:.6f}"
@@ -1018,7 +1068,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; the working custom wing families use one native wing body with one +0x90 override. Effects 7156..7165 are therefore rebuilt from the working one-body Tree templates 8159..8168 with Golden-specific NStge bodies, full-range UVs, compressed X/Z body spread, and disabled +0x5f secondary motion.",
+                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; FUN_004987dc applies the child+0x60 transform triplets into the render matrix. Effects 7156..7165 are rebuilt from one-body Tree templates with Golden-specific NStge bodies, full-range UVs, compressed X/Z body spread, Onyx-like high-tier transform ratios, geometry Y normalization for high tiers, and disabled +0x5f secondary motion.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "outputs": outputs,
