@@ -52,6 +52,9 @@ UV_BOTTOM_MARGIN = 10
 CUSTOM_GEOMETRY_X_SCALE = 0.55
 CUSTOM_GEOMETRY_Z_SCALE = 0.55
 CUSTOM_RENDER_SCALE_BOOST = 1.35
+CUSTOM_RENDER_SCALE_BOOST_BY_STAGE = {
+    "5-8": 1.20,
+}
 CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
 
@@ -685,7 +688,8 @@ def main() -> None:
         template_summary = rendered_child_summary(template_child, source_bounds)
         template_scale = template_summary["scale"]
         base_scale = sum(float(value) for value in template_scale) / 3.0
-        render_scale = base_scale * CUSTOM_RENDER_SCALE_BOOST
+        scale_boost = CUSTOM_RENDER_SCALE_BOOST_BY_STAGE.get(patch.stage_label, CUSTOM_RENDER_SCALE_BOOST)
+        render_scale = base_scale * scale_boost
         template_center = tuple(float(value) for value in template_summary["render_center"])
         geometry_by_effect[patch.target_effect_id] = {
             "template_effect": template_effect,
@@ -694,6 +698,7 @@ def main() -> None:
             "texture_key": patch.texture_key,
             "custom_bounds": custom_bounds,
             "render_scale": render_scale,
+            "scale_boost": scale_boost,
             "target_center": (
                 template_center[0],
                 template_center[1] + CUSTOM_RENDER_CENTER_Y_LIFT,
