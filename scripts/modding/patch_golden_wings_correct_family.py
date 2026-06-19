@@ -42,11 +42,11 @@ VERTEX_ARRAY_OFFSET = 0x36
 VERTEX_POSITION_STRIDE = 12
 SIDE_LOCAL_HALF_SIZE = 0.24
 COMPOSITE_LOCAL_HALF_WIDTH = 0.42
-GEOMETRY_DEPTH_SCALE = 0.35
+GEOMETRY_DEPTH_SCALE = 0.12
 TEXTURE_EDGE_MARGIN = 16
 TEXTURE_BOTTOM_MARGIN = 24
 MIN_UV_COVERAGE = 32000
-MIN_GEOMETRY_DEPTH = 0.04
+MIN_GEOMETRY_DEPTH = 0.01
 
 
 @dataclass(frozen=True)
@@ -402,6 +402,7 @@ def rendered_child_summary(child: dict[str, object], bounds: dict[str, float | i
     if scale_segment is None or offset_segment is None:
         raise ValueError("Golden Wings child is missing scale/offset fixups")
 
+    prefix = bytes.fromhex(str(child["raw_prefix_hex"]))
     scale = average_triplet(triplets(segment_payload(scale_segment)))
     offset = average_triplet(triplets(segment_payload(offset_segment)))
     center = (
@@ -417,7 +418,8 @@ def rendered_child_summary(child: dict[str, object], bounds: dict[str, float | i
         "render_height": round(float(bounds["height_y"]) * scale[1], 6),
         "render_depth": round(float(bounds["depth_z"]) * scale[2], 6),
         "render_bottom_y": round(float(bounds["min_y"]) * scale[1] + offset[1], 6),
-        "blend_flags_0c_0f": bytes.fromhex(str(child["raw_prefix_hex"]))[0x0C:0x10].hex(" ", 1),
+        "blend_flags_0c_0f": prefix[0x0C:0x10].hex(" ", 1),
+        "secondary_motion_gate_5f": prefix[0x5F],
     }
 
 
@@ -429,6 +431,15 @@ def patch_child_render_key(child: dict[str, object], value: int) -> None:
     child["selector_u16_10"] = value & 0xFFFF
     child["u8_12"] = (value >> 16) & 0xFF
     child["u8_13"] = (value >> 24) & 0xFF
+
+
+def disable_secondary_motion_transform(child: dict[str, object]) -> None:
+    # Ghidra: FUN_00498c14 calls FUN_004987dc(child+0x9c) only when byte +0x5f is non-zero.
+    # The stock Golden template uses this extra rotation track; the custom Golden body is too large
+    # for it and clips while moving. Keep the primary +0x60 placement transform enabled.
+    prefix = bytearray(bytes.fromhex(str(child["raw_prefix_hex"])))
+    prefix[0x5F] = 0
+    child["raw_prefix_hex"] = prefix.hex(" ", 1)
 
 
 def build_effect_from_template(
@@ -451,6 +462,8 @@ def build_effect_from_template(
     patched["children"] = [copy.deepcopy(patched["children"][0]), copy.deepcopy(patched["children"][0])]
     patch_child_render_key(patched["children"][0], right_key)
     patch_child_render_key(patched["children"][1], left_key)
+    disable_secondary_motion_transform(patched["children"][0])
+    disable_secondary_motion_transform(patched["children"][1])
     retune_child_scale_to_center(
         patched["children"][0],
         bounds=nstge_bounds(nstge_archive.get_record(right_key).payload),
@@ -624,7 +637,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit rendered center; custom Golden artwork is assigned to the viewer side used by the client transform, and Z depth is aligned back toward the stock Golden body depth.",
+                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit rendered center; custom Golden artwork is assigned to the viewer side used by the client transform. FUN_00498c14 gates the secondary +0x9c rotation track on prefix byte +0x5f, so custom Golden disables that gate and flattens Z depth to avoid side-on movement/clipping.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
