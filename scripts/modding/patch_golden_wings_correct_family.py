@@ -94,7 +94,11 @@ GOLDEN_ONYX_RATIO_RENDER_HEIGHT = 1.20
 ONYX_REFERENCE_SCALE_XY_RATIO = 1.5
 ONYX_REFERENCE_SCALE_ZY_RATIO = 1.2
 ONYX_FOOTPRINT_STAGES = {"9-10", "11", "12", "13", "14", "15-20"}
-CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
+# The stock Golden templates do not share a stable Y anchor; high-tier template
+# centers drift downward and put custom one-body wings below the character.
+# Ghidra confirms child+0x60 is the primary transform applied before rendering,
+# so pin Golden custom wings to an explicit raised render center instead.
+CUSTOM_RENDER_CENTER_Y = 0.50
 
 
 @dataclass(frozen=True)
@@ -831,7 +835,7 @@ def main() -> None:
             "yz_scale_boost": yz_scale_boost,
             "target_center": (
                 template_center[0],
-                template_center[1] + CUSTOM_RENDER_CENTER_Y_LIFT,
+                CUSTOM_RENDER_CENTER_Y,
                 template_center[2],
             ),
             "uv_bbox": uv_pixel_bbox(custom_payload, (256, 256)),
@@ -917,7 +921,7 @@ def main() -> None:
             target_effect_id=patch.target_effect_id,
             render_key=patch.render_key,
             texture_key=patch.texture_key,
-            geometry_bounds=geometry["placement_bounds"],
+            geometry_bounds=geometry["custom_bounds"],
             render_scale_xyz=geometry["render_scale_xyz"],
             target_center=geometry["target_center"],
         )
@@ -973,6 +977,12 @@ def main() -> None:
         render_summary = rendered_child_summary(child, native_bounds)
         geometry = geometry_by_effect[patch.target_effect_id]
         bottom_extension = float(geometry["bottom_extension"])
+        center_y = float(render_summary["render_center"][1])
+        if abs(center_y - CUSTOM_RENDER_CENTER_Y) > 0.01:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} render center Y drifted: "
+                f"{center_y:.6f}, expected {CUSTOM_RENDER_CENTER_Y:.6f}"
+            )
         if bottom_extension > 0 and float(native_bounds["min_y"]) >= float(geometry["placement_bounds"]["min_y"]):
             raise AssertionError(f"effect {patch.target_effect_id} bottom rows were not extended")
         if patch.target_effect_id in {7156, 7157, 7158, 7159}:
@@ -1068,7 +1078,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; FUN_004987dc applies the child+0x60 transform triplets into the render matrix. Effects 7156..7165 are rebuilt from one-body Tree templates with Golden-specific NStge bodies, full-range UVs, compressed X/Z body spread, Onyx-like high-tier transform ratios, geometry Y normalization for high tiers, and disabled +0x5f secondary motion.",
+                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; FUN_004987dc applies the child+0x60 transform triplets into the render matrix. Effects 7156..7165 are rebuilt from one-body Tree templates with Golden-specific NStge bodies, full-range UVs, compressed X/Z body spread, fixed raised +0x60 center Y, Onyx-like high-tier transform ratios, geometry Y normalization for high tiers, and disabled +0x5f secondary motion.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "outputs": outputs,
