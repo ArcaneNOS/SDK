@@ -40,12 +40,13 @@ UV_COORD_MAX = 32767
 VERTEX_COUNT_OFFSET = 0x34
 VERTEX_ARRAY_OFFSET = 0x36
 VERTEX_POSITION_STRIDE = 12
-SIDE_LOCAL_HALF_SIZE = 0.28
+SIDE_LOCAL_HALF_SIZE = 0.24
 COMPOSITE_LOCAL_HALF_WIDTH = 0.42
+GEOMETRY_DEPTH_SCALE = 0.35
 TEXTURE_EDGE_MARGIN = 16
 TEXTURE_BOTTOM_MARGIN = 24
 MIN_UV_COVERAGE = 32000
-MIN_GEOMETRY_DEPTH = 0.10
+MIN_GEOMETRY_DEPTH = 0.04
 
 
 @dataclass(frozen=True)
@@ -291,19 +292,21 @@ def patch_full_wing_geometry(payload: bytes, *, texture_key: int) -> bytes:
         struct.unpack_from("<fff", payload, VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE)[2]
         for index in range(vertex_count)
     ]
+    center_z = sum(stock_z) / len(stock_z)
+    flattened_z = [center_z + (z_pos - center_z) * GEOMETRY_DEPTH_SCALE for z_pos in stock_z]
     positions = [
-        (right, top, stock_z[0]),
-        (left, top, stock_z[1]),
-        (right, bottom, stock_z[2]),
-        (left, bottom, stock_z[3]),
-        (right, mid, stock_z[4]),
-        (left, mid, stock_z[5]),
-        (right, bottom, stock_z[6]),
-        (left, top, stock_z[7]),
-        (right, top, stock_z[8]),
-        (left, bottom, stock_z[9]),
-        (right, mid, stock_z[10]),
-        (left, mid, stock_z[11]),
+        (right, top, flattened_z[0]),
+        (left, top, flattened_z[1]),
+        (right, bottom, flattened_z[2]),
+        (left, bottom, flattened_z[3]),
+        (right, mid, flattened_z[4]),
+        (left, mid, flattened_z[5]),
+        (right, bottom, flattened_z[6]),
+        (left, top, flattened_z[7]),
+        (right, top, flattened_z[8]),
+        (left, bottom, flattened_z[9]),
+        (right, mid, flattened_z[10]),
+        (left, mid, flattened_z[11]),
     ]
     uvs = [
         (UV_COORD_MAX, 0),
@@ -410,6 +413,9 @@ def rendered_child_summary(child: dict[str, object], bounds: dict[str, float | i
         "scale": [round(value, 6) for value in scale],
         "offset": [round(value, 6) for value in offset],
         "render_center": [round(value, 6) for value in center],
+        "render_width": round(float(bounds["width_x"]) * scale[0], 6),
+        "render_height": round(float(bounds["height_y"]) * scale[1], 6),
+        "render_depth": round(float(bounds["depth_z"]) * scale[2], 6),
         "render_bottom_y": round(float(bounds["min_y"]) * scale[1] + offset[1], 6),
         "blend_flags_0c_0f": bytes.fromhex(str(child["raw_prefix_hex"]))[0x0C:0x10].hex(" ", 1),
     }
@@ -623,6 +629,8 @@ def main() -> None:
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
                 "geometry_template_left": f"0x{STOCK_LEFT_GEOMETRY_KEY:08X}",
+                "geometry_depth_scale": GEOMETRY_DEPTH_SCALE,
+                "side_local_half_size": SIDE_LOCAL_HALF_SIZE,
                 "outputs": outputs,
                 "preview": str(preview_path),
                 "textures": texture_manifest,
