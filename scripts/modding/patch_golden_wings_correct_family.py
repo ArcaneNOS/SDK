@@ -73,14 +73,14 @@ class EffectPatch:
 # Texture/geometry keys use the same NStpe modulo slots as the Golden Eagle
 # family, but are isolated from the stock 0x4FB070xx records.
 TEXTURE_STAGES: tuple[TextureStage, ...] = (
-    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 2.44, (0.0, 0.417170, 0.323678), (0.0, 0.417170, 0.367098)),
-    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 2.59, (0.0, 0.417170, 0.323678), (0.0, 0.458887, 0.367098)),
-    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 2.76, (0.0, 0.417170, 0.323678), (0.0, 0.417170, 0.367098)),
-    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 2.90, (0.0, 0.417170, 0.323678), (0.0, 0.427170, 0.367098)),
-    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 3.02, (0.0, 0.417170, 0.343678), (0.0, 0.427170, 0.367098)),
-    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 3.12, (0.0, 0.417170, 0.353678), (0.0, 0.417170, 0.367098)),
-    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 3.24, (0.0, 0.417170, 0.353678), (0.0, 0.417170, 0.367098)),
-    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 3.36, (0.0, 0.417170, 0.393678), (0.0, 0.417170, 0.387098)),
+    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 1.38, (0.38, 0.17, 0.18), (-0.38, 0.17, 0.18)),
+    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 1.48, (0.41, 0.18, 0.18), (-0.41, 0.18, 0.18)),
+    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 1.58, (0.44, 0.19, 0.18), (-0.44, 0.19, 0.18)),
+    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 1.66, (0.46, 0.20, 0.18), (-0.46, 0.20, 0.18)),
+    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 1.74, (0.48, 0.20, 0.18), (-0.48, 0.20, 0.18)),
+    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 1.82, (0.50, 0.21, 0.18), (-0.50, 0.21, 0.18)),
+    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 1.90, (0.52, 0.21, 0.18), (-0.52, 0.21, 0.18)),
+    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 1.98, (0.54, 0.22, 0.18), (-0.54, 0.22, 0.18)),
 )
 
 
@@ -415,9 +415,12 @@ def build_effect_from_template(
     left_center: tuple[float, float, float],
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
-    if len(patched["children"]) < 2:
-        raise ValueError(f"template effect {template_effect['effect_id']} needs right and left children")
-    patched["children"] = [patched["children"][0], patched["children"][1]]
+    if not patched["children"]:
+        raise ValueError(f"template effect {template_effect['effect_id']} needs at least one visible child")
+    # The second child in the stock two-child template uses different blend flags
+    # and makes one custom half-wing translucent. Clone the opaque first child
+    # for both halves, then only change render key and transform fixups.
+    patched["children"] = [copy.deepcopy(patched["children"][0]), copy.deepcopy(patched["children"][0])]
     patch_child_render_key(patched["children"][0], right_key)
     patch_child_render_key(patched["children"][1], left_key)
     retune_child_scale_to_center(
@@ -589,7 +592,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt on the two-child Golden template 1210, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Rendered centers are set to the stock Golden main-body anchors measured from C:/Nostale.",
+                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit left/right rendered center so the halves no longer overlap at x=0.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
