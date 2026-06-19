@@ -58,6 +58,8 @@ class TextureStage:
     template_left_key: int
     target_height: int
     render_scale: float
+    right_center: tuple[float, float, float]
+    left_center: tuple[float, float, float]
 
 
 @dataclass(frozen=True)
@@ -71,14 +73,14 @@ class EffectPatch:
 # Texture/geometry keys use the same NStpe modulo slots as the Golden Eagle
 # family, but are isolated from the stock 0x4FB070xx records.
 TEXTURE_STAGES: tuple[TextureStage, ...] = (
-    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 2.44),
-    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 2.59),
-    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 2.76),
-    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 2.90),
-    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 3.02),
-    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 3.12),
-    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 3.24),
-    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 3.36),
+    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 2.44, (0.0, 0.417170, 0.323678), (0.0, 0.417170, 0.367098)),
+    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 2.59, (0.0, 0.417170, 0.323678), (0.0, 0.458887, 0.367098)),
+    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 2.76, (0.0, 0.417170, 0.323678), (0.0, 0.417170, 0.367098)),
+    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 2.90, (0.0, 0.417170, 0.323678), (0.0, 0.427170, 0.367098)),
+    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 3.02, (0.0, 0.417170, 0.343678), (0.0, 0.427170, 0.367098)),
+    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 3.12, (0.0, 0.417170, 0.353678), (0.0, 0.417170, 0.367098)),
+    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 3.24, (0.0, 0.417170, 0.353678), (0.0, 0.417170, 0.367098)),
+    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 3.36, (0.0, 0.417170, 0.393678), (0.0, 0.417170, 0.387098)),
 )
 
 
@@ -346,8 +348,12 @@ def average_triplet(values: list[tuple[float, float, float]]) -> tuple[float, fl
     return tuple(sum(item[axis] for item in values) / len(values) for axis in range(3))
 
 
-def retune_child_scale_preserve_center(
-    child: dict[str, object], *, bounds: dict[str, float | int], render_scale: float
+def retune_child_scale_to_center(
+    child: dict[str, object],
+    *,
+    bounds: dict[str, float | int],
+    render_scale: float,
+    target_center: tuple[float, float, float],
 ) -> dict[str, object]:
     scale_segment = fixup_segment(child, "fixup_60", "fixup_60.part1")
     offset_segment = fixup_segment(child, "fixup_60", "fixup_60.part2")
@@ -366,10 +372,9 @@ def retune_child_scale_preserve_center(
         float(bounds["center_y"]),
         float(bounds["center_z"]),
     )
-    old_center = tuple(mesh_center[axis] * old_scale[axis] + old_offset[axis] for axis in range(3))
     new_scales = [(render_scale, render_scale, render_scale) for _ in old_scales]
     new_offsets = [
-        tuple(old_center[axis] - mesh_center[axis] * render_scale for axis in range(3))
+        tuple(target_center[axis] - mesh_center[axis] * render_scale for axis in range(3))
         for _ in old_offsets
     ]
     set_segment_payload(scale_segment, pack_triplets(new_scales))
@@ -381,6 +386,7 @@ def retune_child_scale_preserve_center(
         "new_scale": [round(value, 6) for value in new_scale],
         "old_offset": [round(value, 6) for value in old_offset],
         "new_offset": [round(value, 6) for value in new_offset],
+        "target_center": [round(value, 6) for value in target_center],
         "render_width": round(float(bounds["width_x"]) * new_scale[0], 6),
         "render_height": round(float(bounds["height_y"]) * new_scale[1], 6),
         "render_bottom_y": round(float(bounds["min_y"]) * new_scale[1] + new_offset[1], 6),
@@ -405,6 +411,8 @@ def build_effect_from_template(
     right_key: int,
     left_key: int,
     render_scale: float,
+    right_center: tuple[float, float, float],
+    left_center: tuple[float, float, float],
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
     if len(patched["children"]) < 2:
@@ -412,15 +420,17 @@ def build_effect_from_template(
     patched["children"] = [patched["children"][0], patched["children"][1]]
     patch_child_render_key(patched["children"][0], right_key)
     patch_child_render_key(patched["children"][1], left_key)
-    retune_child_scale_preserve_center(
+    retune_child_scale_to_center(
         patched["children"][0],
         bounds=nstge_bounds(nstge_archive.get_record(right_key).payload),
         render_scale=render_scale,
+        target_center=right_center,
     )
-    retune_child_scale_preserve_center(
+    retune_child_scale_to_center(
         patched["children"][1],
         bounds=nstge_bounds(nstge_archive.get_record(left_key).payload),
         render_scale=render_scale,
+        target_center=left_center,
     )
     return encode_nseff_effect(patched, target_id=target_effect_id)
 
@@ -487,6 +497,8 @@ def main() -> None:
                 "source_prefix": stage.source_prefix,
                 "target_height": stage.target_height,
                 "render_scale": stage.render_scale,
+                "right_center": [round(value, 6) for value in stage.right_center],
+                "left_center": [round(value, 6) for value in stage.left_center],
                 "vertical_offset_px": args.vertical_offset,
                 "right_alpha_bbox": list(right_image.getchannel("A").getbbox() or ()),
                 "left_alpha_bbox": list(left_image.getchannel("A").getbbox() or ()),
@@ -521,6 +533,8 @@ def main() -> None:
             right_key=patch.right_key,
             left_key=patch.left_key,
             render_scale=stage.render_scale,
+            right_center=stage.right_center,
+            left_center=stage.left_center,
         )
         effect_manifest.append(
             {
@@ -530,6 +544,8 @@ def main() -> None:
                 "right_render_key": f"0x{patch.right_key:08X}",
                 "left_render_key": f"0x{patch.left_key:08X}",
                 "render_scale": stage.render_scale,
+                "right_center": [round(value, 6) for value in stage.right_center],
+                "left_center": [round(value, 6) for value in stage.left_center],
             }
         )
 
@@ -573,7 +589,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt on the two-child Golden template 1210, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys.",
+                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt on the two-child Golden template 1210, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Rendered centers are set to the stock Golden main-body anchors measured from C:/Nostale.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
