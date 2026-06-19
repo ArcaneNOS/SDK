@@ -64,6 +64,7 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "14": 0.30,
     "15-20": 0.38,
 }
+GOLDEN_RENDER_CENTER_Z = 0.12
 # Working Tree and Christmas custom wings keep a single native body, disable
 # +0x5f, and use uniform +0x60 scale. For Golden, widen/size the generated
 # NStge geometry itself and keep +0x60 uniform so movement stays native-looking.
@@ -800,7 +801,7 @@ def main() -> None:
             "target_center": (
                 template_center[0],
                 target_center_y,
-                template_center[2],
+                GOLDEN_RENDER_CENTER_Z,
             ),
             "uv_bbox": uv_pixel_bbox(custom_payload, (256, 256)),
         }
