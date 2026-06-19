@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +14,17 @@ from PIL import Image, ImageDraw, ImageEnhance
 try:
     from emote_archive_tool import LoadedArchive
     from nseff_inspector import NtDataArchive, build_nt_data_archive, decode_nseff_effect, encode_nseff_effect
+    from center_custom_wing_attachment import fixup_segment, nstge_bounds, segment_payload, set_segment_payload, triplets
 except ImportError:  # pragma: no cover
     from scripts.modding.emote_archive_tool import LoadedArchive
     from scripts.modding.nseff_inspector import NtDataArchive, build_nt_data_archive, decode_nseff_effect, encode_nseff_effect
+    from scripts.modding.center_custom_wing_attachment import (
+        fixup_segment,
+        nstge_bounds,
+        segment_payload,
+        set_segment_payload,
+        triplets,
+    )
 
 
 DEFAULT_DATA_DIR = Path(r"C:\Arcane\NostaleData")
@@ -27,6 +36,16 @@ STOCK_RIGHT_GEOMETRY_KEY = 0x4FB00020
 STOCK_LEFT_GEOMETRY_KEY = 0x4FB00021
 MATERIAL_REF_OFFSET = 0x178
 CUSTOM_RENDER_KEY_PREFIX = 0x4FB00000
+UV_COORD_MAX = 32767
+VERTEX_COUNT_OFFSET = 0x34
+VERTEX_ARRAY_OFFSET = 0x36
+VERTEX_POSITION_STRIDE = 12
+SIDE_LOCAL_HALF_SIZE = 0.28
+COMPOSITE_LOCAL_HALF_WIDTH = 0.42
+TEXTURE_EDGE_MARGIN = 16
+TEXTURE_BOTTOM_MARGIN = 24
+MIN_UV_COVERAGE = 32000
+MIN_GEOMETRY_DEPTH = 0.10
 
 
 @dataclass(frozen=True)
@@ -38,6 +57,7 @@ class TextureStage:
     template_right_key: int
     template_left_key: int
     target_height: int
+    render_scale: float
 
 
 @dataclass(frozen=True)
@@ -51,14 +71,14 @@ class EffectPatch:
 # Texture/geometry keys use the same NStpe modulo slots as the Golden Eagle
 # family, but are isolated from the stock 0x4FB070xx records.
 TEXTURE_STAGES: tuple[TextureStage, ...] = (
-    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 84),
-    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 96),
-    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 116),
-    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 124),
-    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 132),
-    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 146),
-    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 154),
-    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 162),
+    TextureStage("1-4", 0x4FB07406, 0x4FB07407, "1-8", 0x4FB07006, 0x4FB07007, 170, 2.44),
+    TextureStage("5-8", 0x4FB0740E, 0x4FB0740F, "1-8", 0x4FB0700E, 0x4FB0700F, 186, 2.59),
+    TextureStage("9-10", 0x4FB07416, 0x4FB07417, "9-12", 0x4FB07016, 0x4FB07017, 202, 2.76),
+    TextureStage("11", 0x4FB0741E, 0x4FB0741F, "9-12", 0x4FB0701E, 0x4FB0701F, 212, 2.90),
+    TextureStage("12", 0x4FB07426, 0x4FB07427, "9-12", 0x4FB07026, 0x4FB07027, 220, 3.02),
+    TextureStage("13", 0x4FB0742E, 0x4FB0742F, "13-14", 0x4FB0702E, 0x4FB0702F, 226, 3.12),
+    TextureStage("14", 0x4FB07436, 0x4FB07437, "13-14", 0x4FB07036, 0x4FB07037, 234, 3.24),
+    TextureStage("15-20", 0x4FB0743E, 0x4FB0743F, "15", 0x4FB0703E, 0x4FB0703F, 242, 3.36),
 )
 
 
@@ -135,7 +155,9 @@ def fit_reference_to_layout(
 ) -> Image.Image:
     source = prepare_reference(source)
     crop = source.crop(strong_alpha_bbox(source))
-    scale = target_height / crop.height
+    max_width = 256 - (TEXTURE_EDGE_MARGIN * 2)
+    max_height = min(target_height, 256 - TEXTURE_EDGE_MARGIN - TEXTURE_BOTTOM_MARGIN)
+    scale = min(max_width / crop.width, max_height / crop.height)
     resized = crop.resize(
         (max(1, round(crop.width * scale)), max(1, round(crop.height * scale))),
         Image.Resampling.LANCZOS,
@@ -143,9 +165,12 @@ def fit_reference_to_layout(
 
     canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
     x_pos = (canvas.width - resized.width) // 2
-    y_pos = (canvas.height - resized.height) // 2 + vertical_offset
+    y_pos = min(
+        canvas.height - resized.height - TEXTURE_BOTTOM_MARGIN,
+        max(TEXTURE_EDGE_MARGIN, (canvas.height - resized.height) // 2),
+    ) + vertical_offset
     x_pos = max(0, min(canvas.width - resized.width, x_pos))
-    y_pos = max(0, min(canvas.height - resized.height, y_pos))
+    y_pos = max(TEXTURE_EDGE_MARGIN, min(canvas.height - resized.height - TEXTURE_BOTTOM_MARGIN, y_pos))
     canvas.alpha_composite(resized, (x_pos, y_pos))
     return canvas
 
@@ -212,6 +237,156 @@ def bind_geometry_to_texture(payload: bytes, texture_key: int) -> bytes:
     return bytes(patched)
 
 
+def update_geometry_header_bounds(patched: bytearray, original_payload: bytes) -> None:
+    bounds = nstge_bounds(bytes(patched))
+    center_x = float(bounds["center_x"])
+    center_y = float(bounds["center_y"])
+    center_z = float(bounds["center_z"])
+
+    struct.pack_into("<f", patched, 0x00, float(bounds["min_x"]))
+    struct.pack_into("<f", patched, 0x04, float(bounds["min_y"]))
+    struct.pack_into("<f", patched, 0x08, abs(float(bounds["max_z"])))
+    struct.pack_into("<f", patched, 0x0C, float(bounds["max_x"]))
+    struct.pack_into("<f", patched, 0x10, float(bounds["max_y"]))
+    struct.pack_into("<f", patched, 0x14, abs(float(bounds["min_z"])))
+    struct.pack_into("<f", patched, 0x18, center_x)
+    struct.pack_into("<f", patched, 0x1C, center_y)
+    struct.pack_into("<f", patched, 0x20, abs(center_z))
+
+    radius = 0.0
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+    for index in range(vertex_count):
+        offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
+        x_pos, y_pos, z_pos = struct.unpack_from("<fff", patched, offset)
+        radius = max(radius, math.sqrt((x_pos - center_x) ** 2 + (y_pos - center_y) ** 2 + (z_pos - center_z) ** 2))
+    struct.pack_into("<f", patched, 0x24, max(struct.unpack_from("<f", original_payload, 0x24)[0], radius))
+
+
+def uv_coverage(payload: bytes) -> dict[str, int]:
+    vertex_count = struct.unpack_from("<H", payload, VERTEX_COUNT_OFFSET)[0]
+    uv_offset = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE
+    uvs = [struct.unpack_from("<hh", payload, uv_offset + index * 4) for index in range(vertex_count)]
+    u_values = [u for u, _ in uvs]
+    v_values = [v for _, v in uvs]
+    return {
+        "width_u": max(u_values) - min(u_values),
+        "height_v": max(v_values) - min(v_values),
+    }
+
+
+def patch_full_wing_geometry(payload: bytes, *, texture_key: int) -> bytes:
+    patched = bytearray(bind_geometry_to_texture(payload, texture_key))
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+    if vertex_count != 12:
+        raise ValueError(f"expected stock Golden geometry with 12 vertices, got {vertex_count}")
+
+    left = -COMPOSITE_LOCAL_HALF_WIDTH
+    right = COMPOSITE_LOCAL_HALF_WIDTH
+    top = SIDE_LOCAL_HALF_SIZE
+    bottom = -SIDE_LOCAL_HALF_SIZE
+    mid = 0.0
+    stock_z = [
+        struct.unpack_from("<fff", payload, VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE)[2]
+        for index in range(vertex_count)
+    ]
+    positions = [
+        (right, top, stock_z[0]),
+        (left, top, stock_z[1]),
+        (right, bottom, stock_z[2]),
+        (left, bottom, stock_z[3]),
+        (right, mid, stock_z[4]),
+        (left, mid, stock_z[5]),
+        (right, bottom, stock_z[6]),
+        (left, top, stock_z[7]),
+        (right, top, stock_z[8]),
+        (left, bottom, stock_z[9]),
+        (right, mid, stock_z[10]),
+        (left, mid, stock_z[11]),
+    ]
+    uvs = [
+        (UV_COORD_MAX, 0),
+        (0, 0),
+        (UV_COORD_MAX, UV_COORD_MAX),
+        (0, UV_COORD_MAX),
+        (UV_COORD_MAX, UV_COORD_MAX // 2),
+        (0, UV_COORD_MAX // 2),
+        (UV_COORD_MAX, UV_COORD_MAX),
+        (0, 0),
+        (UV_COORD_MAX, 0),
+        (0, UV_COORD_MAX),
+        (UV_COORD_MAX, UV_COORD_MAX // 2),
+        (0, UV_COORD_MAX // 2),
+    ]
+
+    for index, position in enumerate(positions):
+        offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
+        struct.pack_into("<fff", patched, offset, *position)
+    uv_offset = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE
+    for index, uv in enumerate(uvs):
+        struct.pack_into("<hh", patched, uv_offset + index * 4, *uv)
+
+    update_geometry_header_bounds(patched, payload)
+    coverage = uv_coverage(bytes(patched))
+    if coverage["width_u"] < MIN_UV_COVERAGE or coverage["height_v"] < MIN_UV_COVERAGE:
+        raise AssertionError(f"Golden Wings UV coverage is too small: {coverage}")
+    bounds = nstge_bounds(bytes(patched))
+    if float(bounds["depth_z"]) < MIN_GEOMETRY_DEPTH:
+        raise AssertionError(f"Golden Wings geometry depth is too small: {bounds['depth_z']}")
+    return bytes(patched)
+
+
+def pack_triplets(values: list[tuple[float, float, float]]) -> bytes:
+    flat = [component for item in values for component in item]
+    return struct.pack("<" + "f" * len(flat), *flat)
+
+
+def average_triplet(values: list[tuple[float, float, float]]) -> tuple[float, float, float]:
+    if not values:
+        raise ValueError("cannot average empty triplets")
+    return tuple(sum(item[axis] for item in values) / len(values) for axis in range(3))
+
+
+def retune_child_scale_preserve_center(
+    child: dict[str, object], *, bounds: dict[str, float | int], render_scale: float
+) -> dict[str, object]:
+    scale_segment = fixup_segment(child, "fixup_60", "fixup_60.part1")
+    offset_segment = fixup_segment(child, "fixup_60", "fixup_60.part2")
+    if scale_segment is None or offset_segment is None:
+        raise ValueError("Golden Wings child is missing scale/offset fixups")
+
+    old_scales = triplets(segment_payload(scale_segment))
+    old_offsets = triplets(segment_payload(offset_segment))
+    if not old_scales or not old_offsets:
+        raise ValueError("Golden Wings scale and offset fixups must not be empty")
+
+    old_scale = average_triplet(old_scales)
+    old_offset = average_triplet(old_offsets)
+    mesh_center = (
+        float(bounds["center_x"]),
+        float(bounds["center_y"]),
+        float(bounds["center_z"]),
+    )
+    old_center = tuple(mesh_center[axis] * old_scale[axis] + old_offset[axis] for axis in range(3))
+    new_scales = [(render_scale, render_scale, render_scale) for _ in old_scales]
+    new_offsets = [
+        tuple(old_center[axis] - mesh_center[axis] * render_scale for axis in range(3))
+        for _ in old_offsets
+    ]
+    set_segment_payload(scale_segment, pack_triplets(new_scales))
+    set_segment_payload(offset_segment, pack_triplets(new_offsets))
+    new_scale = average_triplet(new_scales)
+    new_offset = average_triplet(new_offsets)
+    return {
+        "old_scale": [round(value, 6) for value in old_scale],
+        "new_scale": [round(value, 6) for value in new_scale],
+        "old_offset": [round(value, 6) for value in old_offset],
+        "new_offset": [round(value, 6) for value in new_offset],
+        "render_width": round(float(bounds["width_x"]) * new_scale[0], 6),
+        "render_height": round(float(bounds["height_y"]) * new_scale[1], 6),
+        "render_bottom_y": round(float(bounds["min_y"]) * new_scale[1] + new_offset[1], 6),
+    }
+
+
 def patch_child_render_key(child: dict[str, object], value: int) -> None:
     prefix = bytearray(bytes.fromhex(str(child["raw_prefix_hex"])))
     struct.pack_into("<I", prefix, 0x10, value)
@@ -223,7 +398,13 @@ def patch_child_render_key(child: dict[str, object], value: int) -> None:
 
 
 def build_effect_from_template(
-    template_effect: dict[str, object], *, target_effect_id: int, right_key: int, left_key: int
+    template_effect: dict[str, object],
+    *,
+    nstge_archive: NtDataArchive,
+    target_effect_id: int,
+    right_key: int,
+    left_key: int,
+    render_scale: float,
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
     if len(patched["children"]) < 2:
@@ -231,6 +412,16 @@ def build_effect_from_template(
     patched["children"] = [patched["children"][0], patched["children"][1]]
     patch_child_render_key(patched["children"][0], right_key)
     patch_child_render_key(patched["children"][1], left_key)
+    retune_child_scale_preserve_center(
+        patched["children"][0],
+        bounds=nstge_bounds(nstge_archive.get_record(right_key).payload),
+        render_scale=render_scale,
+    )
+    retune_child_scale_preserve_center(
+        patched["children"][1],
+        bounds=nstge_bounds(nstge_archive.get_record(left_key).payload),
+        render_scale=render_scale,
+    )
     return encode_nseff_effect(patched, target_id=target_effect_id)
 
 
@@ -282,8 +473,8 @@ def main() -> None:
 
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.right_key, template_key=stage.template_right_key, image=right_image)
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.left_key, template_key=stage.template_left_key, image=left_image)
-        geometry_replacements[stage.right_key] = bind_geometry_to_texture(right_geometry.payload, stage.right_key)
-        geometry_replacements[stage.left_key] = bind_geometry_to_texture(left_geometry.payload, stage.left_key)
+        geometry_replacements[stage.right_key] = patch_full_wing_geometry(right_geometry.payload, texture_key=stage.right_key)
+        geometry_replacements[stage.left_key] = patch_full_wing_geometry(left_geometry.payload, texture_key=stage.left_key)
 
         right_image.save(output_dir / f"golden_wing_{stage.label}_right_{stage.right_key:08X}.png")
         left_image.save(output_dir / f"golden_wing_{stage.label}_left_{stage.left_key:08X}.png")
@@ -295,6 +486,7 @@ def main() -> None:
                 "left_key": f"0x{stage.left_key:08X}",
                 "source_prefix": stage.source_prefix,
                 "target_height": stage.target_height,
+                "render_scale": stage.render_scale,
                 "vertical_offset_px": args.vertical_offset,
                 "right_alpha_bbox": list(right_image.getchannel("A").getbbox() or ()),
                 "left_alpha_bbox": list(left_image.getchannel("A").getbbox() or ()),
@@ -312,18 +504,23 @@ def main() -> None:
     nstge_output.write_bytes(build_nt_data_archive(nstge_archive, geometry_replacements, type_tag=right_geometry.header.type_tag))
     outputs["NStgeData.NOS"] = str(nstge_output)
     print(f"Wrote {nstge_output}")
+    patched_nstge_archive = NtDataArchive.from_path(nstge_output)
 
     nseff_path = args.data_dir / "NSeffData.NOS"
     nseff_archive = NtDataArchive.from_path(nseff_path)
     replacements: dict[int, bytes] = {}
     effect_manifest: list[dict[str, object]] = []
     template_effect = decode_nseff_effect(nseff_archive.get_record(GOLDEN_TEMPLATE_EFFECT_ID), export=True)
+    stage_by_label = {stage.label: stage for stage in TEXTURE_STAGES}
     for patch in GOLDEN_WING_EFFECTS:
+        stage = stage_by_label[patch.stage_label]
         replacements[patch.target_effect_id] = build_effect_from_template(
             template_effect,
+            nstge_archive=patched_nstge_archive,
             target_effect_id=patch.target_effect_id,
             right_key=patch.right_key,
             left_key=patch.left_key,
+            render_scale=stage.render_scale,
         )
         effect_manifest.append(
             {
@@ -332,6 +529,7 @@ def main() -> None:
                 "stage": patch.stage_label,
                 "right_render_key": f"0x{patch.right_key:08X}",
                 "left_render_key": f"0x{patch.left_key:08X}",
+                "render_scale": stage.render_scale,
             }
         )
 
@@ -347,6 +545,8 @@ def main() -> None:
         effect = decode_nseff_effect(verify_archive.get_record(patch.target_effect_id), export=True)
         right_material_ref = embedded_material_ref(verify_nstge.get_record(patch.right_key).payload)
         left_material_ref = embedded_material_ref(verify_nstge.get_record(patch.left_key).payload)
+        right_bounds = nstge_bounds(verify_nstge.get_record(patch.right_key).payload)
+        left_bounds = nstge_bounds(verify_nstge.get_record(patch.left_key).payload)
         if right_material_ref != patch.right_key:
             raise AssertionError(
                 f"effect {patch.target_effect_id} right NStge 0x{patch.right_key:08X} "
@@ -363,6 +563,8 @@ def main() -> None:
             "left_render_key": f"0x{effect['children'][1]['raw_u32_10']:08X}",
             "right_material_ref": f"0x{right_material_ref:08X}",
             "left_material_ref": f"0x{left_material_ref:08X}",
+            "right_bounds": {key: round(float(value), 6) for key, value in right_bounds.items() if isinstance(value, (int, float))},
+            "left_bounds": {key: round(float(value), 6) for key, value in left_bounds.items() if isinstance(value, (int, float))},
         }
 
     preview_path = output_dir / "preview.png"
@@ -371,7 +573,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt on the two-child Golden template 1210, with per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys.",
+                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt on the two-child Golden template 1210, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
