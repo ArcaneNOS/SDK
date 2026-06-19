@@ -64,7 +64,7 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "14": 0.30,
     "15-20": 0.38,
 }
-GOLDEN_RENDER_CENTER_Z = 0.0
+GOLDEN_RENDER_CENTER_Z = 0.05
 # Working Tree and Christmas custom wings keep a single native body, disable
 # +0x5f, and use uniform +0x60 scale. For Golden, widen/size the generated
 # NStge geometry itself and keep +0x60 uniform so movement stays native-looking.
@@ -1023,6 +1023,220 @@ def main() -> None:
     )
     print(f"Preview: {preview_path}")
     print(f"Manifest: {manifest_path}")
+
+
+def first_child(effect: dict[str, object], effect_id: int) -> dict[str, object]:
+    children = effect.get("children")
+    if not isinstance(children, list) or len(children) != 1:
+        raise ValueError(f"effect {effect_id} should have exactly one body child, got {len(children) if isinstance(children, list) else 'none'}")
+    child = children[0]
+    if not isinstance(child, dict):
+        raise ValueError(f"effect {effect_id} child did not decode as a dictionary")
+    return child
+
+
+def tree_body_main() -> None:
+    args = parse_args()
+    output_dir = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    nseff_archive = NtDataArchive.from_path(args.data_dir / "NSeffData.NOS")
+    nstge_archive = NtDataArchive.from_path(args.data_dir / "NStgeData.NOS")
+    archives: dict[Path, LoadedArchive] = {}
+    outputs: dict[str, str] = {}
+    texture_manifest: list[dict[str, object]] = []
+    effect_manifest: list[dict[str, object]] = []
+    preview_rows: list[tuple[str, Image.Image, Image.Image]] = []
+    stages_by_label = {stage.label: stage for stage in TEXTURE_STAGES}
+
+    built_texture_keys: set[int] = set()
+    for patch in GOLDEN_WING_EFFECTS:
+        if patch.texture_key in built_texture_keys:
+            continue
+        built_texture_keys.add(patch.texture_key)
+        stage = stages_by_label[patch.stage_label]
+        tree_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
+        tree_child = first_child(tree_effect, patch.template_effect_id)
+        tree_render_key = int(tree_child["raw_u32_10"])
+        tree_payload = nstge_archive.get_record(tree_render_key).payload
+        uv_bbox = uv_pixel_bbox(tree_payload, (256, 256))
+        target_bbox = inset_bbox(uv_bbox, width=256, height=256)
+        shifted_target_bbox = shift_bbox_down(target_bbox, args.vertical_offset)
+        reference = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
+        image = fit_reference_to_layout(
+            reference,
+            target_bbox=target_bbox,
+            vertical_offset=args.vertical_offset,
+        )
+        alpha_bbox = image.getchannel("A").getbbox()
+        if not bbox_inside(alpha_bbox, shifted_target_bbox):
+            raise AssertionError(
+                f"{stage.label} texture bbox {alpha_bbox} escapes Tree-body UV target {shifted_target_bbox}"
+            )
+        update_texture(
+            data_dir=args.data_dir,
+            archives=archives,
+            key=patch.texture_key,
+            template_key=stage.template_right_key,
+            image=image,
+        )
+        preview_rows.append((stage.label, image, image))
+        texture_manifest.append(
+            {
+                "stage": stage.label,
+                "texture_key": f"0x{patch.texture_key:08X}",
+                "source": f"{stage.source_prefix} right.png",
+                "tree_effect_id": patch.template_effect_id,
+                "tree_render_key": f"0x{tree_render_key:08X}",
+                "tree_uv_bbox": list(uv_bbox),
+                "target_bbox": list(target_bbox),
+                "shifted_target_bbox": list(shifted_target_bbox),
+                "alpha_bbox": list(alpha_bbox or ()),
+                "vertical_offset_px": args.vertical_offset,
+            }
+        )
+
+    for source_path, archive in sorted(archives.items()):
+        output_path = output_dir / source_path.name
+        archive.save_as(output_path)
+        outputs[source_path.name] = str(output_path)
+        print(f"Wrote {output_path}")
+
+    replacements: dict[int, bytes] = {}
+    target_width_by_stage = {
+        label: width for label, (width, _height, _center_y) in GOLDEN_RENDER_TARGET_BY_STAGE.items()
+    }
+    target_center_y_by_stage = {
+        label: center_y for label, (_width, _height, center_y) in GOLDEN_RENDER_TARGET_BY_STAGE.items()
+    }
+    for patch in GOLDEN_WING_EFFECTS:
+        tree_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
+        patched = copy.deepcopy(tree_effect)
+        child = first_child(patched, patch.template_effect_id)
+        tree_render_key = int(child["raw_u32_10"])
+        bounds = nstge_bounds(nstge_archive.get_record(tree_render_key).payload)
+        target_width = target_width_by_stage[patch.stage_label]
+        scale = target_width / float(bounds["width_x"])
+        set_single_u32_fixup(child, "fixup_90", patch.texture_key)
+        disable_secondary_motion_transform(child)
+        transform = retune_child_scale_to_center(
+            child,
+            bounds=bounds,
+            render_scale_xyz=(scale, scale, scale),
+            target_center=(0.0, target_center_y_by_stage[patch.stage_label], GOLDEN_RENDER_CENTER_Z),
+        )
+        replacements[patch.target_effect_id] = encode_nseff_effect(patched, target_id=patch.target_effect_id)
+        effect_manifest.append(
+            {
+                "target_effect_id": patch.target_effect_id,
+                "template_effect_id": patch.template_effect_id,
+                "stage": patch.stage_label,
+                "tree_render_key": f"0x{tree_render_key:08X}",
+                "texture_key": f"0x{patch.texture_key:08X}",
+                "target_width": round(target_width, 6),
+                "target_center_y": round(target_center_y_by_stage[patch.stage_label], 6),
+                "target_center_z": round(GOLDEN_RENDER_CENTER_Z, 6),
+                **transform,
+            }
+        )
+
+    nseff_output = output_dir / "NSeffData.NOS"
+    nseff_output.write_bytes(build_nt_data_archive(nseff_archive, replacements))
+    outputs["NSeffData.NOS"] = str(nseff_output)
+    print(f"Wrote {nseff_output}")
+
+    verify_archive = NtDataArchive.from_path(nseff_output)
+    verify: dict[str, object] = {}
+    for patch in GOLDEN_WING_EFFECTS:
+        effect = decode_nseff_effect(verify_archive.get_record(patch.target_effect_id), export=True)
+        child = first_child(effect, patch.target_effect_id)
+        template_child = first_child(
+            decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True),
+            patch.template_effect_id,
+        )
+        expected_render_key = int(template_child["raw_u32_10"])
+        if int(child["raw_u32_10"]) != expected_render_key:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} render key 0x{int(child['raw_u32_10']):08X} "
+                f"does not match Tree body 0x{expected_render_key:08X}"
+            )
+        prefix = bytes.fromhex(str(child["raw_prefix_hex"]))
+        if prefix[0x5F] != 0:
+            raise AssertionError(f"effect {patch.target_effect_id} kept secondary motion gate +0x5f enabled")
+        texture_segments = child["fixup_90"]["segments"]
+        texture_value = struct.unpack_from("<I", bytes.fromhex(texture_segments[0]["data_bytes_hex"]), 0)[0]
+        if texture_value != patch.texture_key:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} texture override 0x{texture_value:08X} "
+                f"does not match 0x{patch.texture_key:08X}"
+            )
+        bounds = nstge_bounds(nstge_archive.get_record(expected_render_key).payload)
+        render_summary = rendered_child_summary(child, bounds)
+        width = float(render_summary["render_width"])
+        depth = float(render_summary["render_depth"])
+        center_y = float(render_summary["render_center"][1])
+        center_z = float(render_summary["render_center"][2])
+        target_width = target_width_by_stage[patch.stage_label]
+        target_center_y = target_center_y_by_stage[patch.stage_label]
+        if abs(width - target_width) > 0.02:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} width drifted: {width:.6f}, expected {target_width:.6f}"
+            )
+        if abs(center_y - target_center_y) > 0.01 or abs(center_z - GOLDEN_RENDER_CENTER_Z) > 0.01:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} center drifted: "
+                f"({center_y:.6f},{center_z:.6f}), expected ({target_center_y:.6f},{GOLDEN_RENDER_CENTER_Z:.6f})"
+            )
+        if depth < 0.30:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} still has flat side-view depth {depth:.6f}; "
+                "Tree body binding should keep non-flat stock wing depth"
+            )
+        verify[str(patch.target_effect_id)] = {
+            "children": len(effect["children"]),
+            "tree_render_key": f"0x{expected_render_key:08X}",
+            "texture_key": f"0x{texture_value:08X}",
+            "prefix_04_07_18_5c_5f": [prefix[4], prefix[5], prefix[6], prefix[7], prefix[0x18], prefix[0x5C], prefix[0x5F]],
+            "render_summary": render_summary,
+            "native_bounds": {
+                key: round(float(value), 6)
+                for key, value in bounds.items()
+                if isinstance(value, (int, float))
+            },
+        }
+
+    preview_path = output_dir / "preview.png"
+    make_preview(preview_rows, preview_path)
+    manifest_path = output_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "note": (
+                    "Golden Wings style 11 uses the same proven Tree-body render path as the fixed "
+                    "Golden Eagle wings. Ghidra FUN_00498c14 renders child+0x10 as the NStge body, "
+                    "child+0x90 as the texture override, and FUN_004987dc applies child+0x60. The old "
+                    "Golden generator still wrote custom flat 0x4FB074xx bodies, so changing center_z "
+                    "could not fix the side-view stripe. Effects 7156..7165 now keep Tree body "
+                    "0x4FB07580..89 render keys and bind Golden textures through fixup_90."
+                ),
+                "source_data_dir": str(args.data_dir),
+                "reference_dir": str(args.reference_dir),
+                "center_z": GOLDEN_RENDER_CENTER_Z,
+                "outputs": outputs,
+                "preview": str(preview_path),
+                "textures": texture_manifest,
+                "effects": effect_manifest,
+                "verify": verify,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    print(f"Preview: {preview_path}")
+    print(f"Manifest: {manifest_path}")
+
+
+main = tree_body_main
 
 
 if __name__ == "__main__":
