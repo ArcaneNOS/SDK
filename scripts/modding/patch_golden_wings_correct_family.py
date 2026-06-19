@@ -66,9 +66,9 @@ class TextureStage:
 @dataclass(frozen=True)
 class EffectPatch:
     target_effect_id: int
+    template_effect_id: int
     stage_label: str
-    right_key: int
-    left_key: int
+    texture_key: int
 
 
 # Texture/geometry keys use the same NStpe modulo slots as the Golden Eagle
@@ -90,16 +90,16 @@ TEXTURE_STAGES: tuple[TextureStage, ...] = (
 # +7/+8 -> 0x1BF7, +9/+10 -> 0x1BF8, +11 -> 0x1BF9,
 # +12 -> 0x1BFA, +13 -> 0x1BFB, +14 -> 0x1BFC, +15..20 -> 0x1BFD.
 GOLDEN_WING_EFFECTS: tuple[EffectPatch, ...] = (
-    EffectPatch(7156, "1-4", 0x4FB07406, 0x4FB07407),
-    EffectPatch(7157, "1-4", 0x4FB07406, 0x4FB07407),
-    EffectPatch(7158, "5-8", 0x4FB0740E, 0x4FB0740F),
-    EffectPatch(7159, "5-8", 0x4FB0740E, 0x4FB0740F),
-    EffectPatch(7160, "9-10", 0x4FB07416, 0x4FB07417),
-    EffectPatch(7161, "11", 0x4FB0741E, 0x4FB0741F),
-    EffectPatch(7162, "12", 0x4FB07426, 0x4FB07427),
-    EffectPatch(7163, "13", 0x4FB0742E, 0x4FB0742F),
-    EffectPatch(7164, "14", 0x4FB07436, 0x4FB07437),
-    EffectPatch(7165, "15-20", 0x4FB0743E, 0x4FB0743F),
+    EffectPatch(7156, 8118, "1-4", 0x4FB07406),
+    EffectPatch(7157, 8117, "1-4", 0x4FB07406),
+    EffectPatch(7158, 8116, "5-8", 0x4FB0740E),
+    EffectPatch(7159, 8115, "5-8", 0x4FB0740E),
+    EffectPatch(7160, 8114, "9-10", 0x4FB07416),
+    EffectPatch(7161, 8113, "11", 0x4FB0741E),
+    EffectPatch(7162, 8112, "12", 0x4FB07426),
+    EffectPatch(7163, 8111, "13", 0x4FB0742E),
+    EffectPatch(7164, 8110, "14", 0x4FB07436),
+    EffectPatch(7165, 8109, "15-20", 0x4FB0743E),
 )
 
 
@@ -475,40 +475,44 @@ def disable_secondary_motion_transform(child: dict[str, object]) -> None:
     child["raw_prefix_hex"] = prefix.hex(" ", 1)
 
 
+def set_single_u32_fixup(child: dict[str, object], fixup_key: str, value: int) -> None:
+    fixup = child[fixup_key]
+    header = bytearray(bytes.fromhex(str(fixup["raw_header_hex"])))
+    if len(header) != 0x0C:
+        raise ValueError(f"{fixup_key} header must be 0x0C bytes, got {len(header)}")
+
+    struct.pack_into("<I", header, 0x00, 1)
+    fixup["raw_header_hex"] = header.hex(" ", 1)
+    fixup["count"] = 1
+    fixup["segments"] = [
+        {
+            "label": f"{fixup_key}.part0",
+            "count": 1,
+            "index_offset": None,
+            "index_item_size": 2,
+            "index_bytes_hex": "00 00",
+            "data_offset": None,
+            "data_item_size": 4,
+            "data_bytes_hex": struct.pack("<I", value).hex(" ", 1),
+        }
+    ]
+
+
 def build_effect_from_template(
     template_effect: dict[str, object],
     *,
-    nstge_archive: NtDataArchive,
     target_effect_id: int,
-    right_key: int,
-    left_key: int,
-    render_scale: float,
-    right_center: tuple[float, float, float],
-    left_center: tuple[float, float, float],
+    texture_key: int,
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
     if not patched["children"]:
         raise ValueError(f"template effect {template_effect['effect_id']} needs at least one visible child")
-    # The second child in the stock two-child template uses different blend flags
-    # and makes one custom half-wing translucent. Clone the opaque first child
-    # for both halves, then only change render key and transform fixups.
-    patched["children"] = [copy.deepcopy(patched["children"][0]), copy.deepcopy(patched["children"][0])]
-    patch_child_render_key(patched["children"][0], right_key)
-    patch_child_render_key(patched["children"][1], left_key)
+    # Ghidra FUN_00498c14 renders dword child+0x10 as the geometry key and
+    # resolves child+0x90 as the texture replacement. The working Tree and
+    # Christmas custom wings keep a single native wing body and swap only +0x90.
+    patched["children"] = [copy.deepcopy(patched["children"][0])]
     disable_secondary_motion_transform(patched["children"][0])
-    disable_secondary_motion_transform(patched["children"][1])
-    retune_child_scale_to_center(
-        patched["children"][0],
-        bounds=nstge_bounds(nstge_archive.get_record(right_key).payload),
-        render_scale=render_scale,
-        target_center=right_center,
-    )
-    retune_child_scale_to_center(
-        patched["children"][1],
-        bounds=nstge_bounds(nstge_archive.get_record(left_key).payload),
-        render_scale=render_scale,
-        target_center=left_center,
-    )
+    set_single_u32_fixup(patched["children"][0], "fixup_90", texture_key)
     return encode_nseff_effect(patched, target_id=target_effect_id)
 
 
@@ -537,18 +541,10 @@ def main() -> None:
     archives: dict[Path, LoadedArchive] = {}
     preview_rows: list[tuple[str, Image.Image, Image.Image]] = []
     texture_manifest: list[dict[str, object]] = []
-    geometry_replacements: dict[int, bytes] = {}
-
-    nstge_path = args.data_dir / "NStgeData.NOS"
-    nstge_archive = NtDataArchive.from_path(nstge_path)
-    right_geometry = nstge_archive.get_record(STOCK_RIGHT_GEOMETRY_KEY)
-    left_geometry = nstge_archive.get_record(STOCK_LEFT_GEOMETRY_KEY)
 
     for stage in TEXTURE_STAGES:
-        # Ghidra confirms the effect transform groups are applied per child;
-        # the live client screenshot showed this positive-X assignment inverted.
-        right_ref = Image.open(args.reference_dir / f"{stage.source_prefix} left.png").convert("RGBA")
-        left_ref = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
+        right_ref = Image.open(args.reference_dir / f"{stage.source_prefix} right.png").convert("RGBA")
+        left_ref = Image.open(args.reference_dir / f"{stage.source_prefix} left.png").convert("RGBA")
         right_image = fit_reference_to_layout(
             right_ref,
             target_height=stage.target_height,
@@ -562,8 +558,6 @@ def main() -> None:
 
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.right_key, template_key=stage.template_right_key, image=right_image)
         update_texture(data_dir=args.data_dir, archives=archives, key=stage.left_key, template_key=stage.template_left_key, image=left_image)
-        geometry_replacements[stage.right_key] = patch_full_wing_geometry(right_geometry.payload, texture_key=stage.right_key)
-        geometry_replacements[stage.left_key] = patch_full_wing_geometry(left_geometry.payload, texture_key=stage.left_key)
 
         right_image.save(output_dir / f"golden_wing_{stage.label}_right_{stage.right_key:08X}.png")
         left_image.save(output_dir / f"golden_wing_{stage.label}_left_{stage.left_key:08X}.png")
@@ -575,9 +569,6 @@ def main() -> None:
                 "left_key": f"0x{stage.left_key:08X}",
                 "source_prefix": stage.source_prefix,
                 "target_height": stage.target_height,
-                "render_scale": stage.render_scale,
-                "right_center": [round(value, 6) for value in stage.right_center],
-                "left_center": [round(value, 6) for value in stage.left_center],
                 "vertical_offset_px": args.vertical_offset,
                 "right_alpha_bbox": list(right_image.getchannel("A").getbbox() or ()),
                 "left_alpha_bbox": list(left_image.getchannel("A").getbbox() or ()),
@@ -591,40 +582,26 @@ def main() -> None:
         outputs[source_path.name] = str(output_path)
         print(f"Wrote {output_path}")
 
-    nstge_output = output_dir / "NStgeData.NOS"
-    nstge_output.write_bytes(build_nt_data_archive(nstge_archive, geometry_replacements, type_tag=right_geometry.header.type_tag))
-    outputs["NStgeData.NOS"] = str(nstge_output)
-    print(f"Wrote {nstge_output}")
-    patched_nstge_archive = NtDataArchive.from_path(nstge_output)
-
     nseff_path = args.data_dir / "NSeffData.NOS"
     nseff_archive = NtDataArchive.from_path(nseff_path)
+    nstge_archive = NtDataArchive.from_path(args.data_dir / "NStgeData.NOS")
     replacements: dict[int, bytes] = {}
     effect_manifest: list[dict[str, object]] = []
-    template_effect = decode_nseff_effect(nseff_archive.get_record(GOLDEN_TEMPLATE_EFFECT_ID), export=True)
-    stage_by_label = {stage.label: stage for stage in TEXTURE_STAGES}
     for patch in GOLDEN_WING_EFFECTS:
-        stage = stage_by_label[patch.stage_label]
+        template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
         replacements[patch.target_effect_id] = build_effect_from_template(
             template_effect,
-            nstge_archive=patched_nstge_archive,
             target_effect_id=patch.target_effect_id,
-            right_key=patch.right_key,
-            left_key=patch.left_key,
-            render_scale=stage.render_scale,
-            right_center=stage.right_center,
-            left_center=stage.left_center,
+            texture_key=patch.texture_key,
         )
+        template_child = template_effect["children"][0]
         effect_manifest.append(
             {
                 "target_effect_id": patch.target_effect_id,
-                "template_effect_id": GOLDEN_TEMPLATE_EFFECT_ID,
+                "template_effect_id": patch.template_effect_id,
                 "stage": patch.stage_label,
-                "right_render_key": f"0x{patch.right_key:08X}",
-                "left_render_key": f"0x{patch.left_key:08X}",
-                "render_scale": stage.render_scale,
-                "right_center": [round(value, 6) for value in stage.right_center],
-                "left_center": [round(value, 6) for value in stage.left_center],
+                "native_render_key": f"0x{template_child['raw_u32_10']:08X}",
+                "texture_key": f"0x{patch.texture_key:08X}",
             }
         )
 
@@ -634,34 +611,36 @@ def main() -> None:
     print(f"Wrote {nseff_output}")
 
     verify_archive = NtDataArchive.from_path(nseff_output)
-    verify_nstge = NtDataArchive.from_path(nstge_output)
     verify = {}
     for patch in GOLDEN_WING_EFFECTS:
         effect = decode_nseff_effect(verify_archive.get_record(patch.target_effect_id), export=True)
-        right_material_ref = embedded_material_ref(verify_nstge.get_record(patch.right_key).payload)
-        left_material_ref = embedded_material_ref(verify_nstge.get_record(patch.left_key).payload)
-        right_bounds = nstge_bounds(verify_nstge.get_record(patch.right_key).payload)
-        left_bounds = nstge_bounds(verify_nstge.get_record(patch.left_key).payload)
-        if right_material_ref != patch.right_key:
+        if len(effect["children"]) != 1:
+            raise AssertionError(f"effect {patch.target_effect_id} must be one-body, got {len(effect['children'])} children")
+        child = effect["children"][0]
+        prefix = bytes.fromhex(str(child["raw_prefix_hex"]))
+        if prefix[0x5F] != 0:
+            raise AssertionError(f"effect {patch.target_effect_id} kept secondary motion gate +0x5f enabled")
+        texture_segments = child["fixup_90"]["segments"]
+        if child["fixup_90"]["count"] != 1 or not texture_segments:
+            raise AssertionError(f"effect {patch.target_effect_id} must carry one +0x90 texture override")
+        texture_value = struct.unpack_from("<I", bytes.fromhex(texture_segments[0]["data_bytes_hex"]), 0)[0]
+        if texture_value != patch.texture_key:
             raise AssertionError(
-                f"effect {patch.target_effect_id} right NStge 0x{patch.right_key:08X} "
-                f"material ref 0x{right_material_ref:08X} does not match"
+                f"effect {patch.target_effect_id} texture override 0x{texture_value:08X} "
+                f"does not match 0x{patch.texture_key:08X}"
             )
-        if left_material_ref != patch.left_key:
-            raise AssertionError(
-                f"effect {patch.target_effect_id} left NStge 0x{patch.left_key:08X} "
-                f"material ref 0x{left_material_ref:08X} does not match"
-            )
+        native_bounds = nstge_bounds(nstge_archive.get_record(child["raw_u32_10"]).payload)
         verify[str(patch.target_effect_id)] = {
             "children": len(effect["children"]),
-            "right_render_key": f"0x{effect['children'][0]['raw_u32_10']:08X}",
-            "left_render_key": f"0x{effect['children'][1]['raw_u32_10']:08X}",
-            "right_material_ref": f"0x{right_material_ref:08X}",
-            "left_material_ref": f"0x{left_material_ref:08X}",
-            "right_bounds": {key: round(float(value), 6) for key, value in right_bounds.items() if isinstance(value, (int, float))},
-            "left_bounds": {key: round(float(value), 6) for key, value in left_bounds.items() if isinstance(value, (int, float))},
-            "right_render": rendered_child_summary(effect["children"][0], right_bounds),
-            "left_render": rendered_child_summary(effect["children"][1], left_bounds),
+            "native_render_key": f"0x{child['raw_u32_10']:08X}",
+            "fixup_60_counts": [segment["count"] for segment in child["fixup_60"]["segments"]],
+            "fixup_90_texture_key": f"0x{texture_value:08X}",
+            "secondary_motion_gate_5f": prefix[0x5F],
+            "native_bounds": {
+                key: round(float(value), 6)
+                for key, value in native_bounds.items()
+                if isinstance(value, (int, float))
+            },
         }
 
     preview_path = output_dir / "preview.png"
@@ -670,13 +649,9 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra-confirmed effects 7156..7165 are rebuilt from the opaque Golden template child, with full-UV per-stage Golden geometry records whose embedded material refs are rebound to the matching Golden texture keys. Each half-wing has an explicit rendered center; custom Golden artwork is assigned to the viewer side used by the client transform. FUN_00498c14 gates the secondary +0x9c rotation track on prefix byte +0x5f, so custom Golden disables that gate and flattens Z depth to avoid side-on movement/clipping.",
+                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; the working custom wing families use one native wing body with one +0x90 override. Effects 7156..7165 are therefore rebuilt from native one-body templates 8118..8109 instead of the old two-child Golden split, eliminating side-view collapse/mirroring.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
-                "geometry_template_right": f"0x{STOCK_RIGHT_GEOMETRY_KEY:08X}",
-                "geometry_template_left": f"0x{STOCK_LEFT_GEOMETRY_KEY:08X}",
-                "geometry_depth_scale": GEOMETRY_DEPTH_SCALE,
-                "side_local_half_size": SIDE_LOCAL_HALF_SIZE,
                 "outputs": outputs,
                 "preview": str(preview_path),
                 "textures": texture_manifest,
