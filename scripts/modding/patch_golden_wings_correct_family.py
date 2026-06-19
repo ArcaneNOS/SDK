@@ -49,6 +49,9 @@ MIN_UV_COVERAGE = 32000
 MIN_GEOMETRY_DEPTH = 0.003
 UV_MARGIN = 4
 UV_BOTTOM_MARGIN = 10
+CUSTOM_GEOMETRY_X_SCALE = 0.55
+CUSTOM_GEOMETRY_Z_SCALE = 0.55
+CUSTOM_RENDER_SCALE_BOOST = 1.35
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class EffectPatch:
     target_effect_id: int
     template_effect_id: int
     stage_label: str
+    render_key: int
     texture_key: int
 
 
@@ -92,16 +96,16 @@ TEXTURE_STAGES: tuple[TextureStage, ...] = (
 # +7/+8 -> 0x1BF7, +9/+10 -> 0x1BF8, +11 -> 0x1BF9,
 # +12 -> 0x1BFA, +13 -> 0x1BFB, +14 -> 0x1BFC, +15..20 -> 0x1BFD.
 GOLDEN_WING_EFFECTS: tuple[EffectPatch, ...] = (
-    EffectPatch(7156, 8159, "1-4", 0x4FB07406),
-    EffectPatch(7157, 8160, "1-4", 0x4FB07406),
-    EffectPatch(7158, 8161, "5-8", 0x4FB0740E),
-    EffectPatch(7159, 8162, "5-8", 0x4FB0740E),
-    EffectPatch(7160, 8163, "9-10", 0x4FB07416),
-    EffectPatch(7161, 8164, "11", 0x4FB0741E),
-    EffectPatch(7162, 8165, "12", 0x4FB07426),
-    EffectPatch(7163, 8166, "13", 0x4FB0742E),
-    EffectPatch(7164, 8167, "14", 0x4FB07436),
-    EffectPatch(7165, 8168, "15-20", 0x4FB0743E),
+    EffectPatch(7156, 8159, "1-4", 0x4FB07406, 0x4FB07406),
+    EffectPatch(7157, 8160, "1-4", 0x4FB07407, 0x4FB07406),
+    EffectPatch(7158, 8161, "5-8", 0x4FB0740E, 0x4FB0740E),
+    EffectPatch(7159, 8162, "5-8", 0x4FB0740F, 0x4FB0740E),
+    EffectPatch(7160, 8163, "9-10", 0x4FB07416, 0x4FB07416),
+    EffectPatch(7161, 8164, "11", 0x4FB0741E, 0x4FB0741E),
+    EffectPatch(7162, 8165, "12", 0x4FB07426, 0x4FB07426),
+    EffectPatch(7163, 8166, "13", 0x4FB0742E, 0x4FB0742E),
+    EffectPatch(7164, 8167, "14", 0x4FB07436, 0x4FB07436),
+    EffectPatch(7165, 8168, "15-20", 0x4FB0743E, 0x4FB0743E),
 )
 
 
@@ -282,6 +286,20 @@ def bind_geometry_to_texture(payload: bytes, texture_key: int) -> bytes:
     return bytes(patched)
 
 
+def bind_all_custom_geometry_refs_to_texture(payload: bytes, texture_key: int) -> bytes:
+    refs = embedded_custom_refs(payload)
+    if not refs:
+        raise ValueError("expected at least one embedded custom material ref in NStge body")
+
+    patched = bytearray(payload)
+    for offset, _ in refs:
+        struct.pack_into("<I", patched, offset, texture_key)
+    after = [value for _, value in embedded_custom_refs(bytes(patched))]
+    if any(value != texture_key for value in after):
+        raise AssertionError(f"failed to bind every custom material ref to 0x{texture_key:08X}: {after}")
+    return bytes(patched)
+
+
 def update_geometry_header_bounds(patched: bytearray, original_payload: bytes) -> None:
     bounds = nstge_bounds(bytes(patched))
     center_x = float(bounds["center_x"])
@@ -415,6 +433,56 @@ def patch_full_wing_geometry(payload: bytes, *, texture_key: int) -> bytes:
     return bytes(patched)
 
 
+def expand_uvs_to_full_range(patched: bytearray, source_payload: bytes) -> None:
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+    stock_uvs = nstge_uvs(source_payload)
+    min_u = min(u for u, _ in stock_uvs)
+    max_u = max(u for u, _ in stock_uvs)
+    min_v = min(v for _, v in stock_uvs)
+    max_v = max(v for _, v in stock_uvs)
+    if min_u == max_u or min_v == max_v:
+        raise ValueError("cannot expand a degenerate UV range")
+
+    uv_offset = VERTEX_ARRAY_OFFSET + vertex_count * VERTEX_POSITION_STRIDE
+    for index, (u_pos, v_pos) in enumerate(stock_uvs):
+        mapped_u = round((u_pos - min_u) * UV_COORD_MAX / (max_u - min_u))
+        mapped_v = round((v_pos - min_v) * UV_COORD_MAX / (max_v - min_v))
+        struct.pack_into("<hh", patched, uv_offset + index * 4, mapped_u, mapped_v)
+
+
+def patch_one_body_geometry(payload: bytes, *, texture_key: int) -> bytes:
+    patched = bytearray(bind_all_custom_geometry_refs_to_texture(payload, texture_key))
+    vertex_count = struct.unpack_from("<H", patched, VERTEX_COUNT_OFFSET)[0]
+    source_bounds = nstge_bounds(payload)
+    center_x = float(source_bounds["center_x"])
+    center_z = float(source_bounds["center_z"])
+
+    for index in range(vertex_count):
+        offset = VERTEX_ARRAY_OFFSET + index * VERTEX_POSITION_STRIDE
+        x_pos, y_pos, z_pos = struct.unpack_from("<fff", patched, offset)
+        struct.pack_into(
+            "<fff",
+            patched,
+            offset,
+            center_x + (x_pos - center_x) * CUSTOM_GEOMETRY_X_SCALE,
+            y_pos,
+            center_z + (z_pos - center_z) * CUSTOM_GEOMETRY_Z_SCALE,
+        )
+
+    expand_uvs_to_full_range(patched, payload)
+    update_geometry_header_bounds(patched, payload)
+
+    coverage = uv_coverage(bytes(patched))
+    if coverage["width_u"] < MIN_UV_COVERAGE or coverage["height_v"] < MIN_UV_COVERAGE:
+        raise AssertionError(f"Golden Wings custom body UV coverage is too small: {coverage}")
+    bounds = nstge_bounds(bytes(patched))
+    if float(bounds["depth_z"]) < MIN_GEOMETRY_DEPTH:
+        raise AssertionError(f"Golden Wings custom body depth is too small: {bounds['depth_z']}")
+    if any(value < 0.65 for value in nstge_triangle_normal_z_values(bytes(patched))):
+        raise AssertionError("Golden Wings custom body has back-facing triangles")
+    return bytes(patched)
+
+
 def pack_triplets(values: list[tuple[float, float, float]]) -> bytes:
     flat = [component for item in values for component in item]
     return struct.pack("<" + "f" * len(flat), *flat)
@@ -544,7 +612,11 @@ def build_effect_from_template(
     template_effect: dict[str, object],
     *,
     target_effect_id: int,
+    render_key: int,
     texture_key: int,
+    geometry_bounds: dict[str, float | int],
+    render_scale: float,
+    target_center: tuple[float, float, float],
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
     if not patched["children"]:
@@ -553,8 +625,16 @@ def build_effect_from_template(
     # resolves child+0x90 as the texture replacement. The working Tree and
     # Christmas custom wings keep a single native wing body and swap only +0x90.
     patched["children"] = [copy.deepcopy(patched["children"][0])]
-    disable_secondary_motion_transform(patched["children"][0])
-    set_single_u32_fixup(patched["children"][0], "fixup_90", texture_key)
+    child = patched["children"][0]
+    patch_child_render_key(child, render_key)
+    disable_secondary_motion_transform(child)
+    set_single_u32_fixup(child, "fixup_90", texture_key)
+    retune_child_scale_to_center(
+        child,
+        bounds=geometry_bounds,
+        render_scale=render_scale,
+        target_center=target_center,
+    )
     return encode_nseff_effect(patched, target_id=target_effect_id)
 
 
@@ -587,25 +667,42 @@ def main() -> None:
     nseff_path = args.data_dir / "NSeffData.NOS"
     nseff_archive = NtDataArchive.from_path(nseff_path)
     nstge_archive = NtDataArchive.from_path(args.data_dir / "NStgeData.NOS")
+    geometry_replacements: dict[int, bytes] = {}
+    geometry_by_effect: dict[int, dict[str, object]] = {}
     layout_by_stage: dict[str, dict[str, object]] = {}
+
+    for patch in GOLDEN_WING_EFFECTS:
+        template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
+        template_child = template_effect["children"][0]
+        source_render_key = int(template_child["raw_u32_10"])
+        source_payload = nstge_archive.get_record(source_render_key).payload
+        source_bounds = nstge_bounds(source_payload)
+        custom_payload = patch_one_body_geometry(source_payload, texture_key=patch.texture_key)
+        custom_bounds = nstge_bounds(custom_payload)
+        geometry_replacements[patch.render_key] = custom_payload
+
+        template_summary = rendered_child_summary(template_child, source_bounds)
+        template_scale = template_summary["scale"]
+        base_scale = sum(float(value) for value in template_scale) / 3.0
+        render_scale = base_scale * CUSTOM_RENDER_SCALE_BOOST
+        geometry_by_effect[patch.target_effect_id] = {
+            "template_effect": template_effect,
+            "source_render_key": source_render_key,
+            "render_key": patch.render_key,
+            "texture_key": patch.texture_key,
+            "custom_bounds": custom_bounds,
+            "render_scale": render_scale,
+            "target_center": tuple(float(value) for value in template_summary["render_center"]),
+            "uv_bbox": uv_pixel_bbox(custom_payload, (256, 256)),
+        }
+
     for stage in TEXTURE_STAGES:
-        uv_boxes: list[tuple[int, int, int, int]] = []
-        render_keys: list[int] = []
-        template_effect_ids: list[int] = []
-        for patch in GOLDEN_WING_EFFECTS:
-            if patch.stage_label != stage.label:
-                continue
-            template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
-            child = template_effect["children"][0]
-            render_key = int(child["raw_u32_10"])
-            render_keys.append(render_key)
-            template_effect_ids.append(patch.template_effect_id)
-            uv_boxes.append(uv_pixel_bbox(nstge_archive.get_record(render_key).payload, (256, 256)))
-        uv_bbox = union_bboxes(uv_boxes)
+        stage_patches = [patch for patch in GOLDEN_WING_EFFECTS if patch.stage_label == stage.label]
+        uv_bbox = union_bboxes([geometry_by_effect[patch.target_effect_id]["uv_bbox"] for patch in stage_patches])
         target_bbox = inset_bbox(uv_bbox, width=256, height=256)
         layout_by_stage[stage.label] = {
-            "template_effect_ids": template_effect_ids,
-            "render_keys": render_keys,
+            "template_effect_ids": [patch.template_effect_id for patch in stage_patches],
+            "render_keys": [patch.render_key for patch in stage_patches],
             "uv_bbox": uv_bbox,
             "target_bbox": target_bbox,
         }
@@ -664,22 +761,32 @@ def main() -> None:
         outputs[source_path.name] = str(output_path)
         print(f"Wrote {output_path}")
 
+    nstge_output = output_dir / "NStgeData.NOS"
+    nstge_output.write_bytes(build_nt_data_archive(nstge_archive, geometry_replacements))
+    outputs["NStgeData.NOS"] = str(nstge_output)
+    print(f"Wrote {nstge_output}")
+    verify_nstge_archive = NtDataArchive.from_path(nstge_output)
+
     replacements: dict[int, bytes] = {}
     effect_manifest: list[dict[str, object]] = []
     for patch in GOLDEN_WING_EFFECTS:
-        template_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
+        geometry = geometry_by_effect[patch.target_effect_id]
         replacements[patch.target_effect_id] = build_effect_from_template(
-            template_effect,
+            geometry["template_effect"],
             target_effect_id=patch.target_effect_id,
+            render_key=patch.render_key,
             texture_key=patch.texture_key,
+            geometry_bounds=geometry["custom_bounds"],
+            render_scale=float(geometry["render_scale"]),
+            target_center=geometry["target_center"],
         )
-        template_child = template_effect["children"][0]
         effect_manifest.append(
             {
                 "target_effect_id": patch.target_effect_id,
                 "template_effect_id": patch.template_effect_id,
                 "stage": patch.stage_label,
-                "native_render_key": f"0x{template_child['raw_u32_10']:08X}",
+                "source_render_key": f"0x{geometry['source_render_key']:08X}",
+                "custom_render_key": f"0x{patch.render_key:08X}",
                 "texture_key": f"0x{patch.texture_key:08X}",
             }
         )
@@ -703,18 +810,34 @@ def main() -> None:
         if child["fixup_90"]["count"] != 1 or not texture_segments:
             raise AssertionError(f"effect {patch.target_effect_id} must carry one +0x90 texture override")
         texture_value = struct.unpack_from("<I", bytes.fromhex(texture_segments[0]["data_bytes_hex"]), 0)[0]
+        if child["raw_u32_10"] != patch.render_key:
+            raise AssertionError(
+                f"effect {patch.target_effect_id} render key 0x{child['raw_u32_10']:08X} "
+                f"does not match 0x{patch.render_key:08X}"
+            )
         if texture_value != patch.texture_key:
             raise AssertionError(
                 f"effect {patch.target_effect_id} texture override 0x{texture_value:08X} "
                 f"does not match 0x{patch.texture_key:08X}"
             )
-        native_bounds = nstge_bounds(nstge_archive.get_record(child["raw_u32_10"]).payload)
+        native_bounds = nstge_bounds(verify_nstge_archive.get_record(child["raw_u32_10"]).payload)
+        native_uv_bbox = uv_pixel_bbox(verify_nstge_archive.get_record(child["raw_u32_10"]).payload, (256, 256))
+        render_summary = rendered_child_summary(child, native_bounds)
+        if native_uv_bbox[2] - native_uv_bbox[0] < 240 or native_uv_bbox[3] - native_uv_bbox[1] < 230:
+            raise AssertionError(f"effect {patch.target_effect_id} UV footprint is too small: {native_uv_bbox}")
+        if patch.target_effect_id == 7156:
+            if float(render_summary["render_width"]) > 1.35:
+                raise AssertionError(f"effect 7156 is still too far/wide: {render_summary['render_width']}")
+            if float(render_summary["render_height"]) < 0.70:
+                raise AssertionError(f"effect 7156 is still too small/short: {render_summary['render_height']}")
         verify[str(patch.target_effect_id)] = {
             "children": len(effect["children"]),
             "native_render_key": f"0x{child['raw_u32_10']:08X}",
             "fixup_60_counts": [segment["count"] for segment in child["fixup_60"]["segments"]],
             "fixup_90_texture_key": f"0x{texture_value:08X}",
             "secondary_motion_gate_5f": prefix[0x5F],
+            "native_uv_bbox": list(native_uv_bbox),
+            "render_summary": render_summary,
             "native_bounds": {
                 key: round(float(value), 6)
                 for key, value in native_bounds.items()
@@ -728,7 +851,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(
             {
-                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; the working custom wing families use one native wing body with one +0x90 override. Effects 7156..7165 are therefore rebuilt from native one-body templates 8118..8109 instead of the old two-child Golden split, eliminating side-view collapse/mirroring.",
+                "note": "Golden Wings style 11 only. Ghidra FUN_00498c14 renders child+0x10 as the NStge body and resolves child+0x90 as the texture override; the working custom wing families use one native wing body with one +0x90 override. Effects 7156..7165 are therefore rebuilt from the working one-body Tree templates 8159..8168 with Golden-specific NStge bodies, full-range UVs, compressed X/Z body spread, and disabled +0x5f secondary motion.",
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
                 "outputs": outputs,
