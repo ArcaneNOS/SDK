@@ -85,6 +85,13 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "14": 0.30,
     "15-20": 0.38,
 }
+# Native Onyx 7146 uses child+0x60 scale 0.15,0.10,0.12 on body
+# 0x4FB000C6, which renders as roughly this footprint in client space. Use
+# that as the high-tier Golden footprint instead of letting the tall custom
+# body keep growing with upgrade level.
+ONYX_REFERENCE_RENDER_WIDTH = 2.534190
+ONYX_REFERENCE_RENDER_HEIGHT = 1.035139
+ONYX_FOOTPRINT_STAGES = {"9-10", "11", "12", "13", "14", "15-20"}
 CUSTOM_RENDER_CENTER_Y_LIFT = 0.18
 
 
@@ -757,11 +764,20 @@ def main() -> None:
         scale_boost = CUSTOM_RENDER_SCALE_BOOST_BY_STAGE.get(patch.stage_label, CUSTOM_RENDER_SCALE_BOOST)
         x_scale_boost = CUSTOM_RENDER_X_SCALE_BOOST_BY_STAGE.get(patch.stage_label, scale_boost)
         yz_scale_boost = CUSTOM_RENDER_YZ_SCALE_BOOST_BY_STAGE.get(patch.stage_label, scale_boost)
-        render_scale_xyz = (
-            base_scale * x_scale_boost,
-            base_scale * yz_scale_boost,
-            base_scale * yz_scale_boost * CUSTOM_RENDER_Z_SCALE_FACTOR,
-        )
+        if patch.stage_label in ONYX_FOOTPRINT_STAGES:
+            render_scale_xyz = (
+                ONYX_REFERENCE_RENDER_WIDTH / float(custom_bounds["width_x"]),
+                ONYX_REFERENCE_RENDER_HEIGHT / float(custom_bounds["height_y"]),
+                (ONYX_REFERENCE_RENDER_HEIGHT / float(custom_bounds["height_y"])) * CUSTOM_RENDER_Z_SCALE_FACTOR,
+            )
+            x_scale_boost = render_scale_xyz[0] / base_scale
+            yz_scale_boost = render_scale_xyz[1] / base_scale
+        else:
+            render_scale_xyz = (
+                base_scale * x_scale_boost,
+                base_scale * yz_scale_boost,
+                base_scale * yz_scale_boost * CUSTOM_RENDER_Z_SCALE_FACTOR,
+            )
         template_center = tuple(float(value) for value in template_summary["render_center"])
         geometry_by_effect[patch.target_effect_id] = {
             "template_effect": template_effect,
@@ -935,9 +951,20 @@ def main() -> None:
             width = float(render_summary["render_width"])
             height = float(render_summary["render_height"])
             max_width_by_effect = {
-                7163: 2.90,
-                7164: 3.05,
-                7165: 3.25,
+                7160: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+                7161: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+                7162: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+                7163: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+                7164: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+                7165: ONYX_REFERENCE_RENDER_WIDTH + 0.05,
+            }
+            max_height_by_effect = {
+                7160: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7161: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7162: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7163: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7164: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
+                7165: ONYX_REFERENCE_RENDER_HEIGHT + 0.05,
             }
             if scale_x <= scale_y:
                 raise AssertionError(
@@ -957,6 +984,11 @@ def main() -> None:
                 raise AssertionError(
                     f"effect {patch.target_effect_id} is too wide: "
                     f"width={width:.6f}, max={max_width_by_effect[patch.target_effect_id]:.6f}"
+                )
+            if patch.target_effect_id in max_height_by_effect and height > max_height_by_effect[patch.target_effect_id]:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} is too tall: "
+                    f"height={height:.6f}, max={max_height_by_effect[patch.target_effect_id]:.6f}"
                 )
         verify[str(patch.target_effect_id)] = {
             "children": len(effect["children"]),
