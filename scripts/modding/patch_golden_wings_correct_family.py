@@ -50,7 +50,7 @@ MIN_GEOMETRY_DEPTH = 0.003
 UV_MARGIN = 4
 UV_BOTTOM_MARGIN = 10
 CUSTOM_GEOMETRY_X_SCALE = 0.55
-CUSTOM_GEOMETRY_Z_SCALE = 0.55
+CUSTOM_GEOMETRY_Z_SCALE = 0.25
 # Ghidra FUN_00498c14 applies child+0x60 through FUN_004987dc before drawing
 # child+0x10. Keep this transform uniform for custom Golden bodies; non-uniform
 # scale made motion look skewed compared with Tree and Christmas wings.
@@ -64,7 +64,7 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "14": 0.30,
     "15-20": 0.38,
 }
-GOLDEN_RENDER_CENTER_Z = 0.12
+GOLDEN_RENDER_CENTER_Z = 0.0
 # Working Tree and Christmas custom wings keep a single native body, disable
 # +0x5f, and use uniform +0x60 scale. For Golden, widen/size the generated
 # NStge geometry itself and keep +0x60 uniform so movement stays native-looking.
