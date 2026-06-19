@@ -54,12 +54,22 @@ CUSTOM_GEOMETRY_Z_SCALE = 0.55
 CUSTOM_RENDER_SCALE_BOOST = 1.35
 CUSTOM_RENDER_SCALE_BOOST_BY_STAGE = {
     "5-8": 1.20,
-    "9-10": 1.50,
-    "11": 1.50,
-    "12": 1.50,
-    "13": 1.50,
-    "14": 1.50,
-    "15-20": 1.50,
+}
+CUSTOM_RENDER_X_SCALE_BOOST_BY_STAGE = {
+    "9-10": 1.85,
+    "11": 1.90,
+    "12": 1.95,
+    "13": 2.05,
+    "14": 2.10,
+    "15-20": 2.15,
+}
+CUSTOM_RENDER_YZ_SCALE_BOOST_BY_STAGE = {
+    "9-10": 1.20,
+    "11": 1.20,
+    "12": 1.20,
+    "13": 1.18,
+    "14": 1.16,
+    "15-20": 1.12,
 }
 CUSTOM_GEOMETRY_ANCHOR_STAGE_BY_STAGE = {
     "1-4": "1-4",
@@ -512,7 +522,7 @@ def retune_child_scale_to_center(
     child: dict[str, object],
     *,
     bounds: dict[str, float | int],
-    render_scale: float,
+    render_scale_xyz: tuple[float, float, float],
     target_center: tuple[float, float, float],
 ) -> dict[str, object]:
     scale_segment = fixup_segment(child, "fixup_60", "fixup_60.part1")
@@ -532,9 +542,9 @@ def retune_child_scale_to_center(
         float(bounds["center_y"]),
         float(bounds["center_z"]),
     )
-    new_scales = [(render_scale, render_scale, render_scale) for _ in old_scales]
+    new_scales = [render_scale_xyz for _ in old_scales]
     new_offsets = [
-        tuple(target_center[axis] - mesh_center[axis] * render_scale for axis in range(3))
+        tuple(target_center[axis] - mesh_center[axis] * render_scale_xyz[axis] for axis in range(3))
         for _ in old_offsets
     ]
     set_segment_payload(scale_segment, pack_triplets(new_scales))
@@ -629,7 +639,7 @@ def build_effect_from_template(
     render_key: int,
     texture_key: int,
     geometry_bounds: dict[str, float | int],
-    render_scale: float,
+    render_scale_xyz: tuple[float, float, float],
     target_center: tuple[float, float, float],
 ) -> bytes:
     patched = copy.deepcopy(template_effect)
@@ -646,7 +656,7 @@ def build_effect_from_template(
     retune_child_scale_to_center(
         child,
         bounds=geometry_bounds,
-        render_scale=render_scale,
+        render_scale_xyz=render_scale_xyz,
         target_center=target_center,
     )
     return encode_nseff_effect(patched, target_id=target_effect_id)
@@ -710,7 +720,13 @@ def main() -> None:
         template_scale = template_summary["scale"]
         base_scale = sum(float(value) for value in template_scale) / 3.0
         scale_boost = CUSTOM_RENDER_SCALE_BOOST_BY_STAGE.get(patch.stage_label, CUSTOM_RENDER_SCALE_BOOST)
-        render_scale = base_scale * scale_boost
+        x_scale_boost = CUSTOM_RENDER_X_SCALE_BOOST_BY_STAGE.get(patch.stage_label, scale_boost)
+        yz_scale_boost = CUSTOM_RENDER_YZ_SCALE_BOOST_BY_STAGE.get(patch.stage_label, scale_boost)
+        render_scale_xyz = (
+            base_scale * x_scale_boost,
+            base_scale * yz_scale_boost,
+            base_scale * yz_scale_boost,
+        )
         template_center = tuple(float(value) for value in template_summary["render_center"])
         geometry_by_effect[patch.target_effect_id] = {
             "template_effect": template_effect,
@@ -719,8 +735,10 @@ def main() -> None:
             "render_key": patch.render_key,
             "texture_key": patch.texture_key,
             "custom_bounds": custom_bounds,
-            "render_scale": render_scale,
+            "render_scale_xyz": render_scale_xyz,
             "scale_boost": scale_boost,
+            "x_scale_boost": x_scale_boost,
+            "yz_scale_boost": yz_scale_boost,
             "target_center": (
                 template_center[0],
                 template_center[1] + CUSTOM_RENDER_CENTER_Y_LIFT,
@@ -810,7 +828,7 @@ def main() -> None:
             render_key=patch.render_key,
             texture_key=patch.texture_key,
             geometry_bounds=geometry["custom_bounds"],
-            render_scale=float(geometry["render_scale"]),
+            render_scale_xyz=geometry["render_scale_xyz"],
             target_center=geometry["target_center"],
         )
         effect_manifest.append(
@@ -822,6 +840,9 @@ def main() -> None:
                 "geometry_source_render_key": f"0x{geometry['geometry_source_render_key']:08X}",
                 "custom_render_key": f"0x{patch.render_key:08X}",
                 "texture_key": f"0x{patch.texture_key:08X}",
+                "render_scale_xyz": [round(float(value), 6) for value in geometry["render_scale_xyz"]],
+                "x_scale_boost": round(float(geometry["x_scale_boost"]), 6),
+                "yz_scale_boost": round(float(geometry["yz_scale_boost"]), 6),
             }
         )
 
@@ -867,6 +888,24 @@ def main() -> None:
                 raise AssertionError(f"effect 7156 is still too far/wide: {render_summary['render_width']}")
             if float(render_summary["render_height"]) < 0.70:
                 raise AssertionError(f"effect 7156 is still too small/short: {render_summary['render_height']}")
+        if patch.target_effect_id >= 7160:
+            scale_x, scale_y, scale_z = (float(value) for value in render_summary["scale"])
+            width = float(render_summary["render_width"])
+            height = float(render_summary["render_height"])
+            if scale_x <= scale_y:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} is still using uniform/tall scale: "
+                    f"scale_x={scale_x:.6f}, scale_y={scale_y:.6f}"
+                )
+            if width <= height * 1.15:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} is not wide enough: width={width:.6f}, height={height:.6f}"
+                )
+            if scale_z > scale_y + 0.0001:
+                raise AssertionError(
+                    f"effect {patch.target_effect_id} depth scale grew unexpectedly: "
+                    f"scale_z={scale_z:.6f}, scale_y={scale_y:.6f}"
+                )
         verify[str(patch.target_effect_id)] = {
             "children": len(effect["children"]),
             "native_render_key": f"0x{child['raw_u32_10']:08X}",
