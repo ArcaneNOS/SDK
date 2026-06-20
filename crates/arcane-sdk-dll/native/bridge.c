@@ -90,8 +90,9 @@ typedef struct ArcaneIconDimensions
 } ArcaneIconDimensions;
 
 #define ARCANE_ROLE_PLAYER_NAME_ANSI_OFFSET 0x1F8u
-#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA 0x0038B290u
-#define ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA 0x00386710u
+#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA 0x0038FABCu
+#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET 0x8u
+#define ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA 0x0038A55Cu
 #define ARCANE_ROLE_PACK_POINT_RVA 0x0005B5D8u
 #define ARCANE_ROLE_BUILD_SCALED_ICON_TRANSFORM_RVA 0x0005B8C8u
 #define ARCANE_ROLE_DRAW_SCALED_NAMEPLATE_ICON_RVA 0x00097A30u
@@ -1186,7 +1187,8 @@ __declspec(dllexport) int arcane_try_get_visible_reputation_icon_renderer(
             return 0;
         }
 
-        icon_object_address = *(const uintptr_t*)renderer_storage;
+        icon_object_address =
+            *(const uintptr_t*)(renderer_storage + ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET);
         if (icon_object_address == 0)
         {
             return 0;

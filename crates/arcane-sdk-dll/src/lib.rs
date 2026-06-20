@@ -78,6 +78,12 @@ const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
 const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
+const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;
+const PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS: [&str; 3] = [
+    "PlayerReputationIconDrawSetupThree",
+    "PlayerReputationIconDrawSetupTwo",
+    "PlayerReputationIconDrawSetupOne",
+];
 const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
     ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
@@ -113,11 +119,13 @@ const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
 const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const GUARD_TALKABLE_PACKET_HEADER: &str = "arc_gtalk";
+const ROLE_RANK_ICON_PACKET_HEADER: &str = "ark_ico";
 const CLIENT_INTERNAL_MONSTER_VISUAL_TYPE: i32 = 2;
 const WIRE_MONSTER_VISUAL_TYPE: i32 = 3;
 const ROLE_DRAW_COLOR_LOCAL_OFFSET: isize = -0x10;
 const ROLE_DRAW_TEXT_LOCAL_OFFSET: isize = -0x0C;
-const ROLE_NO_IMAGE_OVERRIDE: u16 = 0xFFFF;
+const ROLE_PLAYER_VISUAL_ID_OFFSET: usize = 0x08;
+const ROLE_RANK_ICON_MAX_ENTRIES: usize = 512;
 const MOTION_DISPATCH_RECORD_WRAPPER_PTR_OFFSET: usize = 0x00;
 const MOTION_DISPATCH_WRAPPER_SKILL_DATA_OFFSET: usize = 0x08;
 const MOTION_DISPATCH_WRAPPER_KIND_OFFSET: usize = 0x10;
@@ -379,6 +387,7 @@ impl RoleDisplaySnapshot {
 struct RoleDisplayRuntimeState {
     snapshot: RuntimeSnapshotCell<RoleDisplaySnapshot>,
     ark_image_id: AtomicI32,
+    rank_icons: ParkingMutex<BTreeMap<i32, u16>>,
     exe_base: AtomicUsize,
 }
 
@@ -387,12 +396,14 @@ impl RoleDisplayRuntimeState {
         self.snapshot
             .replace(RoleDisplaySnapshot::from_catalog(catalog));
         self.ark_image_id.store(-1, Ordering::Relaxed);
+        self.clear_rank_icons();
         self.exe_base.store(exe_base, Ordering::Relaxed);
     }
 
     fn clear(&self) {
         self.snapshot.clear();
         self.ark_image_id.store(-1, Ordering::Relaxed);
+        self.clear_rank_icons();
         self.exe_base.store(0, Ordering::Relaxed);
     }
 
@@ -406,6 +417,39 @@ impl RoleDisplayRuntimeState {
 
     fn ark_image_id(&self) -> i32 {
         self.ark_image_id.load(Ordering::Relaxed)
+    }
+
+    fn set_rank_icon(&self, character_id: i32, image_id: u16) {
+        if character_id <= 0 {
+            return;
+        }
+
+        let mut rank_icons = self.rank_icons.lock();
+        if image_id == 0 {
+            rank_icons.remove(&character_id);
+            return;
+        }
+
+        if rank_icons.len() >= ROLE_RANK_ICON_MAX_ENTRIES && !rank_icons.contains_key(&character_id)
+        {
+            if let Some(first_character_id) = rank_icons.keys().next().copied() {
+                rank_icons.remove(&first_character_id);
+            }
+        }
+
+        rank_icons.insert(character_id, image_id);
+    }
+
+    fn rank_icon(&self, character_id: i32) -> Option<u16> {
+        if character_id <= 0 {
+            return None;
+        }
+
+        self.rank_icons.lock().get(&character_id).copied()
+    }
+
+    fn clear_rank_icons(&self) {
+        self.rank_icons.lock().clear();
     }
 }
 
@@ -2591,6 +2635,33 @@ fn clear_space_target_blocks() {
     SPACE_TARGET_BLOCKS.lock().clear();
 }
 
+fn parse_role_rank_icon_packet(packet: &str) -> Option<(i32, u16)> {
+    let mut parts = packet.split_ascii_whitespace();
+    if parts.next()? != ROLE_RANK_ICON_PACKET_HEADER {
+        return None;
+    }
+
+    let character_id = parts.next()?.parse::<i32>().ok()?;
+    let image_id = parts.next()?.parse::<u16>().ok()?;
+    if character_id <= 0 {
+        return None;
+    }
+
+    Some((character_id, image_id))
+}
+
+fn handle_role_rank_icon_packet(packet: &str) {
+    let Some((character_id, image_id)) = parse_role_rank_icon_packet(packet) else {
+        return;
+    };
+
+    ROLE_DISPLAY_RUNTIME.set_rank_icon(character_id, image_id);
+}
+
+fn clear_role_rank_icons() {
+    ROLE_DISPLAY_RUNTIME.clear_rank_icons();
+}
+
 fn parse_guard_talkable_packet(packet: &str) -> Option<(i32, bool)> {
     let mut parts = packet.split_ascii_whitespace();
     if parts.next()? != GUARD_TALKABLE_PACKET_HEADER {
@@ -2895,6 +2966,7 @@ unsafe extern "C" {
     ) -> i32;
     fn arcane_handle_raid_box_drop_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
+    fn arcane_player_reputation_icon_draw_hook();
     fn arcane_install_nos0577_packet_send_call_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -3205,7 +3277,7 @@ struct NativeHooks {
     _packet_recv: Option<InstalledTrampoline>,
     _battle_pass_render: Option<InstalledJumpHook>,
     _role_name_draw: Option<InstalledTrampoline>,
-    _role_reputation_icon_draw: Option<InstalledTrampoline>,
+    _role_reputation_icon_draw: Vec<InstalledTrampoline>,
     _nscli_capture: Option<InstalledJumpHook>,
     _key_bind: Option<InstalledJumpHook>,
     _key_bind_release: Option<InstalledJumpHook>,
@@ -5019,13 +5091,39 @@ fn install_native_hooks(
                 None
             }
         };
-        let role_reputation_icon_draw = None;
-        log::warn!(
-            "Extra reputation icon hook disabled pending live-client revalidation of the renderer/object chain"
-        );
+        let mut role_reputation_icon_draw = Vec::new();
+        for symbol in PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS {
+            match client.resolve_symbol(symbol) {
+                Some(target) => match unsafe {
+                    InstalledTrampoline::install(
+                        target as *mut c_void,
+                        arcane_player_reputation_icon_draw_hook as *const c_void,
+                        PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN,
+                        true,
+                    )
+                } {
+                    Ok(hook) => {
+                        log::warn!(
+                            "Extra reputation icon hook installed symbol={symbol} at 0x{target:08X}"
+                        );
+                        role_reputation_icon_draw.push(hook);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Extra reputation icon hook unavailable for {symbol} at 0x{target:08X}: {error:#}"
+                        );
+                    }
+                },
+                None => {
+                    log::warn!(
+                        "Extra reputation icon hook unavailable: manifest is missing {symbol}"
+                    );
+                }
+            }
+        }
         (role_name_draw, role_reputation_icon_draw)
     } else {
-        (None, None)
+        (None, Vec::new())
     };
 
     let motion_dispatch = if install_motion_dispatch {
@@ -6533,6 +6631,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_ftpt_state = received_header.is_some_and(|header| header == b"ftpt");
     let is_space_target_block_state = received_header.is_some_and(|header| header == b"arc_tblk");
     let is_guard_talkable = received_header.is_some_and(|header| header == b"arc_gtalk");
+    let is_role_rank_icon_state = received_header.is_some_and(|header| header == b"ark_ico");
     let is_space_target_block_clear =
         received_header.is_some_and(|header| header == b"c_map" || header == b"mapclear");
     let is_companion_skill_bar_state =
@@ -6545,6 +6644,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         .is_some_and(|packet| packet_clears_map_boss_widget(PacketDirection::Received, packet))
     {
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+        clear_role_rank_icons();
     }
     GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
@@ -6577,6 +6677,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
             && !is_ftpt_state
             && !is_space_target_block_state
             && !is_guard_talkable
+            && !is_role_rank_icon_state
             && !is_space_target_block_clear
             && !is_companion_skill_bar_state
             && !is_companion_skill_bar_layout_refresh
@@ -6610,6 +6711,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         if is_guard_talkable {
             handle_guard_talkable_packet(packet.as_str());
         }
+        if is_role_rank_icon_state {
+            handle_role_rank_icon_packet(packet.as_str());
+        }
         if is_space_target_block_clear {
             clear_space_target_blocks();
             clear_guard_talkable_ids();
@@ -6628,6 +6732,16 @@ mod tests {
             .or_else(|| source.split_once("\n#[cfg(test)]\nmod tests"))
             .map(|(production, _)| production)
             .unwrap_or(source)
+    }
+
+    static ROLE_RANK_ICON_TEST_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+
+    fn role_rank_icon_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        ROLE_RANK_ICON_TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .expect("role rank icon test lock should not be poisoned")
     }
 
     #[test]
@@ -6789,6 +6903,196 @@ mod tests {
         assert_eq!(guard_talk_npc_req_packet(2, 0), None);
 
         clear_guard_talkable_ids();
+    }
+
+    #[test]
+    fn role_rank_icon_packet_tracks_per_character_icons_and_clear_packets_remove_stale_state() {
+        let _guard = role_rank_icon_test_guard();
+        clear_role_rank_icons();
+
+        handle_role_rank_icon_packet("ark_ico 42 40057");
+        handle_role_rank_icon_packet("ark_ico 77 40051");
+
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(42), Some(40057));
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(77), Some(40051));
+
+        handle_role_rank_icon_packet("ark_ico 42 0");
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(42), None);
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(77), Some(40051));
+
+        clear_role_rank_icons();
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(77), None);
+    }
+
+    #[test]
+    fn role_rank_icon_packet_ignores_malformed_or_non_positive_character_ids() {
+        assert_eq!(parse_role_rank_icon_packet("ark_ico 40057"), None);
+        assert_eq!(parse_role_rank_icon_packet("ark_ico 0 40057"), None);
+        assert_eq!(parse_role_rank_icon_packet("ark_ico abc 40057"), None);
+        assert_eq!(parse_role_rank_icon_packet("ark_ico 42 abc"), None);
+    }
+
+    #[test]
+    fn role_rank_icon_state_is_bounded() {
+        let _guard = role_rank_icon_test_guard();
+        clear_role_rank_icons();
+
+        for character_id in 1..=(ROLE_RANK_ICON_MAX_ENTRIES as i32 + 5) {
+            ROLE_DISPLAY_RUNTIME.set_rank_icon(character_id, 40050);
+        }
+
+        assert!(ROLE_DISPLAY_RUNTIME.rank_icons.lock().len() <= ROLE_RANK_ICON_MAX_ENTRIES);
+        clear_role_rank_icons();
+    }
+
+    #[test]
+    fn nameplate_hook_only_handles_role_name_override_after_rank_icon_moved_to_stock_draw_hook() {
+        let bridge = include_str!("../native/bridge.c");
+        let hook = bridge
+            .split("__declspec(naked) void arcane_player_name_draw_hook(void)")
+            .nth(1)
+            .expect("player name draw hook should exist")
+            .split("__declspec(naked) void arcane_player_reputation_icon_draw_hook(void)")
+            .next()
+            .expect("player name hook should end before the legacy icon hook");
+
+        assert!(
+            !hook.contains("call arcane_dispatch_reputation_icon_draw"),
+            "rank icons are drawn from the stock reputation icon callsite; drawing again from the name hook duplicates the icon path"
+        );
+        assert!(
+            hook.contains("call arcane_dispatch_role_name_override"),
+            "player name hook should keep the role name override"
+        );
+    }
+
+    #[test]
+    fn reputation_icon_hook_passes_saved_esi_layout_and_saved_ebx_player_to_rank_icon_draw() {
+        let bridge = include_str!("../native/bridge.c");
+        let hook = bridge
+            .split("__declspec(naked) void arcane_player_reputation_icon_draw_hook(void)")
+            .nth(1)
+            .expect("player reputation icon draw hook should exist")
+            .split("__declspec(naked) void arcane_key_bind_hook(void)")
+            .next()
+            .expect("player reputation icon hook should end before the key-bind hook");
+        let icon_dispatch = hook
+            .find("call arcane_dispatch_reputation_icon_draw")
+            .expect("reputation icon hook should draw the extra rank icon");
+        let icon_setup = &hook[..icon_dispatch];
+        let player_load = icon_setup
+            .find("mov eax, [esp + 0x18]")
+            .expect("hook should load saved EBX player_object");
+        let layout_load = icon_setup
+            .find("mov eax, [esp + 0x10]")
+            .expect("hook should load saved ESI layout_pointer after pushing player_object");
+
+        assert!(
+            player_load < layout_load,
+            "the hook should push saved EBX as player_object, then saved ESI as layout_pointer after the stack shift"
+        );
+        assert!(
+            icon_setup.contains("mov eax, [esp + 0x10]"),
+            "after pushing saved EBX, saved ESI is read at [esp+0x10] and Ghidra shows ESI is the nameplate layout in FUN_0056b1e0"
+        );
+    }
+
+    #[test]
+    fn rank_icon_bridge_uses_ghidra_confirmed_stock_reputation_globals() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains(
+                "#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA 0x0038FABCu"
+            ),
+            "FUN_0056b1e0 reads PTR_DAT_0078fabc, which points to the DAT_0091e634 reputation icon object array"
+        );
+        assert!(
+            bridge.contains("#define ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA 0x0038A55Cu"),
+            "FUN_0056b1e0 passes DAT_0078a55c to FUN_00491c18 before drawing stock reputation icons"
+        );
+    }
+
+    #[test]
+    fn manifest_contains_reputation_icon_draw_hook_callsite_from_ghidra() {
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        for (symbol, address) in [
+            ("[symbols.PlayerReputationIconDrawSetupThree]", "resolved_va = 0x0056B6DC"),
+            ("[symbols.PlayerReputationIconDrawSetupTwo]", "resolved_va = 0x0056BC3B"),
+            ("[symbols.PlayerReputationIconDrawSetupOne]", "resolved_va = 0x0056C074"),
+        ] {
+            assert!(
+                manifest.contains(symbol),
+                "the extra rank icon must hook every stock first reputation icon setup path"
+            );
+            assert!(
+                manifest.contains(address),
+                "Ghidra FUN_0056b1e0 loads the stock reputation renderer from PTR_DAT_0078FABC + 8 at this setup site"
+            );
+        }
+    }
+
+    #[test]
+    fn rank_icon_installs_dedicated_stock_reputation_draw_trampoline() {
+        let source = production_lib_source();
+
+        assert!(
+            source.contains("const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;"),
+            "the trampoline should replay only MOV [0x0078FABC], MOV [EAX+8] before the stock sheet setup continues"
+        );
+        assert!(
+            source.contains("PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS"),
+            "rank icon drawing must resolve the Ghidra-confirmed stock reputation draw setup symbols"
+        );
+        assert!(
+            source.contains("arcane_player_reputation_icon_draw_hook as *const c_void"),
+            "the stock reputation draw callsite must install the dedicated rank icon hook"
+        );
+        assert!(
+            source.contains("_role_reputation_icon_draw: Vec<InstalledTrampoline>"),
+            "all branch-specific rank icon trampolines must be owned until unload"
+        );
+    }
+
+    #[test]
+    fn rank_icon_renderer_uses_stock_reputation_slot_drawn_by_hook() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(
+            bridge.contains(
+                "#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET 0x8u"
+            ),
+            "Ghidra shows the first visible reputation draw uses PTR_DAT_0078FABC + 0x8 before CALL 0x00497A30"
+        );
+    }
+
+    #[test]
+    fn rank_icon_renderer_does_not_fallback_to_duplicate_stock_reputation_icon() {
+        let source = include_str!("lib.rs");
+        let renderer_start = source
+            .find("#[unsafe(no_mangle)]\r\npub extern \"C\" fn arcane_draw_extra_left_reputation_icon")
+            .or_else(|| {
+                source.find(
+                    "#[unsafe(no_mangle)]\npub extern \"C\" fn arcane_draw_extra_left_reputation_icon",
+                )
+            })
+            .expect("rank icon renderer should exist");
+        let renderer = &source[renderer_start..];
+        let renderer_end = renderer
+            .find("arcane_set_role_ark_image_id")
+            .expect("rank icon renderer should end before ark image setter");
+        let renderer = &renderer[..renderer_end];
+
+        assert!(
+            !renderer
+                .contains("draw_extra_left_nameplate_icon(exe_base, renderer, layout, None, true)"),
+            "rank icon renderer must not duplicate the stock reputation icon when no rank packet was received"
+        );
+        assert!(
+            renderer.contains("rank_icon(character_id)"),
+            "rank icon renderer should resolve the image id per player"
+        );
     }
 
     #[test]
@@ -9661,29 +9965,6 @@ fn try_read_reputation_icon_sheet(exe_base: usize) -> Option<u32> {
     Some(icon_sheet)
 }
 
-fn draw_extra_left_nameplate_icon(
-    exe_base: usize,
-    renderer: LoadedIconRenderer,
-    layout: NameplateLayout,
-    override_image_id: Option<u16>,
-    allow_unscaled_fallback: bool,
-) -> bool {
-    let override_image_id = override_image_id.unwrap_or(ROLE_NO_IMAGE_OVERRIDE);
-    let ok = unsafe {
-        arcane_draw_extra_left_nameplate_icon(
-            exe_base as u32,
-            renderer.icon_object as *mut c_void,
-            renderer.image_id_slot as *mut u16,
-            try_read_reputation_icon_sheet(exe_base).unwrap_or_default(),
-            layout.width,
-            layout.height,
-            override_image_id,
-            i32::from(allow_unscaled_fallback),
-        )
-    };
-    ok != 0
-}
-
 fn read_motion_entry_id_from_dispatch_record(
     client: &VerifiedClient,
     record_address: usize,
@@ -9966,6 +10247,22 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
         return;
     }
 
+    let entity_type =
+        unsafe { *((player_object as usize + ROLE_VISUAL_ENTITY_TYPE_OFFSET) as *const u8) };
+    if entity_type != ROLE_VISUAL_ENTITY_PLAYER_TYPE {
+        return;
+    }
+
+    let character_id =
+        unsafe { *((player_object as usize + ROLE_PLAYER_VISUAL_ID_OFFSET) as *const i32) };
+    let image_id = ROLE_DISPLAY_RUNTIME.rank_icon(character_id).or_else(|| {
+        let fallback = ROLE_DISPLAY_RUNTIME.ark_image_id();
+        (fallback > 0 && fallback <= i32::from(u16::MAX)).then_some(fallback as u16)
+    });
+    let Some(image_id) = image_id else {
+        return;
+    };
+
     let Some(layout) = read_nameplate_layout(layout_pointer) else {
         return;
     };
@@ -9978,27 +10275,21 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
         return;
     };
 
-    let ark_image_id = ROLE_DISPLAY_RUNTIME.ark_image_id();
-    if ark_image_id > 0 {
-        let Some(icon_sheet) = try_read_reputation_icon_sheet(exe_base) else {
-            return;
-        };
-        unsafe {
-            let _ = arcane_draw_extra_left_nameplate_icon(
-                exe_base as u32,
-                renderer.icon_object as *mut c_void,
-                renderer.image_id_slot as *mut u16,
-                icon_sheet,
-                layout.width,
-                layout.height,
-                ark_image_id as u16,
-                0,
-            );
-        }
+    let Some(icon_sheet) = try_read_reputation_icon_sheet(exe_base) else {
         return;
+    };
+    unsafe {
+        let _ = arcane_draw_extra_left_nameplate_icon(
+            exe_base as u32,
+            renderer.icon_object as *mut c_void,
+            renderer.image_id_slot as *mut u16,
+            icon_sheet,
+            layout.width,
+            layout.height,
+            image_id,
+            0,
+        );
     }
-
-    let _ = draw_extra_left_nameplate_icon(exe_base, renderer, layout, None, true);
 }
 
 #[unsafe(no_mangle)]
