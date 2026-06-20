@@ -92,7 +92,7 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_ROLE_PLAYER_NAME_ANSI_OFFSET 0x1F8u
 #define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA 0x0038FABCu
 #define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET 0x8u
-#define ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA 0x0038A55Cu
+#define ARCANE_ROLE_REPUTATION_ICON_TINT_VALUE_RVA 0x0038A55Cu
 #define ARCANE_ROLE_PACK_POINT_RVA 0x0005B5D8u
 #define ARCANE_ROLE_BUILD_SCALED_ICON_TRANSFORM_RVA 0x0005B8C8u
 #define ARCANE_ROLE_DRAW_SCALED_NAMEPLATE_ICON_RVA 0x00097A30u
@@ -800,10 +800,10 @@ static void arcane_draw_loaded_nameplate_icon_scaled(
     }
 }
 
-static void arcane_setup_loaded_icon_sheet(
+static void arcane_setup_loaded_icon_tint(
     uintptr_t exe_base,
     void* icon_object,
-    uint32_t icon_sheet)
+    uint32_t icon_tint)
 {
     uintptr_t fn;
 
@@ -816,7 +816,7 @@ static void arcane_setup_loaded_icon_sheet(
     __asm
     {
         mov eax, icon_object
-        mov edx, icon_sheet
+        mov edx, icon_tint
         mov ecx, fn
         call ecx
     }
@@ -1206,25 +1206,25 @@ __declspec(dllexport) int arcane_try_get_visible_reputation_icon_renderer(
     }
 }
 
-__declspec(dllexport) int arcane_try_read_reputation_icon_sheet(
+__declspec(dllexport) int arcane_try_read_reputation_icon_tint(
     uint32_t exe_base,
-    uint32_t* out_icon_sheet)
+    uint32_t* out_icon_tint)
 {
-    if (exe_base == 0 || out_icon_sheet == NULL)
+    if (exe_base == 0 || out_icon_tint == NULL)
     {
         return 0;
     }
 
-    *out_icon_sheet = 0;
+    *out_icon_tint = 0;
 
     __try
     {
-        *out_icon_sheet = *(const uint32_t*)(uintptr_t)(exe_base + ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA);
-        return *out_icon_sheet != 0;
+        *out_icon_tint = *(const uint32_t*)(uintptr_t)(exe_base + ARCANE_ROLE_REPUTATION_ICON_TINT_VALUE_RVA);
+        return *out_icon_tint != 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        *out_icon_sheet = 0;
+        *out_icon_tint = 0;
         return 0;
     }
 }
@@ -1233,7 +1233,7 @@ __declspec(dllexport) int arcane_draw_extra_left_nameplate_icon(
     uint32_t exe_base,
     void* icon_object,
     uint16_t* image_id_slot,
-    uint32_t icon_sheet,
+    uint32_t icon_tint,
     uint16_t layout_width,
     uint16_t layout_height,
     uint16_t override_image_id,
@@ -1263,9 +1263,9 @@ __declspec(dllexport) int arcane_draw_extra_left_nameplate_icon(
             image_override_active = 1;
         }
 
-        if (icon_sheet != 0)
+        if (icon_tint != 0)
         {
-            arcane_setup_loaded_icon_sheet(exe_base, icon_object, icon_sheet);
+            arcane_setup_loaded_icon_tint(exe_base, icon_object, icon_tint);
         }
 
         packed_point = arcane_pack_extra_left_nameplate_point(exe_base, layout_width, layout_height);

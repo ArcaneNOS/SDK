@@ -3041,12 +3041,12 @@ unsafe extern "C" {
         out_icon_object: *mut *mut c_void,
         out_image_id_slot: *mut *mut u16,
     ) -> i32;
-    fn arcane_try_read_reputation_icon_sheet(exe_base: u32, out_icon_sheet: *mut u32) -> i32;
+    fn arcane_try_read_reputation_icon_tint(exe_base: u32, out_icon_tint: *mut u32) -> i32;
     fn arcane_draw_extra_left_nameplate_icon(
         exe_base: u32,
         icon_object: *mut c_void,
         image_id_slot: *mut u16,
-        icon_sheet: u32,
+        icon_tint: u32,
         layout_width: u16,
         layout_height: u16,
         override_image_id: u16,
@@ -7048,8 +7048,8 @@ mod tests {
             "FUN_0056b1e0 reads PTR_DAT_0078fabc, which points to the DAT_0091e634 reputation icon object array"
         );
         assert!(
-            bridge.contains("#define ARCANE_ROLE_REPUTATION_ICON_SHEET_VALUE_RVA 0x0038A55Cu"),
-            "FUN_0056b1e0 passes DAT_0078a55c to FUN_00491c18 before drawing stock reputation icons"
+            bridge.contains("#define ARCANE_ROLE_REPUTATION_ICON_TINT_VALUE_RVA 0x0038A55Cu"),
+            "FUN_0056b1e0 passes DAT_0078a55c to FUN_00491c18 as stock reputation tint state before drawing icons"
         );
     }
 
@@ -7132,6 +7132,29 @@ mod tests {
         assert!(
             renderer.contains("rank_icon(character_id)"),
             "rank icon renderer should resolve the image id per player"
+        );
+    }
+
+    #[test]
+    fn rank_icon_renderer_allows_stock_unscaled_fallback_for_custom_nsip_icons() {
+        let source = include_str!("lib.rs");
+        let renderer_start = source
+            .find("#[unsafe(no_mangle)]\r\npub extern \"C\" fn arcane_draw_extra_left_reputation_icon")
+            .or_else(|| {
+                source.find(
+                    "#[unsafe(no_mangle)]\npub extern \"C\" fn arcane_draw_extra_left_reputation_icon",
+                )
+            })
+            .expect("rank icon renderer should exist");
+        let renderer = &source[renderer_start..];
+        let renderer_end = renderer
+            .find("arcane_set_role_ark_image_id")
+            .expect("rank icon renderer should end before ark image setter");
+        let renderer = &renderer[..renderer_end];
+
+        assert!(
+            renderer.contains("image_id,\n            1,"),
+            "Ghidra FUN_0056b1e0 falls back to the stock unscaled draw when dimensions are unavailable; custom NSip rank icons need the same fallback"
         );
     }
 
@@ -9996,13 +10019,13 @@ fn try_get_visible_reputation_icon_renderer(exe_base: usize) -> Option<LoadedIco
     })
 }
 
-fn try_read_reputation_icon_sheet(exe_base: usize) -> Option<u32> {
-    let mut icon_sheet = 0u32;
-    let ok = unsafe { arcane_try_read_reputation_icon_sheet(exe_base as u32, &mut icon_sheet) };
-    if ok == 0 || icon_sheet == 0 {
+fn try_read_reputation_icon_tint(exe_base: usize) -> Option<u32> {
+    let mut icon_tint = 0u32;
+    let ok = unsafe { arcane_try_read_reputation_icon_tint(exe_base as u32, &mut icon_tint) };
+    if ok == 0 || icon_tint == 0 {
         return None;
     }
-    Some(icon_sheet)
+    Some(icon_tint)
 }
 
 fn read_motion_entry_id_from_dispatch_record(
@@ -10315,7 +10338,7 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
         return;
     };
 
-    let Some(icon_sheet) = try_read_reputation_icon_sheet(exe_base) else {
+    let Some(icon_tint) = try_read_reputation_icon_tint(exe_base) else {
         return;
     };
     unsafe {
@@ -10323,11 +10346,11 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
             exe_base as u32,
             renderer.icon_object as *mut c_void,
             renderer.image_id_slot as *mut u16,
-            icon_sheet,
+            icon_tint,
             layout.width,
             layout.height,
             image_id,
-            0,
+            1,
         );
     }
 }
