@@ -5,10 +5,10 @@ generated_at_utc = "2026-06-17T20:33:14.852571+00:00"
 target_triple = "i686-pc-windows-msvc"
 
 [fingerprint]
-executable_name = "NostaleClientX.exe"
+executable_name = "Arcane.exe"
 file_version = "0.9.3.3252"
-sha256 = "B76DD6A0F7E421D04A2304212F2EDC2917D9D38A18F635E25EEBCB535B2D091D"
-disk_size = 4085760
+sha256 = "6DBCE5782DA2EA4581FB99F4CFFAE4AB0AE6DCA54A7AC72A8AC7014A597CFCE5"
+disk_size = 4073984
 preferred_base_address = 0x00400000
 
 [symbols.ArmorNopEnd]

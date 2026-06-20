@@ -61,9 +61,10 @@ function Assert-ExistingFile {
 }
 
 function Wait-ForClientExit {
-    Write-DeployLog 'Waiting for localhost.exe/NostaleClientX.exe to exit before deploying Arcane SDK artifacts.'
+    Write-DeployLog 'Waiting for Arcane.exe/localhost.exe/NostaleClientX.exe to exit before deploying Arcane SDK artifacts.'
 
     while (
+        (Get-Process Arcane -ErrorAction SilentlyContinue) -or
         (Get-Process localhost -ErrorAction SilentlyContinue) -or
         (Get-Process NostaleClientX -ErrorAction SilentlyContinue)
     ) {
