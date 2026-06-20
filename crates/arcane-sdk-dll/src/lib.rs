@@ -5994,6 +5994,14 @@ fn packet_clears_map_boss_widget(direction: PacketDirection, packet: &str) -> bo
         || packet_has_header(packet, "mapout")
 }
 
+fn packet_clears_role_rank_icons(direction: PacketDirection, packet: &str) -> bool {
+    if !matches!(direction, PacketDirection::Received) {
+        return false;
+    }
+
+    packet_has_header(packet, "mapclear") || packet_has_header(packet, "mapout")
+}
+
 fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
     if !packet_closes_native_windows(direction, packet) {
         return;
@@ -6639,12 +6647,13 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
     let packet_text = c_string(packet);
-    if packet_text
-        .as_deref()
-        .is_some_and(|packet| packet_clears_map_boss_widget(PacketDirection::Received, packet))
-    {
-        MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
-        clear_role_rank_icons();
+    if let Some(packet) = packet_text.as_deref() {
+        if packet_clears_map_boss_widget(PacketDirection::Received, packet) {
+            MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+        }
+        if packet_clears_role_rank_icons(PacketDirection::Received, packet) {
+            clear_role_rank_icons();
+        }
     }
     GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
     PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
@@ -6922,6 +6931,37 @@ mod tests {
 
         clear_role_rank_icons();
         assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(77), None);
+    }
+
+    #[test]
+    fn role_rank_icon_state_is_not_cleared_by_c_map_after_join_packet() {
+        let _guard = role_rank_icon_test_guard();
+        clear_role_rank_icons();
+
+        handle_role_rank_icon_packet("ark_ico 42 40057");
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(42), Some(40057));
+
+        for join_packet in ["at 1 1 1", "c_map 1 1 1"] {
+            if packet_clears_role_rank_icons(PacketDirection::Received, join_packet) {
+                clear_role_rank_icons();
+            }
+        }
+
+        assert_eq!(ROLE_DISPLAY_RUNTIME.rank_icon(42), Some(40057));
+
+        assert!(packet_clears_role_rank_icons(
+            PacketDirection::Received,
+            "mapclear"
+        ));
+        assert!(packet_clears_role_rank_icons(
+            PacketDirection::Received,
+            "mapout"
+        ));
+        assert!(!packet_clears_role_rank_icons(
+            PacketDirection::Sent,
+            "mapout"
+        ));
+        clear_role_rank_icons();
     }
 
     #[test]
