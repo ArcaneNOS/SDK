@@ -518,19 +518,19 @@ deref_depth = 0
 resolved_va = 0x0056C074
 deref_depth = 0
 ghidra_func = "FUN_0056b1e0"
-offset_in_func = 7828
+offset_in_func = 3732
 
 [symbols.PlayerReputationIconDrawSetupThree]
-resolved_va = 0x0056B6DC
+resolved_va = 0x0056B9FC
 deref_depth = 0
 ghidra_func = "FUN_0056b1e0"
-offset_in_func = 1276
+offset_in_func = 2076
 
 [symbols.PlayerReputationIconDrawSetupTwo]
-resolved_va = 0x0056BC3B
+resolved_va = 0x0056BE5E
 deref_depth = 0
 ghidra_func = "FUN_0056b1e0"
-offset_in_func = 6747
+offset_in_func = 3198
 
 [symbols.FamilyRewardFxpActiveStateNormalize]
 resolved_va = 0x0064A547

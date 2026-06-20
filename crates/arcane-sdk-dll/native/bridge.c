@@ -19,7 +19,10 @@ extern void arcane_on_target_apply(int visual_type, int entity_id);
 extern void arcane_apply_battle_pass_row(uintptr_t widget_address, void* row, uintptr_t row_index);
 extern void arcane_post_create_standard_info_widget(void* widget);
 extern void arcane_apply_role_name_override(uint32_t frame_base, uint32_t player_object);
-extern void arcane_draw_extra_left_reputation_icon(uint32_t layout_pointer, uint32_t player_object);
+extern void arcane_draw_extra_left_reputation_icon(
+    uint32_t layout_pointer,
+    uint32_t player_object,
+    uint32_t renderer_slot_offset);
 extern int arcane_resolve_wing_pre_override(void* wing, void* owner, int style_id, int level);
 extern int arcane_resolve_wing_override(void* wing, void* owner);
 extern void arcane_community_quest_native_button_clicked(void);
@@ -91,7 +94,7 @@ typedef struct ArcaneIconDimensions
 
 #define ARCANE_ROLE_PLAYER_NAME_ANSI_OFFSET 0x1F8u
 #define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA 0x0038FABCu
-#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET 0x8u
+#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_MAX_SLOT_OFFSET 0x0Cu
 #define ARCANE_ROLE_REPUTATION_ICON_TINT_VALUE_RVA 0x0038A55Cu
 #define ARCANE_ROLE_PACK_POINT_RVA 0x0005B5D8u
 #define ARCANE_ROLE_BUILD_SCALED_ICON_TRANSFORM_RVA 0x0005B8C8u
@@ -1165,6 +1168,7 @@ __declspec(dllexport) int arcane_try_read_nameplate_layout(
 
 __declspec(dllexport) int arcane_try_get_visible_reputation_icon_renderer(
     uint32_t exe_base,
+    uint32_t renderer_slot_offset,
     void** out_icon_object,
     uint16_t** out_image_id_slot)
 {
@@ -1179,6 +1183,12 @@ __declspec(dllexport) int arcane_try_get_visible_reputation_icon_renderer(
     *out_icon_object = NULL;
     *out_image_id_slot = NULL;
 
+    if (renderer_slot_offset > ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_MAX_SLOT_OFFSET ||
+        (renderer_slot_offset % sizeof(uintptr_t)) != 0)
+    {
+        return 0;
+    }
+
     __try
     {
         renderer_storage = *(const uintptr_t*)(uintptr_t)(exe_base + ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_PTR_RVA);
@@ -1187,8 +1197,7 @@ __declspec(dllexport) int arcane_try_get_visible_reputation_icon_renderer(
             return 0;
         }
 
-        icon_object_address =
-            *(const uintptr_t*)(renderer_storage + ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET);
+        icon_object_address = *(const uintptr_t*)(renderer_storage + renderer_slot_offset);
         if (icon_object_address == 0)
         {
             return 0;
@@ -8975,11 +8984,12 @@ static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void)
 
 static void __stdcall arcane_dispatch_reputation_icon_draw(
     uint32_t layout_pointer,
-    uint32_t player_object)
+    uint32_t player_object,
+    uint32_t renderer_slot_offset)
 {
     __try
     {
-        arcane_draw_extra_left_reputation_icon(layout_pointer, player_object);
+        arcane_draw_extra_left_reputation_icon(layout_pointer, player_object, renderer_slot_offset);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -9416,9 +9426,38 @@ __declspec(naked) void arcane_player_reputation_icon_draw_hook(void)
 {
     __asm
     {
-        mov eax, [esp + 0x18]
+        mov edx, [esp + 0x18]
+        mov eax, [esp + 0x0c]
+        push 8
+        push edx
         push eax
-        mov eax, [esp + 0x10]
+        call arcane_dispatch_reputation_icon_draw
+        ret
+    }
+}
+
+__declspec(naked) void arcane_player_reputation_icon_draw_slot0_hook(void)
+{
+    __asm
+    {
+        mov edx, [esp + 0x18]
+        mov eax, [esp + 0x0c]
+        push 0
+        push edx
+        push eax
+        call arcane_dispatch_reputation_icon_draw
+        ret
+    }
+}
+
+__declspec(naked) void arcane_player_reputation_icon_draw_slot4_hook(void)
+{
+    __asm
+    {
+        mov edx, [esp + 0x18]
+        mov eax, [esp + 0x0c]
+        push 4
+        push edx
         push eax
         call arcane_dispatch_reputation_icon_draw
         ret

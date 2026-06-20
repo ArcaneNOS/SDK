@@ -78,12 +78,9 @@ const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
 const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
+const PLAYER_REPUTATION_ICON_DRAW_SLOT0_HOOK_LEN: u32 = 7;
+const PLAYER_REPUTATION_ICON_DRAW_SLOT4_HOOK_LEN: u32 = 8;
 const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;
-const PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS: [&str; 3] = [
-    "PlayerReputationIconDrawSetupThree",
-    "PlayerReputationIconDrawSetupTwo",
-    "PlayerReputationIconDrawSetupOne",
-];
 const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
     ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
@@ -2967,6 +2964,8 @@ unsafe extern "C" {
     fn arcane_handle_raid_box_drop_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_player_name_draw_hook();
     fn arcane_player_reputation_icon_draw_hook();
+    fn arcane_player_reputation_icon_draw_slot0_hook();
+    fn arcane_player_reputation_icon_draw_slot4_hook();
     fn arcane_install_nos0577_packet_send_call_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -3038,6 +3037,7 @@ unsafe extern "C" {
     ) -> i32;
     fn arcane_try_get_visible_reputation_icon_renderer(
         exe_base: u32,
+        renderer_slot_offset: u32,
         out_icon_object: *mut *mut c_void,
         out_image_id_slot: *mut *mut u16,
     ) -> i32;
@@ -3271,6 +3271,26 @@ impl Drop for InstalledJumpHook {
 
 unsafe impl Send for InstalledJumpHook {}
 unsafe impl Sync for InstalledJumpHook {}
+
+fn player_reputation_icon_draw_setup_hooks() -> [(&'static str, *const c_void, u32); 3] {
+    [
+        (
+            "PlayerReputationIconDrawSetupThree",
+            arcane_player_reputation_icon_draw_slot0_hook as *const c_void,
+            PLAYER_REPUTATION_ICON_DRAW_SLOT0_HOOK_LEN,
+        ),
+        (
+            "PlayerReputationIconDrawSetupTwo",
+            arcane_player_reputation_icon_draw_slot4_hook as *const c_void,
+            PLAYER_REPUTATION_ICON_DRAW_SLOT4_HOOK_LEN,
+        ),
+        (
+            "PlayerReputationIconDrawSetupOne",
+            arcane_player_reputation_icon_draw_hook as *const c_void,
+            PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN,
+        ),
+    ]
+}
 
 struct NativeHooks {
     _packet_send: Option<InstalledTrampoline>,
@@ -5092,15 +5112,10 @@ fn install_native_hooks(
             }
         };
         let mut role_reputation_icon_draw = Vec::new();
-        for symbol in PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS {
+        for (symbol, hook_fn, hook_len) in player_reputation_icon_draw_setup_hooks() {
             match client.resolve_symbol(symbol) {
                 Some(target) => match unsafe {
-                    InstalledTrampoline::install(
-                        target as *mut c_void,
-                        arcane_player_reputation_icon_draw_hook as *const c_void,
-                        PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN,
-                        true,
-                    )
+                    InstalledTrampoline::install(target as *mut c_void, hook_fn, hook_len, true)
                 } {
                     Ok(hook) => {
                         log::warn!(
@@ -7007,34 +7022,45 @@ mod tests {
     }
 
     #[test]
-    fn reputation_icon_hook_passes_saved_esi_layout_and_saved_ebx_player_to_rank_icon_draw() {
-        let bridge = include_str!("../native/bridge.c");
-        let hook = bridge
-            .split("__declspec(naked) void arcane_player_reputation_icon_draw_hook(void)")
-            .nth(1)
-            .expect("player reputation icon draw hook should exist")
-            .split("__declspec(naked) void arcane_key_bind_hook(void)")
-            .next()
-            .expect("player reputation icon hook should end before the key-bind hook");
-        let icon_dispatch = hook
-            .find("call arcane_dispatch_reputation_icon_draw")
-            .expect("reputation icon hook should draw the extra rank icon");
-        let icon_setup = &hook[..icon_dispatch];
-        let player_load = icon_setup
-            .find("mov eax, [esp + 0x18]")
-            .expect("hook should load saved EBX player_object");
-        let layout_load = icon_setup
-            .find("mov eax, [esp + 0x10]")
-            .expect("hook should load saved ESI layout_pointer after pushing player_object");
+    fn reputation_icon_hooks_pass_saved_layout_player_and_renderer_slot() {
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
 
-        assert!(
-            player_load < layout_load,
-            "the hook should push saved EBX as player_object, then saved ESI as layout_pointer after the stack shift"
-        );
-        assert!(
-            icon_setup.contains("mov eax, [esp + 0x10]"),
-            "after pushing saved EBX, saved ESI is read at [esp+0x10] and Ghidra shows ESI is the nameplate layout in FUN_0056b1e0"
-        );
+        for (hook_name, slot_push) in [
+            (
+                "__declspec(naked) void arcane_player_reputation_icon_draw_slot0_hook(void)",
+                "push 0",
+            ),
+            (
+                "__declspec(naked) void arcane_player_reputation_icon_draw_slot4_hook(void)",
+                "push 4",
+            ),
+            (
+                "__declspec(naked) void arcane_player_reputation_icon_draw_hook(void)",
+                "push 8",
+            ),
+        ] {
+            let hook = bridge
+                .split(hook_name)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{hook_name} should exist"))
+                .split("call arcane_dispatch_reputation_icon_draw")
+                .next()
+                .unwrap_or_else(|| panic!("{hook_name} should call the rank icon dispatcher"));
+            let player_load = hook
+                .find("mov edx, [esp + 0x18]")
+                .unwrap_or_else(|| panic!("{hook_name} should load saved EBX player_object"));
+            let layout_load = hook
+                .find("mov eax, [esp + 0x0c]")
+                .unwrap_or_else(|| panic!("{hook_name} should load saved ESI layout_pointer"));
+            let slot_load = hook.find(slot_push).unwrap_or_else(|| {
+                panic!("{hook_name} should pass renderer slot with {slot_push}")
+            });
+
+            assert!(
+                player_load < layout_load && layout_load < slot_load,
+                "{hook_name} must read saved EBX/ESI before pushing the renderer slot"
+            );
+        }
     }
 
     #[test]
@@ -7051,6 +7077,12 @@ mod tests {
             bridge.contains("#define ARCANE_ROLE_REPUTATION_ICON_TINT_VALUE_RVA 0x0038A55Cu"),
             "FUN_0056b1e0 passes DAT_0078a55c to FUN_00491c18 as stock reputation tint state before drawing icons"
         );
+        assert!(
+            bridge.contains(
+                "#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_MAX_SLOT_OFFSET 0x0Cu"
+            ) && bridge.contains("uint32_t renderer_slot_offset"),
+            "the rank icon renderer must use the same reputation renderer slot as the hooked stock draw site"
+        );
     }
 
     #[test]
@@ -7058,9 +7090,18 @@ mod tests {
         let manifest = include_str!("../../../manifests/client.toml");
 
         for (symbol, address) in [
-            ("[symbols.PlayerReputationIconDrawSetupThree]", "resolved_va = 0x0056B6DC"),
-            ("[symbols.PlayerReputationIconDrawSetupTwo]", "resolved_va = 0x0056BC3B"),
-            ("[symbols.PlayerReputationIconDrawSetupOne]", "resolved_va = 0x0056C074"),
+            (
+                "[symbols.PlayerReputationIconDrawSetupThree]",
+                "resolved_va = 0x0056B9FC",
+            ),
+            (
+                "[symbols.PlayerReputationIconDrawSetupTwo]",
+                "resolved_va = 0x0056BE5E",
+            ),
+            (
+                "[symbols.PlayerReputationIconDrawSetupOne]",
+                "resolved_va = 0x0056C074",
+            ),
         ] {
             assert!(
                 manifest.contains(symbol),
@@ -7068,7 +7109,7 @@ mod tests {
             );
             assert!(
                 manifest.contains(address),
-                "Ghidra FUN_0056b1e0 loads the stock reputation renderer from PTR_DAT_0078FABC + 8 at this setup site"
+                "Ghidra FUN_0056b1e0 loads the actual stock reputation star renderer at this setup site"
             );
         }
     }
@@ -7078,16 +7119,18 @@ mod tests {
         let source = production_lib_source();
 
         assert!(
-            source.contains("const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;"),
-            "the trampoline should replay only MOV [0x0078FABC], MOV [EAX+8] before the stock sheet setup continues"
+            source.contains("player_reputation_icon_draw_setup_hooks"),
+            "rank icon drawing must resolve the Ghidra-confirmed stock reputation star setup symbols"
         );
         assert!(
-            source.contains("PLAYER_REPUTATION_ICON_DRAW_SETUP_SYMBOLS"),
-            "rank icon drawing must resolve the Ghidra-confirmed stock reputation draw setup symbols"
-        );
-        assert!(
-            source.contains("arcane_player_reputation_icon_draw_hook as *const c_void"),
-            "the stock reputation draw callsite must install the dedicated rank icon hook"
+            source.contains("arcane_player_reputation_icon_draw_slot0_hook as *const c_void")
+                && source.contains("PLAYER_REPUTATION_ICON_DRAW_SLOT0_HOOK_LEN")
+                && source
+                    .contains("arcane_player_reputation_icon_draw_slot4_hook as *const c_void")
+                && source.contains("PLAYER_REPUTATION_ICON_DRAW_SLOT4_HOOK_LEN")
+                && source.contains("arcane_player_reputation_icon_draw_hook as *const c_void")
+                && source.contains("PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN"),
+            "each stock reputation star callsite must install the slot-specific rank icon hook"
         );
         assert!(
             source.contains("_role_reputation_icon_draw: Vec<InstalledTrampoline>"),
@@ -7101,9 +7144,11 @@ mod tests {
 
         assert!(
             bridge.contains(
-                "#define ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_SLOT_OFFSET 0x8u"
+                "renderer_storage + renderer_slot_offset"
+            ) && bridge.contains(
+                "if (renderer_slot_offset > ARCANE_ROLE_VISIBLE_REPUTATION_ICON_RENDERER_MAX_SLOT_OFFSET"
             ),
-            "Ghidra shows the first visible reputation draw uses PTR_DAT_0078FABC + 0x8 before CALL 0x00497A30"
+            "Ghidra shows the actual reputation star is slot +0/+4/+8 depending on nameplate layout"
         );
     }
 
@@ -9999,12 +10044,16 @@ fn read_nameplate_layout(layout_pointer: u32) -> Option<NameplateLayout> {
     Some(layout)
 }
 
-fn try_get_visible_reputation_icon_renderer(exe_base: usize) -> Option<LoadedIconRenderer> {
+fn try_get_visible_reputation_icon_renderer(
+    exe_base: usize,
+    renderer_slot_offset: u32,
+) -> Option<LoadedIconRenderer> {
     let mut icon_object: *mut c_void = std::ptr::null_mut();
     let mut image_id_slot: *mut u16 = std::ptr::null_mut();
     let ok = unsafe {
         arcane_try_get_visible_reputation_icon_renderer(
             exe_base as u32,
+            renderer_slot_offset,
             &mut icon_object,
             &mut image_id_slot,
         )
@@ -10305,7 +10354,11 @@ pub extern "C" fn arcane_apply_role_name_override(frame_base: u32, player_object
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, player_object: u32) {
+pub extern "C" fn arcane_draw_extra_left_reputation_icon(
+    layout_pointer: u32,
+    player_object: u32,
+    renderer_slot_offset: u32,
+) {
     if layout_pointer == 0 || player_object == 0 {
         return;
     }
@@ -10334,7 +10387,8 @@ pub extern "C" fn arcane_draw_extra_left_reputation_icon(layout_pointer: u32, pl
         return;
     }
 
-    let Some(renderer) = try_get_visible_reputation_icon_renderer(exe_base) else {
+    let Some(renderer) = try_get_visible_reputation_icon_renderer(exe_base, renderer_slot_offset)
+    else {
         return;
     };
 
