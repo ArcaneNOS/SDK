@@ -10,22 +10,13 @@ pub struct MotionEmoteDefinition {
 }
 
 pub fn default_motion_emotes() -> Vec<MotionEmoteDefinition> {
-    vec![
-        MotionEmoteDefinition {
-            entry_id: 9000,
-            packet_motion_id: 9000,
-            slot_icon_id: 9000,
-            name: "Skull".to_owned(),
-            detail: "Skull".to_owned(),
-        },
-        MotionEmoteDefinition {
-            entry_id: 9001,
-            packet_motion_id: 1000,
-            slot_icon_id: 4136,
-            name: "Rainbow Smiley".to_owned(),
-            detail: "Rainbow Smiley".to_owned(),
-        },
-    ]
+    vec![MotionEmoteDefinition {
+        entry_id: 9000,
+        packet_motion_id: 9000,
+        slot_icon_id: 9000,
+        name: "Skull".to_owned(),
+        detail: "Skull".to_owned(),
+    }]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
