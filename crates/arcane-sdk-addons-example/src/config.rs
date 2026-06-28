@@ -132,4 +132,15 @@ mod tests {
         assert_eq!(parsed.definition.name, "Skull");
         assert_eq!(parsed.hotkey, Some(DEFAULT_MOTION_HOTKEY));
     }
+
+    #[test]
+    fn parses_rainbow_smiley_without_hotkey() {
+        let parsed = parse_emote_entry(9001, "1000, 4136, Rainbow Smiley, Rainbow Smiley")
+            .expect("entry should parse");
+        assert_eq!(parsed.definition.entry_id, 9001);
+        assert_eq!(parsed.definition.packet_motion_id, 1000);
+        assert_eq!(parsed.definition.slot_icon_id, 4136);
+        assert_eq!(parsed.definition.name, "Rainbow Smiley");
+        assert_eq!(parsed.hotkey, None);
+    }
 }
