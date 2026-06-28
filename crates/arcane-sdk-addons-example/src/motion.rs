@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 
 pub const DEFAULT_MOTION_ENTRY_ID: i32 = 9000;
-pub const RAINBOW_SMILEY_MOTION_ID: i32 = 1000;
-const STOCK_BYPASS_MOTION_IDS: &[i32] = &[RAINBOW_SMILEY_MOTION_ID];
 pub const DEFAULT_MOTION_HOTKEY: MotionHotkeyBinding = MotionHotkeyBinding {
     key_code: 0x31,
     modifier: 2,
@@ -48,10 +46,6 @@ impl MotionEmoteClient {
         self.definitions.contains_key(&entry_id)
     }
 
-    pub fn is_stock_bypass_entry(entry_id: i32) -> bool {
-        STOCK_BYPASS_MOTION_IDS.contains(&entry_id)
-    }
-
     pub fn definitions(&self) -> Vec<MotionEmoteDefinition> {
         self.definitions.values().cloned().collect()
     }
@@ -61,14 +55,6 @@ impl MotionEmoteClient {
             anyhow::bail!("unknown motion entry id");
         };
         self.send_motion_id(entry_id, definition.packet_motion_id)
-    }
-
-    pub fn send_stock_entry(&self, entry_id: i32) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            Self::is_stock_bypass_entry(entry_id),
-            "unknown stock motion entry id"
-        );
-        self.send_motion_id(entry_id, entry_id)
     }
 
     pub fn send_motion_id(&self, _entry_id: i32, motion_id: i32) -> anyhow::Result<()> {
@@ -388,14 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_native_rainbow_smiley_motion_packet() {
-        assert_eq!(
-            MotionEmoteClient::format_packet(4321, RAINBOW_SMILEY_MOTION_ID),
-            "guri 10 0 4321 1000"
-        );
-    }
-
-    #[test]
     fn default_hotkey_formats_like_legacy_cpp() {
         assert_eq!(DEFAULT_MOTION_HOTKEY.display(), "Alt + 1");
     }
@@ -426,16 +404,5 @@ mod tests {
         assert_eq!(binding.key_code, 0x31);
         assert_eq!(binding.modifier, 2);
         assert_eq!(binding.display(), "Alt + 1");
-    }
-
-    #[test]
-    fn rainbow_smiley_uses_native_stock_entry_without_custom_catalog_entry() {
-        assert!(MotionEmoteClient::is_stock_bypass_entry(1000));
-        assert!(
-            !default_motion_definitions()
-                .iter()
-                .any(|definition| definition.entry_id == 1000),
-            "Rainbow Smiley is already in the native motion list and must not be injected as a custom SDK entry"
-        );
     }
 }
