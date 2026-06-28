@@ -8817,6 +8817,45 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn motion_dispatch_handles_native_rainbow_without_custom_catalog_entry() {
+        let source = include_str!("lib.rs");
+        let dispatch_marker = concat!(
+            "pub extern \"C\" fn ",
+            "arcane_handle_motion_dispatch_from_ptr"
+        );
+        let skill_event_marker = concat!(
+            "pub extern \"C\" fn ",
+            "arcane_handle_motion_skill_event_from_ptr"
+        );
+        let helper_marker = concat!("fn ", "send_motion_entry_from_native_click");
+        let next_helper_marker = concat!("fn ", "native_battle_pass_mission_select_id");
+        let dispatch_body = source
+            .split(dispatch_marker)
+            .nth(1)
+            .expect("motion dispatch export should exist")
+            .split(skill_event_marker)
+            .next()
+            .expect("motion skill event export should follow motion dispatch");
+        let helper_body = source
+            .split(helper_marker)
+            .nth(1)
+            .expect("native motion dispatch helper should exist")
+            .split(next_helper_marker)
+            .next()
+            .expect("battle-pass helper should follow native motion dispatch helper");
+
+        assert!(
+            dispatch_body.contains("send_motion_entry_from_native_click(motion_client, entry_id)"),
+            "native motion clicks must be routed through the shared SDK motion dispatch helper"
+        );
+        assert!(
+            helper_body.contains("MotionEmoteClient::is_stock_bypass_entry(entry_id)")
+                && helper_body.contains("motion_client.send_stock_entry(entry_id)"),
+            "native Rainbow Smiley id 1000 must bypass the stock RBB gate without being added as a custom catalog entry"
+        );
+    }
+
+    #[test]
     fn companion_skill_bar_merge_uses_live_layout_without_replacing_skill_callbacks() {
         let production_source = production_lib_source();
         let bindings_source = include_str!("../../arcane-sdk-bindings/src/ui.rs");
@@ -9593,6 +9632,19 @@ fn read_motion_skill_event_entry_id(skill_struct: *mut c_void) -> Option<i32> {
     Some(unsafe { std::ptr::read_unaligned(skill_struct as *const i32) })
 }
 
+fn send_motion_entry_from_native_click(
+    motion_client: &MotionEmoteClient,
+    entry_id: i32,
+) -> anyhow::Result<()> {
+    if motion_client.has_entry(entry_id) {
+        motion_client.send_entry(entry_id)
+    } else if MotionEmoteClient::is_stock_bypass_entry(entry_id) {
+        motion_client.send_stock_entry(entry_id)
+    } else {
+        anyhow::bail!("unknown motion entry id");
+    }
+}
+
 fn native_battle_pass_mission_select_id(row: &NativeBattlePassMissionRow) -> i16 {
     unsafe { std::ptr::addr_of!(row.mission_select_id).read_unaligned() }
 }
@@ -9866,11 +9918,8 @@ pub extern "C" fn arcane_handle_motion_dispatch_from_ptr(item_wrapper: *mut c_vo
         return 0;
     };
     let motion_client = &snapshot.motion_client;
-    if !motion_client.has_entry(entry_id) {
-        return 0;
-    }
 
-    if motion_client.send_entry(entry_id).is_ok() {
+    if send_motion_entry_from_native_click(motion_client, entry_id).is_ok() {
         1
     } else {
         0
@@ -9887,11 +9936,8 @@ pub extern "C" fn arcane_handle_motion_skill_event_from_ptr(skill_struct: *mut c
         return 0;
     };
     let motion_client = &snapshot.motion_client;
-    if !motion_client.has_entry(entry_id) {
-        return 0;
-    }
 
-    if motion_client.send_entry(entry_id).is_ok() {
+    if send_motion_entry_from_native_click(motion_client, entry_id).is_ok() {
         1
     } else {
         0
