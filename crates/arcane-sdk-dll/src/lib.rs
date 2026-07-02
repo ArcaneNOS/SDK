@@ -150,6 +150,7 @@ const NOS0577_PROOF_HEX_LEN: usize = 32;
 const NOS0577_HMAC_BLOCK_SIZE: usize = 64;
 const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
+const SPECIALIST_BUILD_SET_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_RENDER_ROW_COUNT: usize = 4;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
@@ -229,6 +230,9 @@ static STATUS_TIMER_NATIVE_RUNTIME: Lazy<StatusTimerNativeRuntimeState> =
     Lazy::new(StatusTimerNativeRuntimeState::default);
 static STATUS_TIMER_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 static STATUS_TIMER_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
+static SPECIALIST_BUILD_SET_NATIVE_RUNTIME: Lazy<SpecialistBuildSetNativeRuntimeState> =
+    Lazy::new(SpecialistBuildSetNativeRuntimeState::default);
+static SPECIALIST_BUILD_SET_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static TITLE_FAVORITE_NATIVE_RUNTIME: Lazy<TitleFavoriteNativeRuntimeState> =
     Lazy::new(TitleFavoriteNativeRuntimeState::default);
 static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
@@ -1340,6 +1344,141 @@ fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
         return "Ending now".to_string();
     }
     format!("{prefix} {}", format_status_timer_seconds(seconds))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SpecialistBuildSetStatus {
+    active_set: u32,
+    success: bool,
+    second_unlocked: bool,
+    transport_id: u64,
+}
+
+#[derive(Default)]
+struct SpecialistBuildSetNativeRuntimeState {
+    gateway: RuntimeSnapshotCell<ClientPacketGateway>,
+    player_state: RuntimeSnapshotCell<PlayerCharacterState>,
+    status: RuntimeSnapshotCell<SpecialistBuildSetStatus>,
+    last_native_button_click_ms: AtomicU64,
+}
+
+impl SpecialistBuildSetNativeRuntimeState {
+    fn replace(&self, gateway: ClientPacketGateway, player_state: Option<PlayerCharacterState>) {
+        self.gateway.replace(gateway);
+        if let Some(player_state) = player_state {
+            self.player_state.replace(player_state);
+        } else {
+            self.player_state.clear();
+        }
+        self.status.clear();
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.gateway.clear();
+        self.player_state.clear();
+        self.status.clear();
+        self.last_native_button_click_ms.store(0, Ordering::Release);
+    }
+
+    fn player_is_in_world(&self) -> bool {
+        let Some(player_state) = self.player_state.get() else {
+            return false;
+        };
+
+        player_state.refresh();
+        player_state.snapshot().character_id.is_some()
+    }
+
+    fn handle_recv_packet(&self, packet: &str) {
+        let Some(status) = parse_specialist_build_set_status_packet(packet) else {
+            return;
+        };
+
+        self.status.replace(status);
+        unsafe {
+            arcane_set_specialist_build_set_selector_state(
+                status.active_set,
+                status.second_unlocked as i32,
+                status.transport_id,
+            );
+        }
+    }
+
+    fn select_from_native_button(&self, set_index: u32, transport_id: u64) {
+        if !self.accept_native_button_click() {
+            return;
+        }
+        if transport_id == 0 || self.gateway.get().is_none() || !self.player_is_in_world() {
+            return;
+        }
+
+        let selected_set = if set_index == 2 { 2 } else { 1 };
+        let packet = build_specialist_build_set_select_packet(selected_set, transport_id);
+        unsafe {
+            arcane_set_specialist_build_set_selector_state(selected_set, 1, transport_id);
+        }
+        if let Some(gateway) = self.gateway.get() {
+            let _ = gateway.send(&packet);
+        }
+    }
+
+    fn accept_native_button_click(&self) -> bool {
+        let elapsed_ms = SPECIALIST_BUILD_SET_NATIVE_BUTTON_CLICK_EPOCH
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        self.accept_native_button_click_at(elapsed_ms)
+    }
+
+    fn accept_native_button_click_at(&self, now_ms: u64) -> bool {
+        let now_ms = now_ms.max(1);
+        let last_ms = self.last_native_button_click_ms.load(Ordering::Acquire);
+        if last_ms != 0
+            && now_ms.saturating_sub(last_ms) < SPECIALIST_BUILD_SET_NATIVE_BUTTON_CLICK_DEBOUNCE_MS
+        {
+            return false;
+        }
+
+        self.last_native_button_click_ms
+            .store(now_ms, Ordering::Release);
+        true
+    }
+}
+
+fn parse_specialist_build_set_status_packet(packet: &str) -> Option<SpecialistBuildSetStatus> {
+    if !packet_has_header(packet, "arc_spset") {
+        return None;
+    }
+
+    let mut cursor = "arc_spset".len();
+    let active_set = read_space_delimited_field(packet, &mut cursor)?
+        .parse::<u32>()
+        .ok()
+        .map(|value| if value == 2 { 2 } else { 1 })?;
+    let success = read_space_delimited_field(packet, &mut cursor)
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0)
+        != 0;
+    let second_unlocked = read_space_delimited_field(packet, &mut cursor)
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|value| value != 0)
+        .unwrap_or(true);
+    let transport_id = read_space_delimited_field(packet, &mut cursor)
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    Some(SpecialistBuildSetStatus {
+        active_set,
+        success,
+        second_unlocked,
+        transport_id,
+    })
+}
+
+fn build_specialist_build_set_select_packet(set_index: u32, transport_id: u64) -> String {
+    let set_index = if set_index == 2 { 2 } else { 1 };
+    format!("arc_spset {set_index} {transport_id}")
 }
 
 #[derive(Default)]
@@ -2997,6 +3136,9 @@ unsafe extern "C" {
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_title_window_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_title_window_refresh_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_sl_info_update_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_sl_info_visibility_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_sync_specialist_build_set_selector_overlays();
     fn arcane_install_quickslot_mount_inventory_gate_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
@@ -3057,6 +3199,11 @@ unsafe extern "C" {
         allow_unscaled_fallback: i32,
     ) -> i32;
     fn arcane_remove_jump_hook(handle: *mut ArcaneJumpHookHandle) -> i32;
+    fn arcane_set_specialist_build_set_selector_state(
+        active_set: u32,
+        second_unlocked: i32,
+        transport_id: u64,
+    );
 }
 
 struct InstalledJumpHook {
@@ -3187,6 +3334,20 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_sl_info_update(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_sl_info_update_hook(target) };
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("failed installing slinfo update hook at {target:p}"))?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_sl_info_visibility(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_sl_info_visibility_hook(target) };
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("failed installing slinfo visibility hook at {target:p}"))?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_quickslot_mount_inventory_gate(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_quickslot_mount_inventory_gate_hook(target) };
         let handle = NonNull::new(handle).with_context(|| {
@@ -3312,6 +3473,8 @@ struct NativeHooks {
     _standard_info_ctor: Option<InstalledJumpHook>,
     _title_window_ctor: Option<InstalledJumpHook>,
     _title_window_refresh: Vec<InstalledJumpHook>,
+    _sl_info_update: Option<InstalledJumpHook>,
+    _sl_info_visibility: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_early_gate: Option<InstalledJumpHook>,
     _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
@@ -3470,6 +3633,9 @@ unsafe extern "system" fn arcane_thread_message_filter(
     l_param: isize,
 ) -> isize {
     if code >= 0 && l_param != 0 {
+        unsafe {
+            arcane_sync_specialist_build_set_selector_overlays();
+        }
         HOST.apply_deferred_standard_info_patch();
         COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
         STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
@@ -4246,10 +4412,13 @@ impl ArcaneHost {
             STATUS_TIMER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             GOLD_EATER_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
             TITLE_FAVORITE_NATIVE_RUNTIME.replace(gateway.clone(), player_character_state.clone());
+            SPECIALIST_BUILD_SET_NATIVE_RUNTIME
+                .replace(gateway.clone(), player_character_state.clone());
         } else {
             STATUS_TIMER_NATIVE_RUNTIME.clear();
             GOLD_EATER_NATIVE_RUNTIME.clear();
             TITLE_FAVORITE_NATIVE_RUNTIME.clear();
+            SPECIALIST_BUILD_SET_NATIVE_RUNTIME.clear();
         }
 
         // Gate the map-boss counter on the in-world state so it never lingers on the
@@ -4593,6 +4762,7 @@ impl ArcaneHost {
         COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
         STATUS_TIMER_NATIVE_RUNTIME.clear();
         TITLE_FAVORITE_NATIVE_RUNTIME.clear();
+        SPECIALIST_BUILD_SET_NATIVE_RUNTIME.clear();
         GOLD_EATER_NATIVE_RUNTIME.clear();
         bootstrap_log!(&bootstrap_log_path, "runtime shut down");
         result
@@ -4800,6 +4970,22 @@ fn load_manifest(
         });
     }
 
+    let local_manifest_path = module_dir.join("manifests").join("client.toml");
+    if local_manifest_path.is_file() {
+        let manifest = ClientManifest::load(&local_manifest_path).with_context(|| {
+            format!(
+                "failed loading local client manifest {}",
+                local_manifest_path.display()
+            )
+        })?;
+        return Ok(LoadedManifest {
+            manifest,
+            path: Some(local_manifest_path.clone()),
+            #[cfg(debug_assertions)]
+            source: local_manifest_path.display().to_string(),
+        });
+    }
+
     let mut embedded_manifest = decode_embedded_utf8_blob(EMBEDDED_MANIFEST)?;
     let manifest = ClientManifest::from_toml_str(&embedded_manifest)?;
     embedded_manifest.zeroize();
@@ -4969,6 +5155,8 @@ fn install_native_hooks(
     install_companion_skill_bar_layout: bool,
     install_gold_eater_npc_interaction_gate: bool,
 ) -> anyhow::Result<NativeHooks> {
+    const TEW_FORM_SET_VISIBLE_RVA: usize = 0x000A6DE8;
+
     let (packet_send, packet_recv) = if install_packet_hooks {
         let packet_send_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_SEND);
         let packet_recv_symbol = decode_runtime_symbol_name(SYMBOL_PACKET_RECV);
@@ -5305,6 +5493,56 @@ fn install_native_hooks(
         Vec::new()
     };
 
+    let sl_info_update = if install_packet_hooks {
+        match client.resolve_symbol("SlInfoUpdateCallsite") {
+            Some(target) => {
+                match unsafe { InstalledJumpHook::install_sl_info_update(target as *mut c_void) } {
+                    Ok(hook) => Some(hook),
+                    Err(error) => {
+                        log::warn!(
+                            "SP build-set selector slinfo hook unavailable at 0x{target:08X}: {error:#}"
+                        );
+                        None
+                    }
+                }
+            }
+            None => {
+                log::warn!(
+                    "SP build-set selector unavailable: manifest is missing SlInfoUpdateCallsite"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let sl_info_visibility = if install_packet_hooks {
+        match client
+            .executable
+            .base_address
+            .checked_add(TEW_FORM_SET_VISIBLE_RVA)
+        {
+            Some(target) => match unsafe {
+                InstalledJumpHook::install_sl_info_visibility(target as *mut c_void)
+            } {
+                Ok(hook) => Some(hook),
+                Err(error) => {
+                    log::warn!(
+                        "SP build-set selector visibility hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!("SP build-set selector visibility hook unavailable: target overflow");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let motion_skill_event = if install_motion_skill_event {
         log::warn!(
             "Motion skill event hook disabled pending live-client revalidation of the fastcall register contract"
@@ -5586,6 +5824,8 @@ fn install_native_hooks(
         _standard_info_ctor: standard_info_ctor,
         _title_window_ctor: title_window_ctor,
         _title_window_refresh: title_window_refresh,
+        _sl_info_update: sl_info_update,
+        _sl_info_visibility: sl_info_visibility,
         _motion_skill_event: motion_skill_event,
         _quickslot_mount_inventory_early_gate: quickslot_mount_inventory_early_gate,
         _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
@@ -6263,6 +6503,14 @@ pub extern "C" fn arcane_status_timer_native_button_clicked() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_specialist_build_set_native_button_clicked(
+    set_index: u32,
+    transport_id: u64,
+) {
+    SPECIALIST_BUILD_SET_NATIVE_RUNTIME.select_from_native_button(set_index, transport_id);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_status_timer_native_window_closed() {
     STATUS_TIMER_NATIVE_RUNTIME.clear_active();
 }
@@ -6681,6 +6929,8 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let received_header = unsafe { packet_header_bytes(packet) };
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
     let is_status_timer_state = received_header.is_some_and(|header| header == b"arc_tmr");
+    let is_specialist_build_set_state =
+        received_header.is_some_and(|header| header == b"arc_spset");
     let is_gold_eater_state = received_header
         .is_some_and(|header| header == b"gest" || header == b"geres" || header == b"gefin");
     let is_map_boss_widget_state =
@@ -6730,6 +6980,7 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         if !should_capture
             && !is_community_quest_state
             && !is_status_timer_state
+            && !is_specialist_build_set_state
             && !is_gold_eater_state
             && !is_map_boss_widget_state
             && !is_raid_box_drop_state
@@ -6751,6 +7002,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         }
         if is_status_timer_state {
             STATUS_TIMER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
+        }
+        if is_specialist_build_set_state {
+            SPECIALIST_BUILD_SET_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
         }
         if is_gold_eater_state {
             GOLD_EATER_NATIVE_RUNTIME.handle_recv_packet(packet.as_str());
@@ -6909,6 +7163,254 @@ mod tests {
         assert!(
             !bridge.contains("cmp byte ptr [edx + 0x4], 0x3"),
             "TargetApply must not skip blocked entities just because the client visual type is not 3"
+        );
+    }
+
+    #[test]
+    fn specialist_build_set_status_packet_parses_extended_server_state() {
+        let status = parse_specialist_build_set_status_packet("arc_spset 2 1 1 100002")
+            .expect("extended specialist build-set status should parse");
+
+        assert_eq!(status.active_set, 2);
+        assert!(status.success);
+        assert!(status.second_unlocked);
+        assert_eq!(status.transport_id, 100002);
+
+        let legacy = parse_specialist_build_set_status_packet("arc_spset 1 0")
+            .expect("legacy specialist build-set status should remain accepted");
+        assert_eq!(legacy.active_set, 1);
+        assert!(!legacy.success);
+        assert!(legacy.second_unlocked);
+        assert_eq!(legacy.transport_id, 0);
+
+        let explicit_lock = parse_specialist_build_set_status_packet("arc_spset 1 0 0 100002")
+            .expect("extended specialist build-set status should be able to lock the second set");
+        assert_eq!(explicit_lock.active_set, 1);
+        assert!(!explicit_lock.success);
+        assert!(!explicit_lock.second_unlocked);
+        assert_eq!(explicit_lock.transport_id, 100002);
+    }
+
+    #[test]
+    fn specialist_build_set_native_click_builds_transport_scoped_packet() {
+        assert_eq!(
+            build_specialist_build_set_select_packet(2, 100002),
+            "arc_spset 2 100002"
+        );
+        assert_eq!(
+            build_specialist_build_set_select_packet(9, 100002),
+            "arc_spset 1 100002"
+        );
+    }
+
+    #[test]
+    fn specialist_build_set_native_bridge_hooks_slinfo_and_adds_selector_buttons() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.SlInfoUpdateCallsite]")
+                && manifest.contains("resolved_va = 0x00722346"),
+            "manifest must expose the verified slinfo update callsite"
+        );
+        assert!(
+            production.contains("arcane_install_sl_info_update_hook")
+                && production.contains("arcane_install_sl_info_visibility_hook")
+                && production.contains("arcane_sync_specialist_build_set_selector_overlays")
+                && production.contains("TEW_FORM_SET_VISIBLE_RVA")
+                && production.contains("SpecialistBuildSetNativeRuntimeState")
+                && production.contains("SPECIALIST_BUILD_SET_NATIVE_RUNTIME.handle_recv_packet"),
+            "Rust runtime must install the slinfo update/visibility hooks and consume arc_spset status packets"
+        );
+        assert!(
+            production.contains("let selected_set = if set_index == 2 { 2 } else { 1 };")
+                && production.contains(
+                    "arcane_set_specialist_build_set_selector_state(selected_set, 1, transport_id)"
+                )
+                && production.contains(
+                    "build_specialist_build_set_select_packet(selected_set, transport_id)"
+                ),
+            "native build-set clicks must keep the selected page active while the server slinfo refresh is in flight"
+        );
+        assert!(
+            bridge.contains("ARCANE_SLINFO_TRANSPORT_ID_OFFSET 0x1A0u")
+                && bridge.contains("ARCANE_SLINFO_POINT_PAGE_REFRESH_RVA 0x00368EB0u")
+                && bridge.contains("ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_SIDE_OFFSET 0x00")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE 0x1Cu")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE 0x18u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_GAP 0x00")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT")
+                && bridge.contains("ArcaneSpecialistBuildSetSelector")
+                && bridge.contains("g_specialist_build_set_selectors")
+                && bridge.contains("g_specialist_build_set_cached_state_valid")
+                && bridge.contains("arcane_specialist_build_set_try_apply_cached_state")
+                && bridge.contains("arcane_specialist_build_set_selector_for_window")
+                && bridge.contains("arcane_specialist_build_set_selector_from_context")
+                && bridge.contains("arcane_specialist_build_set_root_parent_for_window")
+                && !bridge.contains("g_specialist_build_set_window")
+                && !bridge.contains("g_specialist_build_set_selector_parent")
+                && !bridge.contains("g_specialist_build_set_transport_id")
+                && !bridge.contains("g_specialist_build_set_buttons")
+                && bridge.contains("arcane_install_sl_info_draw_hook(widget)")
+                && !bridge.contains("g_specialist_build_set_panels")
+                && !bridge.contains("arcane_specialist_build_set_create_panel")
+                && bridge.contains("ARCANE_TEW_TEXT_BUTTON_CLASS_RVA")
+                && bridge.contains("ARCANE_TEW_TEXT_BUTTON_CTOR_RVA")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_SHEET")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA 0x03u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_TINT 0xFFFFC24Au")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_TINT 0xFF4E8BDAu")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_DARK 0xFF8A4A0Eu")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_DARK 0xFF143A66u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_LIGHT 0xFFFFD978u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_LIGHT 0xFF7EB5FFu")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_COLOR 0xFFFFFFFFu")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_COLOR 0xFF000000u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT 0x04u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE 0x03u")
+                && bridge.contains("ARCANE_WIDGET_CHILD_LIST_OFFSET 0x20u")
+                && bridge.contains("ARCANE_WIDGET_CHILD_LIST_INDEX_OF_RVA 0x0001CD50u")
+                && bridge.contains("ARCANE_WIDGET_CHILD_LIST_MOVE_RVA 0x0001CDE8u")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_STALE_DRAW_MS")
+                && bridge.contains("arcane_specialist_build_set_assign_button_text(button")
+                && bridge.contains("last_draw_tick_ms")
+                && bridge.contains("arcane_specialist_build_set_mark_window_drawn(selector)")
+                && bridge.contains("arcane_specialist_build_set_window_is_recently_drawn(selector)")
+                && bridge.contains("arcane_specialist_build_set_selector_for_existing_window")
+                && bridge.contains("arcane_dispatch_sl_info_visibility_changed")
+                && bridge.contains("arcane_sl_info_visibility_hook")
+                && bridge.contains("arcane_install_sl_info_visibility_hook")
+                && bridge.contains("arcane_specialist_build_set_hide_selector_buttons(selector)")
+                && bridge.contains("selector->last_draw_tick_ms = 0")
+                && bridge.contains("arcane_specialist_build_set_move_widget_after(selector->parent")
+                && bridge.contains("arcane_specialist_build_set_sync_button_z_order(selector)")
+                && bridge.contains("arcane_capture_sl_info_update_stock_page_state")
+                && bridge.contains("arcane_restore_sl_info_update_stock_page_state")
+                && bridge.contains("arcane_refresh_sl_info_point_page")
+                && !bridge.contains("arcane_specialist_build_set_raise_button")
+                && !bridge.contains("arcane_draw_widget_if_visible(exe_base, button)")
+                && !bridge.contains("arcane_specialist_build_set_create_label")
+                && !bridge.contains("selector->labels")
+                && bridge.contains("descriptor_base = *(uintptr_t*)(exe_base + ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA)")
+                && bridge.contains("*(uint8_t*)(button + 0xE8) = 0")
+                && bridge.contains("*(uint32_t*)(button + 0xE0) = border_dark")
+                && bridge.contains("*(uint32_t*)(button + 0xE4) = border_light")
+                && bridge.contains("*(uint32_t*)(button + 0xEC) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_COLOR")
+                && bridge.contains("*(uint32_t*)(button + 0xF0) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_COLOR")
+                && bridge.contains("*(uint8_t*)(button + 0xEB) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT")
+                && bridge.contains("*(uint8_t*)(button + 0xF4) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE")
+                && bridge.contains("*(uint8_t*)(button + 0xC8) = 0")
+                && bridge.contains("*(uint8_t*)(button + 0x40) = ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA")
+                && bridge.contains("arcane_specialist_build_set_update_tab_bounds")
+                && bridge.contains("arcane_specialist_build_set_create_button(selector, 1)")
+                && bridge.contains("arcane_specialist_build_set_create_button(selector, 2)")
+                && bridge.contains("interactive = visible != 0;")
+                && !bridge.contains("!(index == 1 && selector->second_unlocked == 0)")
+                && bridge.contains("selector->parent")
+                && bridge.contains("selector->parent = arcane_specialist_build_set_root_parent_for_window(widget)")
+                && bridge.contains("if (!arcane_specialist_build_set_try_apply_cached_state(selector, transport_id))")
+                && bridge.contains("arcane_specialist_build_set_button_one_click_handler")
+                && bridge.contains("arcane_specialist_build_set_button_two_click_handler")
+                && bridge.contains("arcane_dispatch_specialist_build_set_button_clicked")
+                && bridge.contains("arcane_install_sl_info_update_hook")
+                && bridge.contains("*(uintptr_t*)(button + 0xBC) = (uintptr_t)selector")
+                && bridge.contains("selector->transport_id")
+                && !bridge.contains("*(uintptr_t*)(button + 0xEC) = (uintptr_t)selector")
+                && !bridge.contains("*(uintptr_t*)(button + 0xE8) = (uintptr_t)arcane_specialist_build_set_button_noop_handler")
+                && !bridge.contains("*(uintptr_t*)(button + 0xF4) = (uintptr_t)selector")
+                && !bridge.contains("*(uintptr_t*)(button + 0xF0) = (uintptr_t)arcane_specialist_build_set_button_noop_handler")
+                && bridge.contains("g_specialist_build_set_cached_active = active_set == 2 ? 2 : 1")
+                && bridge.contains("g_specialist_build_set_cached_transport_id = transport_id")
+                && bridge.contains("ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_WIDTH")
+                && bridge.contains("selector->active == 1\n                ? ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE\n                : ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE")
+                && !bridge.contains("+ (active != 0 ? 0 : 2)")
+                && !bridge.contains("slot_top + 2")
+                && !bridge.contains("selector_parent = *(uintptr_t*)(widget + 0x08)")
+                && !bridge.contains("arcane_specialist_build_set_clamp_tab_bounds_to_parent")
+                && !bridge.contains("arcane_community_quest_expand_parent_for_child_rect(g_specialist_build_set_window, rect)")
+                && !bridge.contains("arcane_community_quest_expand_parent_for_child_rect(g_specialist_build_set_selector_parent, rect)")
+                && !bridge.contains("g_specialist_build_set_labels"),
+            "native bridge must attach native-looking side buttons to each slinfo root parent without a singleton overlay or clipped child widgets"
+        );
+        let shortcut_draw = bridge
+            .split("static void __stdcall arcane_dispatch_community_quest_shortcut_draw(uintptr_t widget)")
+            .nth(1)
+            .expect("shortcut draw dispatcher should exist")
+            .split("static uintptr_t arcane_community_quest_create_panel")
+            .next()
+            .expect("shortcut draw dispatcher should end before panel helpers");
+        assert!(
+            shortcut_draw.contains("arcane_specialist_build_set_sync_overlay_from_draw();"),
+            "a global draw path must hide root-parented slinfo selector buttons after their slinfo window stops drawing"
+        );
+        let message_filter = production
+            .split("unsafe extern \"system\" fn arcane_thread_message_filter")
+            .nth(1)
+            .and_then(|tail| tail.split("fn install_window_message_filter").next())
+            .expect("main-thread message filter should exist");
+        assert!(
+            message_filter.contains("arcane_sync_specialist_build_set_selector_overlays();"),
+            "main-thread UI messages must also sweep stale root-parented slinfo selector buttons after close"
+        );
+        let style_button = bridge
+            .split("static void arcane_specialist_build_set_style_button(")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void arcane_specialist_build_set_update_visual_state")
+                    .next()
+            })
+            .expect("selector style helper should exist");
+        assert!(
+            !style_button.contains("button + 0xB0") && !style_button.contains("button + 0xB1"),
+            "selector visual sync must not clear TEWCustomButton mouse press tracking; stock mouse-up checks 0xB0 before firing OnClick"
+        );
+        let slinfo_hook = bridge
+            .split("__declspec(naked) void arcane_sl_info_update_call_hook(void)")
+            .nth(1)
+            .expect("slinfo hook should exist")
+            .split("__declspec(naked) void arcane_motion_skill_event_hook(void)")
+            .next()
+            .expect("slinfo hook should end before the next hook");
+        assert!(
+            slinfo_hook.contains("call arcane_capture_sl_info_update_rect")
+                && slinfo_hook.contains("call arcane_restore_sl_info_update_rect")
+                && slinfo_hook.contains("call arcane_capture_sl_info_update_page_state")
+                && slinfo_hook.contains("call arcane_restore_sl_info_update_page_state")
+                && slinfo_hook.contains("call arcane_capture_sl_info_update_stock_page_state")
+                && slinfo_hook.contains("call arcane_restore_sl_info_update_stock_page_state")
+                && slinfo_hook.find("call arcane_capture_sl_info_update_rect")
+                    < slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                && slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                    < slinfo_hook.find("call arcane_restore_sl_info_update_rect")
+                && slinfo_hook.find("call arcane_capture_sl_info_update_page_state")
+                    < slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                && slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                    < slinfo_hook.find("call arcane_restore_sl_info_update_page_state")
+                && slinfo_hook.find("call arcane_capture_sl_info_update_stock_page_state")
+                    < slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                && slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                    < slinfo_hook.find("call arcane_restore_sl_info_update_stock_page_state"),
+            "slinfo refresh must preserve the current window rect, selector page, and stock point page around the stock updater"
+        );
+        let click_one = bridge
+            .split(
+                "__declspec(naked) void arcane_specialist_build_set_button_one_click_handler(void)",
+            )
+            .nth(1)
+            .expect("button one click hook should exist")
+            .split(
+                "__declspec(naked) void arcane_specialist_build_set_button_two_click_handler(void)",
+            )
+            .next()
+            .expect("button one hook should end before button two hook");
+        assert!(
+            click_one.contains("mov g_specialist_build_set_click_context, eax")
+                && click_one.contains("push dword ptr [g_specialist_build_set_click_context]")
+                && click_one.contains("push 1"),
+            "button click hooks must preserve the stock EAX owner/context so each open slinfo uses its own transport id"
         );
     }
 
@@ -8346,6 +8848,33 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn load_manifest_prefers_local_module_manifest_before_embedded_payload() {
+        let mut module_dir = std::env::temp_dir();
+        module_dir.push(format!(
+            "arcane-sdk-local-manifest-test-{}",
+            std::process::id()
+        ));
+        let manifest_dir = module_dir.join("manifests");
+        std::fs::create_dir_all(&manifest_dir).expect("test manifest dir");
+        let manifest_path = manifest_dir.join("client.toml");
+        std::fs::write(&manifest_path, minimal_manifest("LOCAL")).expect("test manifest write");
+
+        let loaded = load_manifest(&module_dir, None).expect("local manifest should load");
+        let loaded_path = loaded
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::canonicalize(path).ok());
+        let manifest_path = std::fs::canonicalize(&manifest_path).expect("canonical manifest path");
+
+        assert_eq!(loaded.manifest.fingerprint.sha256, "LOCAL");
+        assert_eq!(loaded_path.as_ref(), Some(&manifest_path));
+        #[cfg(debug_assertions)]
+        assert!(loaded.source.ends_with("manifests\\client.toml"));
+
+        std::fs::remove_dir_all(&module_dir).ok();
+    }
+
+    #[test]
     fn load_manifest_uses_embedded_payload_without_configured_path() {
         let mut module_dir = std::env::temp_dir();
         module_dir.push(format!(
@@ -8356,10 +8885,7 @@ preferred_base_address = 0x00400000
         let loaded = load_manifest(&module_dir, None).expect("embedded manifest should load");
 
         assert!(loaded.path.is_none());
-        assert_eq!(
-            loaded.manifest.fingerprint.executable_name,
-            "NostaleClientX.exe"
-        );
+        assert_eq!(loaded.manifest.fingerprint.executable_name, "Arcane.exe");
         #[cfg(debug_assertions)]
         assert_eq!(loaded.source, "<embedded>");
     }

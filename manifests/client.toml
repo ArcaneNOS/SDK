@@ -7,7 +7,7 @@ target_triple = "i686-pc-windows-msvc"
 [fingerprint]
 executable_name = "Arcane.exe"
 file_version = "0.9.3.3252"
-sha256 = "6DBCE5782DA2EA4581FB99F4CFFAE4AB0AE6DCA54A7AC72A8AC7014A597CFCE5"
+sha256 = "9FB456D7D276657AE925D8428936CFA8A48C37BE815A14925D01DB91B8D3B508"
 disk_size = 4073984
 preferred_base_address = 0x00400000
 
@@ -573,6 +573,12 @@ resolved_va = 0x006BE780
 deref_depth = 0
 ghidra_func = "FUN_006be780"
 offset_in_func = 0
+
+[symbols.SlInfoUpdateCallsite]
+resolved_va = 0x00722346
+deref_depth = 0
+ghidra_func = "FUN_007222e4"
+offset_in_func = 98
 
 [symbols.RarityResetTextStyle]
 resolved_va = 0x00744CBD

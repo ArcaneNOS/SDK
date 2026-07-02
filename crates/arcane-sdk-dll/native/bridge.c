@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef struct ArcaneSpecialistBuildSetSelector ArcaneSpecialistBuildSetSelector;
+
 extern void arcane_capture_sent_packet(const char* packet);
 extern void arcane_capture_recv_packet(const char* packet);
 extern int arcane_rewrite_sent_packet(char* packet);
@@ -32,6 +34,7 @@ extern void arcane_community_quest_native_button_clicked(void);
 extern void arcane_community_quest_native_window_closed(void);
 extern void arcane_community_quest_native_tab_changed(uint32_t tab_index);
 extern void arcane_status_timer_native_button_clicked(void);
+extern void arcane_specialist_build_set_native_button_clicked(uint32_t set_index, uint64_t transport_id);
 extern void arcane_status_timer_native_window_closed(void);
 extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
@@ -47,6 +50,11 @@ void arcane_community_quest_window_close_handler(void);
 void arcane_status_timer_button_click_handler(void);
 void arcane_status_timer_button_noop_handler(void);
 void arcane_status_timer_window_close_handler(void);
+void arcane_specialist_build_set_button_one_click_handler(void);
+void arcane_specialist_build_set_button_two_click_handler(void);
+void arcane_sl_info_draw_hook(void);
+void arcane_sl_info_update_call_hook(void);
+void arcane_sl_info_visibility_hook(void);
 void arcane_gold_eater_window_close_handler(void);
 void arcane_gold_eater_spin_button_click_handler(void);
 void arcane_raid_box_drop_window_close_handler(void);
@@ -63,6 +71,20 @@ static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
 static void __stdcall arcane_dispatch_status_timer_button_clicked(void);
 static void __stdcall arcane_dispatch_status_timer_window_closed(void);
+static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(uint32_t set_index, uintptr_t selector_context);
+static void arcane_specialist_build_set_sync_overlay_from_draw(void);
+static void __stdcall arcane_dispatch_sl_info_draw(uintptr_t widget);
+static void __stdcall arcane_capture_sl_info_update_rect(uintptr_t widget);
+static void __stdcall arcane_restore_sl_info_update_rect(uintptr_t widget);
+static void __stdcall arcane_capture_sl_info_update_page_state(uintptr_t widget);
+static void __stdcall arcane_restore_sl_info_update_page_state(uintptr_t widget);
+static void __stdcall arcane_capture_sl_info_update_stock_page_state(uintptr_t widget);
+static void __stdcall arcane_restore_sl_info_update_stock_page_state(uintptr_t widget);
+static void __stdcall arcane_dispatch_sl_info_updated(uintptr_t widget);
+static void __stdcall arcane_dispatch_sl_info_visibility_changed(uintptr_t widget, uint32_t visible);
+static uint8_t arcane_specialist_build_set_try_apply_cached_state(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint64_t transport_id);
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
@@ -130,12 +152,17 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_SHORTCUT_BUTTON_SET_PRIMARY_IMAGE_RVA 0x0033F06Cu
 #define ARCANE_COMMUNITY_QUEST_SHORTCUT_BUTTON_SET_SECONDARY_IMAGE_RVA 0x0034293Cu
 #define ARCANE_COMMUNITY_QUEST_SET_BOUNDS_RVA 0x0007C888u
+#define ARCANE_WIDGET_CHILD_LIST_OFFSET 0x20u
+#define ARCANE_WIDGET_CHILD_LIST_INDEX_OF_RVA 0x0001CD50u
+#define ARCANE_WIDGET_CHILD_LIST_MOVE_RVA 0x0001CDE8u
 #define ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA 0x000A536Cu
 #define ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA 0x000A4D44u
 #define ARCANE_COMMUNITY_QUEST_SET_IMAGE_SIZE_RVA 0x000A1468u
 #define ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA 0x0007CA1Cu
 #define ARCANE_COMMUNITY_QUEST_SET_VISIBLE_BUTTON_RVA 0x000A6DE8u
 #define ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA 0x0007CA0Cu
+#define ARCANE_WIDGET_CLEAR_CAPTURE_RVA 0x0007CDFCu
+#define ARCANE_WIDGET_SET_ACTIVE_CONTROL_RVA 0x0007CA00u
 #define ARCANE_COMMUNITY_QUEST_GET_MOUSE_POSITION_RVA 0x0007A874u
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_WIDGET_GLOBAL_RVA 0x0051D32Cu
 #define ARCANE_COMMUNITY_QUEST_BATTLE_PASS_BUTTON_OFFSET 0xC8u
@@ -181,6 +208,8 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TEW_CUSTOM_FORM_CTOR_RVA 0x000A657Cu
 #define ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA 0x0009E614u
 #define ARCANE_TEW_CUSTOM_BUTTON_CTOR_RVA 0x000A5380u
+#define ARCANE_TEW_TEXT_BUTTON_CLASS_RVA 0x0009E704u
+#define ARCANE_TEW_TEXT_BUTTON_CTOR_RVA 0x000A5560u
 #define ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA 0x0009E7DCu
 #define ARCANE_TEW_GRAPHIC_BUTTON_CTOR_RVA 0x000A57C0u
 #define ARCANE_TEW_FORM_ENABLE_MOVE_RVA 0x000A65F4u
@@ -226,6 +255,47 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
+#define ARCANE_SLINFO_TRANSPORT_ID_OFFSET 0x1A0u
+#define ARCANE_SLINFO_POINT_PAGE_REFRESH_RVA 0x00368EB0u
+#define ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_FIRST_OFFSET 0x10Cu
+#define ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_LAST_OFFSET 0x19Cu
+#define ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_FIRST_OFFSET 0x3C8u
+#define ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_LAST_OFFSET 0x49Cu
+#define ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_COUNT \
+    (((ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_LAST_OFFSET - ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_FIRST_OFFSET) / 4u) + 1u)
+#define ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_COUNT \
+    (((ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_LAST_OFFSET - ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_FIRST_OFFSET) / 4u) + 1u)
+#define ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT \
+    (ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_COUNT + ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_COUNT)
+#define ARCANE_SLINFO_BUILD_SELECTOR_TOP 0x4C
+#define ARCANE_SLINFO_BUILD_SELECTOR_SIDE_OFFSET 0x00
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE 0x1Cu
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE 0x18u
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_WIDTH ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_HEIGHT ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_WIDTH ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_HEIGHT ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE
+#define ARCANE_SLINFO_BUILD_SELECTOR_GAP 0x00
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_SHEET 0x5F000045u
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA 0x0038E978u
+#define ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA 0x03u
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_TINT 0xFFFFC24Au
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_TINT 0xFF4E8BDAu
+#define ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_TINT 0xFF707070u
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_DARK 0xFF8A4A0Eu
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_DARK 0xFF143A66u
+#define ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_BORDER_DARK 0xFF303030u
+#define ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_LIGHT 0xFFFFD978u
+#define ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_LIGHT 0xFF7EB5FFu
+#define ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_BORDER_LIGHT 0xFF747474u
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_COLOR 0xFFFFFFFFu
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_COLOR 0xFF000000u
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT 0x04u
+#define ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE 0x03u
+#define ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT 8u
+#define ARCANE_SLINFO_BUILD_SELECTOR_STALE_DRAW_MS 500u
+#define ARCANE_SLINFO_MIN_WINDOW_WIDTH 220
+#define ARCANE_SLINFO_MIN_WINDOW_HEIGHT 260
 #define ARCANE_STATUS_TIMER_WINDOW_WIDTH 500
 #define ARCANE_STATUS_TIMER_WINDOW_HEIGHT 324
 #define ARCANE_STATUS_TIMER_WINDOW_DRAG_HEIGHT 28
@@ -465,6 +535,25 @@ typedef struct ArcaneStatusTimerRowWidgets
     uint8_t visible;
 } ArcaneStatusTimerRowWidgets;
 
+typedef struct ArcaneSpecialistBuildSetSelector
+{
+    uintptr_t window;
+    uintptr_t parent;
+    uintptr_t buttons[2];
+    uint64_t transport_id;
+    uint32_t active;
+    uint32_t last_draw_tick_ms;
+    uint8_t second_unlocked;
+} ArcaneSpecialistBuildSetSelector;
+
+typedef struct ArcaneSlInfoPageChildState
+{
+    uint16_t offset;
+    uint8_t captured;
+    uint8_t visible;
+    uint8_t interactive;
+} ArcaneSlInfoPageChildState;
+
 static uintptr_t g_status_timer_button = 0;
 static uintptr_t g_status_timer_button_root = 0;
 static uintptr_t g_status_timer_battle_pass_button = 0;
@@ -475,6 +564,35 @@ static uintptr_t g_status_timer_window_title = 0;
 static uintptr_t g_status_timer_window_body = 0;
 static uintptr_t g_status_timer_window_close_button = 0;
 static ArcaneStatusTimerRowWidgets g_status_timer_rows[ARCANE_STATUS_TIMER_ROW_COUNT];
+
+static uintptr_t g_sl_info_update_original = 0;
+static uintptr_t g_sl_info_update_widget = 0;
+static uintptr_t g_sl_info_visibility_set_visible_fn = 0;
+static uintptr_t g_sl_info_visibility_clear_capture_fn = 0;
+static uintptr_t g_sl_info_visibility_set_active_control_fn = 0;
+static uintptr_t g_sl_info_draw_original = 0;
+static uintptr_t* g_sl_info_draw_slot = 0;
+static uint8_t g_sl_info_draw_hook_installed = 0;
+static ArcaneSpecialistBuildSetSelector g_specialist_build_set_selectors[ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT];
+static uintptr_t g_specialist_build_set_click_context = 0;
+static uint8_t g_specialist_build_set_cached_state_valid = 0;
+static uint32_t g_specialist_build_set_cached_active = 1;
+static uint8_t g_specialist_build_set_cached_second_unlocked = 1;
+static uint64_t g_specialist_build_set_cached_transport_id = 0;
+static uint8_t g_sl_info_update_restore_rect = 0;
+static int16_t g_sl_info_update_rect_left = 0;
+static int16_t g_sl_info_update_rect_top = 0;
+static int16_t g_sl_info_update_rect_right = 0;
+static int16_t g_sl_info_update_rect_bottom = 0;
+static uint8_t g_sl_info_update_restore_page_state = 0;
+static uint64_t g_sl_info_update_page_transport_id = 0;
+static uint32_t g_sl_info_update_page_active = 1;
+static uint8_t g_sl_info_update_page_second_unlocked = 1;
+static uint8_t g_sl_info_update_restore_stock_page_state = 0;
+static uint8_t g_sl_info_update_stock_point_page_visible = 0;
+static uint64_t g_sl_info_update_stock_page_transport_id = 0;
+static ArcaneSlInfoPageChildState
+    g_sl_info_update_stock_page_children[ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT];
 
 static uintptr_t g_map_boss_widget = 0;
 static uintptr_t g_map_boss_widget_root = 0;
@@ -4170,6 +4288,7 @@ static void __stdcall arcane_dispatch_community_quest_shortcut_draw(uintptr_t wi
             widget,
             g_status_timer_button,
             g_status_timer_button_root);
+        arcane_specialist_build_set_sync_overlay_from_draw();
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -4696,6 +4815,834 @@ static void arcane_community_quest_set_label_color(uintptr_t label, uint32_t col
 
     style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
     *(uint32_t*)(style + 2) = color;
+}
+
+static void arcane_specialist_build_set_reset_selector(ArcaneSpecialistBuildSetSelector* selector)
+{
+    if (selector == NULL)
+    {
+        return;
+    }
+
+    memset(selector, 0, sizeof(*selector));
+    selector->active = 1;
+    selector->second_unlocked = 1;
+}
+
+static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBuildSetSelector* selector)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t index;
+
+    if (selector == NULL)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    for (index = 0; index < 2; ++index)
+    {
+        if (selector->buttons[index] != 0)
+        {
+            arcane_native_set_widget_visible(set_visible_fn, selector->buttons[index], 0);
+            arcane_native_set_widget_interactive(selector->buttons[index], 0);
+        }
+    }
+}
+
+static uint8_t arcane_specialist_build_set_window_is_valid(uintptr_t window)
+{
+    if (window == 0 || !arcane_native_pointer_is_writable_object(window, 0x19))
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+static uint8_t arcane_specialist_build_set_window_is_visible(ArcaneSpecialistBuildSetSelector* selector)
+{
+    if (selector == NULL || !arcane_specialist_build_set_window_is_valid(selector->window))
+    {
+        return 0;
+    }
+
+    return *(uint8_t*)(selector->window + 0x18) != 0 ? 1 : 0;
+}
+
+static void arcane_specialist_build_set_mark_window_drawn(ArcaneSpecialistBuildSetSelector* selector)
+{
+    if (selector == NULL)
+    {
+        return;
+    }
+
+    selector->last_draw_tick_ms = (uint32_t)GetTickCount();
+}
+
+static uint8_t arcane_specialist_build_set_window_is_recently_drawn(ArcaneSpecialistBuildSetSelector* selector)
+{
+    uint32_t now_ms;
+
+    if (selector == NULL || selector->last_draw_tick_ms == 0)
+    {
+        return 0;
+    }
+
+    now_ms = (uint32_t)GetTickCount();
+    return (uint32_t)(now_ms - selector->last_draw_tick_ms) <= ARCANE_SLINFO_BUILD_SELECTOR_STALE_DRAW_MS ? 1 : 0;
+}
+
+static void arcane_specialist_build_set_move_widget_after(uintptr_t parent, uintptr_t widget, uintptr_t anchor)
+{
+    uintptr_t exe_base;
+    uintptr_t child_list;
+    uintptr_t index_of_fn;
+    uintptr_t move_fn;
+    int32_t widget_index;
+    int32_t anchor_index;
+    int32_t target_index;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || parent == 0 || widget == 0 || anchor == 0 ||
+        !arcane_widget_pointer_looks_valid(exe_base, parent) ||
+        !arcane_widget_pointer_looks_valid(exe_base, widget) ||
+        !arcane_widget_pointer_looks_valid(exe_base, anchor) ||
+        *(uintptr_t*)(widget + 0x08) != parent ||
+        *(uintptr_t*)(anchor + 0x08) != parent)
+    {
+        return;
+    }
+
+    child_list = *(uintptr_t*)(parent + ARCANE_WIDGET_CHILD_LIST_OFFSET);
+    if (child_list == 0 || !arcane_native_pointer_is_writable_object(child_list, 0x0C))
+    {
+        return;
+    }
+
+    index_of_fn = exe_base + ARCANE_WIDGET_CHILD_LIST_INDEX_OF_RVA;
+    move_fn = exe_base + ARCANE_WIDGET_CHILD_LIST_MOVE_RVA;
+    __asm
+    {
+        mov edx, widget
+        mov eax, child_list
+        call index_of_fn
+        mov widget_index, eax
+    }
+    __asm
+    {
+        mov edx, anchor
+        mov eax, child_list
+        call index_of_fn
+        mov anchor_index, eax
+    }
+
+    if (widget_index < 0 || anchor_index < 0)
+    {
+        return;
+    }
+
+    if (widget_index < anchor_index)
+    {
+        --anchor_index;
+    }
+    target_index = anchor_index + 1;
+    if (widget_index == target_index)
+    {
+        return;
+    }
+
+    __asm
+    {
+        mov ecx, target_index
+        mov edx, widget_index
+        mov eax, child_list
+        call move_fn
+    }
+}
+
+static void arcane_specialist_build_set_sync_button_z_order(ArcaneSpecialistBuildSetSelector* selector)
+{
+    if (selector == NULL || selector->parent == 0 || selector->window == 0)
+    {
+        return;
+    }
+
+    if (selector->buttons[0] != 0)
+    {
+        arcane_specialist_build_set_move_widget_after(selector->parent, selector->buttons[0], selector->window);
+    }
+    if (selector->buttons[1] != 0)
+    {
+        arcane_specialist_build_set_move_widget_after(selector->parent, selector->buttons[1], selector->buttons[0]);
+    }
+}
+
+static uintptr_t arcane_specialist_build_set_root_parent_for_window(uintptr_t window)
+{
+    uintptr_t parent;
+
+    if (!arcane_specialist_build_set_window_is_valid(window) ||
+        !arcane_native_pointer_is_writable_object(window, 0x0C))
+    {
+        return 0;
+    }
+
+    parent = *(uintptr_t*)(window + 0x08);
+    if (parent != 0 && arcane_native_pointer_is_writable_object(parent, 0x19))
+    {
+        return parent;
+    }
+
+    return window;
+}
+
+static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_from_context(uintptr_t selector_context)
+{
+    uint32_t index;
+
+    if (selector_context == 0)
+    {
+        return NULL;
+    }
+
+    for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+    {
+        if ((uintptr_t)&g_specialist_build_set_selectors[index] == selector_context)
+        {
+            return &g_specialist_build_set_selectors[index];
+        }
+    }
+
+    return NULL;
+}
+
+static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_for_existing_window(uintptr_t window)
+{
+    uint32_t index;
+
+    if (window == 0)
+    {
+        return NULL;
+    }
+
+    for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+    {
+        if (g_specialist_build_set_selectors[index].window == window)
+        {
+            return &g_specialist_build_set_selectors[index];
+        }
+    }
+
+    return NULL;
+}
+
+static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_for_window(uintptr_t window)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+    ArcaneSpecialistBuildSetSelector* empty_selector;
+    uint32_t index;
+
+    if (!arcane_specialist_build_set_window_is_valid(window))
+    {
+        return NULL;
+    }
+
+    empty_selector = NULL;
+    for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+    {
+        selector = &g_specialist_build_set_selectors[index];
+        if (selector->window == window)
+        {
+            return selector;
+        }
+
+        if (selector->window != 0 && !arcane_specialist_build_set_window_is_valid(selector->window))
+        {
+            arcane_specialist_build_set_reset_selector(selector);
+        }
+
+        if (selector->window == 0 && empty_selector == NULL)
+        {
+            empty_selector = selector;
+        }
+    }
+
+    if (empty_selector == NULL)
+    {
+        for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+        {
+            selector = &g_specialist_build_set_selectors[index];
+            if (!arcane_specialist_build_set_window_is_visible(selector))
+            {
+                arcane_specialist_build_set_reset_selector(selector);
+                empty_selector = selector;
+                break;
+            }
+        }
+    }
+
+    if (empty_selector == NULL)
+    {
+        return NULL;
+    }
+
+    arcane_specialist_build_set_reset_selector(empty_selector);
+    empty_selector->window = window;
+    return empty_selector;
+}
+
+static uint8_t arcane_specialist_build_set_get_tab_bounds(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint32_t set_index,
+    uint8_t active,
+    int16_t* left,
+    int16_t* top,
+    int16_t* right,
+    int16_t* bottom)
+{
+    int32_t form_left;
+    int32_t form_top;
+    int32_t form_right;
+    int32_t form_bottom;
+    int32_t parent_left;
+    int32_t parent_top;
+    int32_t parent_right;
+    int32_t parent_bottom;
+    int16_t slot_top;
+    int16_t size;
+
+    if (selector == NULL || left == NULL || top == NULL || right == NULL || bottom == NULL ||
+        set_index == 0 || set_index > 2 || !arcane_specialist_build_set_window_is_valid(selector->window) ||
+        selector->parent == 0)
+    {
+        return 0;
+    }
+
+    if (!arcane_community_quest_read_widget_absolute_rect(
+            selector->window,
+            &form_left,
+            &form_top,
+            &form_right,
+            &form_bottom))
+    {
+        return 0;
+    }
+
+    if (!arcane_community_quest_read_widget_absolute_rect(
+            selector->parent,
+            &parent_left,
+            &parent_top,
+            &parent_right,
+            &parent_bottom))
+    {
+        return 0;
+    }
+
+    size = active != 0
+        ? ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE
+        : ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE;
+    slot_top = ARCANE_SLINFO_BUILD_SELECTOR_TOP;
+    if (set_index == 2)
+    {
+        slot_top = (int16_t)(
+            slot_top +
+            (selector->active == 1
+                ? ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_SIZE
+                : ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_SIZE) +
+            ARCANE_SLINFO_BUILD_SELECTOR_GAP);
+    }
+
+    *left = (int16_t)(form_right - parent_left + ARCANE_SLINFO_BUILD_SELECTOR_SIDE_OFFSET);
+    *top = (int16_t)(form_top - parent_top + slot_top);
+    *right = (int16_t)(*left + size);
+    *bottom = (int16_t)(*top + size);
+    return 1;
+}
+
+static void arcane_specialist_build_set_update_tab_bounds(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint32_t set_index)
+{
+    uint32_t index;
+    uint8_t active;
+    int16_t left;
+    int16_t top;
+    int16_t right;
+    int16_t bottom;
+
+    if (selector == NULL || set_index == 0 || set_index > 2)
+    {
+        return;
+    }
+
+    index = set_index - 1;
+    active = selector->active == set_index ? 1 : 0;
+    if (!arcane_specialist_build_set_get_tab_bounds(selector, set_index, active, &left, &top, &right, &bottom))
+    {
+        return;
+    }
+
+    if (selector->buttons[index] != 0)
+    {
+        arcane_community_quest_set_bounds(selector->buttons[index], left, top, right, bottom);
+    }
+}
+
+static void arcane_specialist_build_set_style_button(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uintptr_t button,
+    uint32_t set_index)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_count_fn;
+    uintptr_t set_state_image_fn;
+    uintptr_t descriptor_base;
+    uintptr_t descriptor;
+    uint8_t locked;
+    uint8_t active;
+    uint32_t tint;
+    uint32_t border_dark;
+    uint32_t border_light;
+    uint16_t state_index;
+
+    if (selector == NULL || button == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    locked = set_index == 2 && selector->second_unlocked == 0 ? 1 : 0;
+    active = selector->active == set_index ? 1 : 0;
+    if (locked != 0)
+    {
+        tint = ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_TINT;
+        border_dark = ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_BORDER_DARK;
+        border_light = ARCANE_SLINFO_BUILD_SELECTOR_LOCKED_BUTTON_BORDER_LIGHT;
+    }
+    else if (active != 0)
+    {
+        tint = ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_TINT;
+        border_dark = ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_DARK;
+        border_light = ARCANE_SLINFO_BUILD_SELECTOR_ACTIVE_BUTTON_BORDER_LIGHT;
+    }
+    else
+    {
+        tint = ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_TINT;
+        border_dark = ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_DARK;
+        border_light = ARCANE_SLINFO_BUILD_SELECTOR_INACTIVE_BUTTON_BORDER_LIGHT;
+    }
+
+    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    descriptor_base = *(uintptr_t*)(exe_base + ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA);
+    if (descriptor_base == 0)
+    {
+        return;
+    }
+
+    *(uint32_t*)(button + 0x51) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_SHEET;
+
+    __asm
+    {
+        mov dx, 2
+        mov eax, button
+        call set_state_count_fn
+    }
+
+    for (state_index = 0; state_index < 2; ++state_index)
+    {
+        descriptor = descriptor_base + state_index * 8u;
+        __asm
+        {
+            mov ecx, descriptor
+            mov dx, state_index
+            mov eax, button
+            call set_state_image_fn
+        }
+    }
+
+    *(uint8_t*)(button + 0xE8) = 0;
+    *(uint32_t*)(button + 0xE0) = border_dark;
+    *(uint32_t*)(button + 0xE4) = border_light;
+    *(uint32_t*)(button + 0xEC) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_COLOR;
+    *(uint32_t*)(button + 0xF0) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_COLOR;
+    *(uint8_t*)(button + 0xEB) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT;
+    *(uint8_t*)(button + 0xF4) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE;
+    *(uint8_t*)(button + 0xC8) = 0;
+    *(uint8_t*)(button + 0x40) = ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA;
+    *(uint32_t*)(button + 0x41) = tint;
+}
+
+static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuildSetSelector* selector)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t index;
+    uint8_t visible;
+
+    exe_base = arcane_main_module_base();
+    if (selector == NULL || exe_base == 0)
+    {
+        return;
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    visible = arcane_specialist_build_set_window_is_visible(selector) &&
+        arcane_specialist_build_set_window_is_recently_drawn(selector);
+    for (index = 0; index < 2; ++index)
+    {
+        uintptr_t button;
+        uint8_t interactive;
+
+        button = selector->buttons[index];
+        interactive = visible != 0;
+
+        arcane_specialist_build_set_update_tab_bounds(selector, index + 1);
+        if (button != 0)
+        {
+            arcane_specialist_build_set_style_button(selector, button, index + 1);
+            arcane_native_set_widget_visible(set_visible_fn, button, visible);
+            arcane_native_set_widget_interactive(button, interactive);
+        }
+    }
+
+    if (visible != 0)
+    {
+        arcane_specialist_build_set_sync_button_z_order(selector);
+    }
+}
+
+static void arcane_specialist_build_set_sync_overlay_from_draw(void)
+{
+    uint32_t index;
+
+    __try
+    {
+        for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+        {
+            if (g_specialist_build_set_selectors[index].window != 0)
+            {
+                arcane_specialist_build_set_update_visual_state(&g_specialist_build_set_selectors[index]);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+__declspec(dllexport) void arcane_sync_specialist_build_set_selector_overlays(void)
+{
+    arcane_specialist_build_set_sync_overlay_from_draw();
+}
+
+static void __stdcall arcane_dispatch_sl_info_draw(uintptr_t widget)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+
+    __try
+    {
+        if (widget == 0)
+        {
+            return;
+        }
+
+        selector = arcane_specialist_build_set_selector_for_window(widget);
+        if (selector != NULL)
+        {
+            arcane_specialist_build_set_mark_window_drawn(selector);
+            arcane_specialist_build_set_update_visual_state(selector);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static int arcane_install_sl_info_draw_hook(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uintptr_t vtable;
+    uintptr_t* draw_slot;
+    uintptr_t current_draw;
+    DWORD old_protect;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || widget == 0 || !arcane_widget_pointer_looks_valid(exe_base, widget))
+    {
+        return 0;
+    }
+
+    vtable = *(uintptr_t*)widget;
+    if (vtable < exe_base || vtable > exe_base + 0x00600000u)
+    {
+        return 0;
+    }
+
+    draw_slot = (uintptr_t*)vtable;
+    current_draw = *draw_slot;
+    if (current_draw == (uintptr_t)arcane_sl_info_draw_hook)
+    {
+        g_sl_info_draw_slot = draw_slot;
+        g_sl_info_draw_hook_installed = 1;
+        return 1;
+    }
+    if (g_sl_info_draw_hook_installed != 0)
+    {
+        return 1;
+    }
+    if (current_draw < exe_base || current_draw > exe_base + 0x00600000u)
+    {
+        return 0;
+    }
+
+    if (!VirtualProtect(draw_slot, sizeof(uintptr_t), PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        return 0;
+    }
+
+    g_sl_info_draw_original = current_draw;
+    g_sl_info_draw_slot = draw_slot;
+    *draw_slot = (uintptr_t)arcane_sl_info_draw_hook;
+    FlushInstructionCache(GetCurrentProcess(), draw_slot, sizeof(uintptr_t));
+    VirtualProtect(draw_slot, sizeof(uintptr_t), old_protect, &old_protect);
+    g_sl_info_draw_hook_installed = 1;
+    return 1;
+}
+
+static void arcane_specialist_build_set_assign_button_text(uintptr_t button, const char* text)
+{
+    uintptr_t exe_base;
+    char* delphi_text;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || button == 0)
+    {
+        return;
+    }
+
+    delphi_text = arcane_make_delphi_string(text != NULL ? text : "");
+    if (delphi_text == NULL)
+    {
+        return;
+    }
+
+    arcane_native_assign_ansi_string(
+        (void*)(exe_base + ARCANE_TEW_ANSI_ASSIGN_RVA),
+        button + 0x100,
+        delphi_text);
+    arcane_free_delphi_string(delphi_text);
+}
+
+static uintptr_t arcane_specialist_build_set_create_button(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint32_t set_index)
+{
+    uintptr_t button;
+    int16_t left;
+    int16_t top;
+    int16_t right;
+    int16_t bottom;
+    uint8_t active;
+
+    if (selector == NULL || selector->parent == 0)
+    {
+        return 0;
+    }
+
+    button = arcane_community_quest_construct_widget(
+        ARCANE_TEW_TEXT_BUTTON_CLASS_RVA,
+        ARCANE_TEW_TEXT_BUTTON_CTOR_RVA,
+        selector->parent);
+    if (button == 0)
+    {
+        return 0;
+    }
+
+    active = selector->active == set_index ? 1 : 0;
+    if (arcane_specialist_build_set_get_tab_bounds(selector, set_index, active, &left, &top, &right, &bottom))
+    {
+        arcane_community_quest_set_bounds(button, left, top, right, bottom);
+    }
+
+    arcane_specialist_build_set_style_button(selector, button, set_index);
+    arcane_specialist_build_set_assign_button_text(button, set_index == 2 ? "2" : "1");
+    *(uint32_t*)(button + 0x60) = set_index;
+    *(uintptr_t*)(button + 0xBC) = (uintptr_t)selector;
+    *(uintptr_t*)(button + 0xB8) =
+        set_index == 2
+            ? (uintptr_t)arcane_specialist_build_set_button_two_click_handler
+            : (uintptr_t)arcane_specialist_build_set_button_one_click_handler;
+    return button;
+}
+
+static void arcane_sync_specialist_build_set_selector(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uint32_t transport_id;
+    uintptr_t previous_parent;
+    ArcaneSpecialistBuildSetSelector* selector;
+
+    if (widget == 0 || !arcane_native_pointer_is_writable_object(widget, ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+    {
+        return;
+    }
+
+    transport_id = *(uint32_t*)(widget + ARCANE_SLINFO_TRANSPORT_ID_OFFSET);
+    if (transport_id == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    selector = arcane_specialist_build_set_selector_for_window(widget);
+    if (selector == NULL)
+    {
+        return;
+    }
+
+    (void)arcane_install_community_quest_shortcut_draw_hook(exe_base);
+    (void)arcane_install_sl_info_draw_hook(widget);
+    previous_parent = selector->parent;
+    selector->parent = arcane_specialist_build_set_root_parent_for_window(widget);
+    if (selector->parent == 0)
+    {
+        return;
+    }
+    if (previous_parent != 0 && previous_parent != selector->parent)
+    {
+        arcane_specialist_build_set_hide_selector_buttons(selector);
+        selector->buttons[0] = 0;
+        selector->buttons[1] = 0;
+    }
+
+    if (selector->transport_id != transport_id)
+    {
+        selector->transport_id = transport_id;
+        if (!arcane_specialist_build_set_try_apply_cached_state(selector, transport_id))
+        {
+            selector->active = 1;
+            selector->second_unlocked = 1;
+        }
+    }
+
+    if (selector->buttons[0] == 0)
+    {
+        selector->buttons[0] = arcane_specialist_build_set_create_button(selector, 1);
+    }
+    if (selector->buttons[1] == 0)
+    {
+        selector->buttons[1] = arcane_specialist_build_set_create_button(selector, 2);
+    }
+
+    arcane_specialist_build_set_update_visual_state(selector);
+}
+
+static void arcane_specialist_build_set_apply_state(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint32_t active_set,
+    int second_unlocked,
+    uint64_t transport_id)
+{
+    if (selector == NULL)
+    {
+        return;
+    }
+
+    selector->active = active_set == 2 ? 2 : 1;
+    selector->second_unlocked = second_unlocked != 0 ? 1 : 0;
+    if (transport_id != 0)
+    {
+        selector->transport_id = transport_id;
+    }
+    arcane_specialist_build_set_update_visual_state(selector);
+}
+
+static uint8_t arcane_specialist_build_set_try_apply_cached_state(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uint64_t transport_id)
+{
+    if (selector == NULL || g_specialist_build_set_cached_state_valid == 0)
+    {
+        return 0;
+    }
+    if (g_specialist_build_set_cached_transport_id != 0 && transport_id != 0 &&
+        g_specialist_build_set_cached_transport_id != transport_id)
+    {
+        return 0;
+    }
+
+    selector->active = g_specialist_build_set_cached_active == 2 ? 2 : 1;
+    selector->second_unlocked = g_specialist_build_set_cached_second_unlocked != 0 ? 1 : 0;
+    if (transport_id != 0)
+    {
+        selector->transport_id = transport_id;
+    }
+    else if (g_specialist_build_set_cached_transport_id != 0)
+    {
+        selector->transport_id = g_specialist_build_set_cached_transport_id;
+    }
+    return 1;
+}
+
+__declspec(dllexport) void arcane_set_specialist_build_set_selector_state(
+    uint32_t active_set,
+    int second_unlocked,
+    uint64_t transport_id)
+{
+    uint32_t index;
+    uint8_t matched;
+
+    matched = 0;
+    g_specialist_build_set_cached_state_valid = 1;
+    g_specialist_build_set_cached_active = active_set == 2 ? 2 : 1;
+    g_specialist_build_set_cached_second_unlocked = second_unlocked != 0 ? 1 : 0;
+    g_specialist_build_set_cached_transport_id = transport_id;
+    for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
+    {
+        ArcaneSpecialistBuildSetSelector* selector;
+
+        selector = &g_specialist_build_set_selectors[index];
+        if (selector->window == 0)
+        {
+            continue;
+        }
+        if (transport_id != 0 && selector->transport_id != 0 &&
+            transport_id != selector->transport_id)
+        {
+            continue;
+        }
+
+        arcane_specialist_build_set_apply_state(
+            selector,
+            active_set,
+            second_unlocked,
+            transport_id);
+        matched = 1;
+    }
+
+    if (matched == 0 && transport_id == 0)
+    {
+        arcane_specialist_build_set_sync_overlay_from_draw();
+    }
 }
 
 static uintptr_t arcane_live_minimap_widget(uintptr_t exe_base)
@@ -8914,6 +9861,386 @@ static void __stdcall arcane_dispatch_status_timer_button_clicked(void)
     }
 }
 
+static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(
+    uint32_t set_index,
+    uintptr_t selector_context)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+
+    __try
+    {
+        selector = arcane_specialist_build_set_selector_from_context(selector_context);
+        if (selector == NULL || selector->transport_id == 0)
+        {
+            return;
+        }
+
+        arcane_specialist_build_set_native_button_clicked(
+            set_index == 2 ? 2 : 1,
+            selector->transport_id);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_capture_sl_info_update_rect(uintptr_t widget)
+{
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+    int32_t width;
+    int32_t height;
+
+    g_sl_info_update_restore_rect = 0;
+    __try
+    {
+        if (widget == 0 || !arcane_native_pointer_is_writable_object(widget, 0x18))
+        {
+            return;
+        }
+
+        if (!arcane_community_quest_read_widget_local_rect(widget, &left, &top, &right, &bottom))
+        {
+            return;
+        }
+
+        width = right - left;
+        height = bottom - top;
+        if (width < ARCANE_SLINFO_MIN_WINDOW_WIDTH || height < ARCANE_SLINFO_MIN_WINDOW_HEIGHT ||
+            width > 1000 || height > 1000)
+        {
+            return;
+        }
+
+        g_sl_info_update_rect_left = (int16_t)left;
+        g_sl_info_update_rect_top = (int16_t)top;
+        g_sl_info_update_rect_right = (int16_t)right;
+        g_sl_info_update_rect_bottom = (int16_t)bottom;
+        g_sl_info_update_restore_rect = 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_sl_info_update_restore_rect = 0;
+    }
+}
+
+static void __stdcall arcane_restore_sl_info_update_rect(uintptr_t widget)
+{
+    __try
+    {
+        if (g_sl_info_update_restore_rect == 0 || widget == 0 ||
+            !arcane_native_pointer_is_writable_object(widget, 0x18))
+        {
+            return;
+        }
+
+        arcane_community_quest_set_bounds(
+            widget,
+            g_sl_info_update_rect_left,
+            g_sl_info_update_rect_top,
+            g_sl_info_update_rect_right,
+            g_sl_info_update_rect_bottom);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+
+    g_sl_info_update_restore_rect = 0;
+}
+
+static uint16_t arcane_sl_info_stock_page_child_offset(uint32_t index)
+{
+    if (index < ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_COUNT)
+    {
+        return (uint16_t)(ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_FIRST_OFFSET + index * 4u);
+    }
+
+    index -= ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_COUNT;
+    return (uint16_t)(ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_FIRST_OFFSET + index * 4u);
+}
+
+static uint8_t arcane_capture_sl_info_page_child_state(
+    uintptr_t exe_base,
+    uintptr_t widget,
+    uint16_t offset,
+    ArcaneSlInfoPageChildState* state)
+{
+    uintptr_t child;
+
+    if (state == NULL)
+    {
+        return 0;
+    }
+
+    state->offset = offset;
+    state->captured = 0;
+    state->visible = 0;
+    state->interactive = 0;
+
+    if (exe_base == 0 || widget == 0 ||
+        !arcane_native_pointer_is_writable_object(widget, (size_t)offset + sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+
+    child = *(uintptr_t*)(widget + offset);
+    if (!arcane_widget_pointer_looks_valid(exe_base, child) ||
+        !arcane_native_pointer_is_writable_object(child, 0x1A))
+    {
+        return 0;
+    }
+
+    state->visible = *(uint8_t*)(child + 0x18) != 0 ? 1 : 0;
+    state->interactive = *(uint8_t*)(child + 0x19) != 0 ? 1 : 0;
+    state->captured = 1;
+    return 1;
+}
+
+static void arcane_refresh_sl_info_point_page(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uintptr_t refresh_fn;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || widget == 0 ||
+        !arcane_native_pointer_is_writable_object(widget, ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+    {
+        return;
+    }
+
+    refresh_fn = exe_base + ARCANE_SLINFO_POINT_PAGE_REFRESH_RVA;
+    if (!arcane_native_pointer_is_executable(refresh_fn))
+    {
+        return;
+    }
+
+    __asm
+    {
+        mov eax, widget
+        call refresh_fn
+    }
+}
+
+static void __stdcall arcane_capture_sl_info_update_stock_page_state(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uint32_t index;
+    uint32_t transport_id;
+    uint8_t captured_any;
+
+    g_sl_info_update_restore_stock_page_state = 0;
+    g_sl_info_update_stock_point_page_visible = 0;
+    g_sl_info_update_stock_page_transport_id = 0;
+    memset(
+        g_sl_info_update_stock_page_children,
+        0,
+        sizeof(g_sl_info_update_stock_page_children));
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || widget == 0 ||
+            !arcane_native_pointer_is_writable_object(
+                widget,
+                ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+        {
+            return;
+        }
+
+        transport_id = *(uint32_t*)(widget + ARCANE_SLINFO_TRANSPORT_ID_OFFSET);
+        if (transport_id == 0)
+        {
+            return;
+        }
+
+        captured_any = 0;
+        for (index = 0; index < ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT; ++index)
+        {
+            uint16_t offset;
+            ArcaneSlInfoPageChildState* state;
+
+            offset = arcane_sl_info_stock_page_child_offset(index);
+            state = &g_sl_info_update_stock_page_children[index];
+            if (arcane_capture_sl_info_page_child_state(exe_base, widget, offset, state))
+            {
+                captured_any = 1;
+                if (offset == ARCANE_SLINFO_STOCK_PAGE_PANEL_CHILD_FIRST_OFFSET &&
+                    state->visible != 0)
+                {
+                    g_sl_info_update_stock_point_page_visible = 1;
+                }
+            }
+        }
+
+        if (captured_any == 0)
+        {
+            return;
+        }
+
+        g_sl_info_update_stock_page_transport_id = transport_id;
+        g_sl_info_update_restore_stock_page_state = 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_sl_info_update_restore_stock_page_state = 0;
+        g_sl_info_update_stock_point_page_visible = 0;
+        g_sl_info_update_stock_page_transport_id = 0;
+    }
+}
+
+static void __stdcall arcane_restore_sl_info_update_stock_page_state(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t index;
+    uint32_t widget_transport_id;
+    uint8_t restore_stock_page_state;
+    uint8_t point_page_visible;
+    uint64_t page_transport_id;
+
+    restore_stock_page_state = g_sl_info_update_restore_stock_page_state;
+    point_page_visible = g_sl_info_update_stock_point_page_visible;
+    page_transport_id = g_sl_info_update_stock_page_transport_id;
+    g_sl_info_update_restore_stock_page_state = 0;
+    g_sl_info_update_stock_point_page_visible = 0;
+    g_sl_info_update_stock_page_transport_id = 0;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (restore_stock_page_state == 0 || exe_base == 0 || widget == 0 ||
+            !arcane_native_pointer_is_writable_object(
+                widget,
+                ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+        {
+            return;
+        }
+
+        widget_transport_id = *(uint32_t*)(widget + ARCANE_SLINFO_TRANSPORT_ID_OFFSET);
+        if (widget_transport_id == 0 || page_transport_id != (uint64_t)widget_transport_id)
+        {
+            return;
+        }
+
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        for (index = 0; index < ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT; ++index)
+        {
+            uintptr_t child;
+            ArcaneSlInfoPageChildState* state;
+
+            state = &g_sl_info_update_stock_page_children[index];
+            if (state->captured == 0 ||
+                !arcane_native_pointer_is_writable_object(
+                    widget,
+                    (size_t)state->offset + sizeof(uintptr_t)))
+            {
+                continue;
+            }
+
+            child = *(uintptr_t*)(widget + state->offset);
+            if (!arcane_widget_pointer_looks_valid(exe_base, child) ||
+                !arcane_native_pointer_is_writable_object(child, 0x1A))
+            {
+                continue;
+            }
+
+            arcane_native_set_widget_visible(set_visible_fn, child, state->visible);
+            arcane_native_set_widget_interactive(child, state->interactive);
+        }
+
+        if (point_page_visible != 0)
+        {
+            arcane_refresh_sl_info_point_page(widget);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_capture_sl_info_update_page_state(uintptr_t widget)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+
+    g_sl_info_update_restore_page_state = 0;
+    __try
+    {
+        selector = arcane_specialist_build_set_selector_for_existing_window(widget);
+        if (selector == NULL || selector->transport_id == 0 ||
+            (selector->active != 1 && selector->active != 2))
+        {
+            return;
+        }
+
+        g_sl_info_update_page_transport_id = selector->transport_id;
+        g_sl_info_update_page_active = selector->active;
+        g_sl_info_update_page_second_unlocked = selector->second_unlocked != 0 ? 1 : 0;
+        g_sl_info_update_restore_page_state = 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_sl_info_update_restore_page_state = 0;
+    }
+}
+
+static void __stdcall arcane_restore_sl_info_update_page_state(uintptr_t widget)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+    uint32_t widget_transport_id;
+    uint8_t restore_page_state;
+    uint64_t page_transport_id;
+    uint32_t page_active;
+    uint8_t page_second_unlocked;
+
+    restore_page_state = g_sl_info_update_restore_page_state;
+    page_transport_id = g_sl_info_update_page_transport_id;
+    page_active = g_sl_info_update_page_active;
+    page_second_unlocked = g_sl_info_update_page_second_unlocked;
+    g_sl_info_update_restore_page_state = 0;
+    __try
+    {
+        if (restore_page_state == 0 || widget == 0 ||
+            !arcane_native_pointer_is_writable_object(
+                widget,
+                ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+        {
+            return;
+        }
+
+        widget_transport_id = *(uint32_t*)(widget + ARCANE_SLINFO_TRANSPORT_ID_OFFSET);
+        if (widget_transport_id == 0 || page_transport_id != (uint64_t)widget_transport_id)
+        {
+            return;
+        }
+
+        selector = arcane_specialist_build_set_selector_for_existing_window(widget);
+        if (selector == NULL || selector->transport_id != page_transport_id)
+        {
+            return;
+        }
+
+        selector->active = page_active == 2 ? 2 : 1;
+        selector->second_unlocked = page_second_unlocked != 0 ? 1 : 0;
+        arcane_specialist_build_set_update_visual_state(selector);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_dispatch_sl_info_updated(uintptr_t widget)
+{
+    __try
+    {
+        arcane_sync_specialist_build_set_selector(widget);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
 static void __stdcall arcane_dispatch_role_name_override(
     uint32_t frame_base,
     uint32_t player_object)
@@ -8921,6 +10248,31 @@ static void __stdcall arcane_dispatch_role_name_override(
     __try
     {
         arcane_apply_role_name_override(frame_base, player_object);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static void __stdcall arcane_dispatch_sl_info_visibility_changed(uintptr_t widget, uint32_t visible)
+{
+    ArcaneSpecialistBuildSetSelector* selector;
+
+    __try
+    {
+        if (widget == 0 || visible != 0)
+        {
+            return;
+        }
+
+        selector = arcane_specialist_build_set_selector_for_existing_window(widget);
+        if (selector == NULL)
+        {
+            return;
+        }
+
+        arcane_specialist_build_set_hide_selector_buttons(selector);
+        selector->last_draw_tick_ms = 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -9227,6 +10579,64 @@ __declspec(naked) void arcane_community_quest_shortcut_draw_hook(void)
     }
 }
 
+__declspec(naked) void arcane_sl_info_draw_hook(void)
+{
+    __asm
+    {
+        push eax
+        call dword ptr [g_sl_info_draw_original]
+        pop eax
+
+        pushad
+        pushfd
+        push eax
+        call arcane_dispatch_sl_info_draw
+        popfd
+        popad
+        ret
+    }
+}
+
+__declspec(naked) void arcane_sl_info_visibility_hook(void)
+{
+    __asm
+    {
+        push ebx
+        push esi
+        mov ebx, edx
+        mov esi, eax
+
+        mov edx, ebx
+        mov eax, esi
+        call dword ptr [g_sl_info_visibility_set_visible_fn]
+
+        test bl, bl
+        jnz visibility_done
+        mov eax, dword ptr [esi + 0xC0]
+        test eax, eax
+        jz visibility_done
+        call dword ptr [g_sl_info_visibility_clear_capture_fn]
+        xor edx, edx
+        mov eax, dword ptr [esi + 0xC0]
+        call dword ptr [g_sl_info_visibility_set_visible_fn]
+        xor edx, edx
+        mov eax, dword ptr [esi + 0xC0]
+        call dword ptr [g_sl_info_visibility_set_active_control_fn]
+
+    visibility_done:
+        pushad
+        pushfd
+        push ebx
+        push esi
+        call arcane_dispatch_sl_info_visibility_changed
+        popfd
+        popad
+        pop esi
+        pop ebx
+        ret
+    }
+}
+
 __declspec(naked) void arcane_community_quest_button_click_handler(void)
 {
     __asm
@@ -9267,6 +10677,40 @@ __declspec(naked) void arcane_status_timer_button_noop_handler(void)
 {
     __asm
     {
+        ret
+    }
+}
+
+__declspec(naked) void arcane_specialist_build_set_button_one_click_handler(void)
+{
+    __asm
+    {
+        mov g_specialist_build_set_click_context, eax
+        pushad
+        pushfd
+        push dword ptr [g_specialist_build_set_click_context]
+        push 1
+        call arcane_dispatch_specialist_build_set_button_clicked
+        popfd
+        popad
+        mov eax, 1
+        ret
+    }
+}
+
+__declspec(naked) void arcane_specialist_build_set_button_two_click_handler(void)
+{
+    __asm
+    {
+        mov g_specialist_build_set_click_context, eax
+        pushad
+        pushfd
+        push dword ptr [g_specialist_build_set_click_context]
+        push 2
+        call arcane_dispatch_specialist_build_set_button_clicked
+        popfd
+        popad
+        mov eax, 1
         ret
     }
 }
@@ -9887,6 +11331,41 @@ __declspec(naked) void arcane_title_window_refresh_call_hook(void)
         pushad
         pushfd
         call arcane_dispatch_title_window_refreshed
+        popfd
+        popad
+        ret
+    }
+}
+
+__declspec(naked) void arcane_sl_info_update_call_hook(void)
+{
+    __asm
+    {
+        mov g_sl_info_update_widget, eax
+
+        pushad
+        pushfd
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_capture_sl_info_update_rect
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_capture_sl_info_update_page_state
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_capture_sl_info_update_stock_page_state
+        popfd
+        popad
+
+        call dword ptr [g_sl_info_update_original]
+
+        pushad
+        pushfd
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_restore_sl_info_update_rect
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_restore_sl_info_update_stock_page_state
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_dispatch_sl_info_updated
+        push dword ptr [g_sl_info_update_widget]
+        call arcane_restore_sl_info_update_page_state
         popfd
         popad
         ret
@@ -10526,6 +12005,61 @@ ArcaneJumpHookHandle* arcane_install_title_window_refresh_hook(void* target)
 
     g_title_window_refresh_original = original;
     return arcane_install_call_hook(target, arcane_title_window_refresh_call_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_sl_info_update_hook(void* target)
+{
+    int32_t relative_address;
+    uintptr_t original;
+
+    if (target == NULL || *(uint8_t*)target != 0xE8)
+    {
+        return NULL;
+    }
+
+    relative_address = *(int32_t*)((uintptr_t)target + 1);
+    original = (uintptr_t)target + 5 + relative_address;
+    if (original == 0)
+    {
+        return NULL;
+    }
+
+    if (g_sl_info_update_original != 0 && g_sl_info_update_original != original)
+    {
+        return NULL;
+    }
+
+    g_sl_info_update_original = original;
+    return arcane_install_call_hook(target, arcane_sl_info_update_call_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_sl_info_visibility_hook(void* target)
+{
+    uintptr_t exe_base;
+    uint8_t* code;
+
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    code = (uint8_t*)target;
+    if (code[0] != 0x53 || code[1] != 0x56 || code[2] != 0x8B || code[3] != 0xDA ||
+        code[4] != 0x8B || code[5] != 0xF0)
+    {
+        return NULL;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return NULL;
+    }
+
+    g_sl_info_visibility_set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    g_sl_info_visibility_clear_capture_fn = exe_base + ARCANE_WIDGET_CLEAR_CAPTURE_RVA;
+    g_sl_info_visibility_set_active_control_fn = exe_base + ARCANE_WIDGET_SET_ACTIVE_CONTROL_RVA;
+    return arcane_install_jump_hook(target, arcane_sl_info_visibility_hook, 6);
 }
 
 ArcaneJumpHookHandle* arcane_install_motion_skill_event_hook(void* target)
