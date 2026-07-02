@@ -85,6 +85,8 @@ static void __stdcall arcane_dispatch_sl_info_visibility_changed(uintptr_t widge
 static uint8_t arcane_specialist_build_set_try_apply_cached_state(
     ArcaneSpecialistBuildSetSelector* selector,
     uint64_t transport_id);
+static uint8_t arcane_specialist_build_set_window_is_live(uintptr_t window);
+static uint8_t arcane_specialist_build_set_button_is_live(uintptr_t button);
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
@@ -573,6 +575,7 @@ static uintptr_t g_sl_info_visibility_set_active_control_fn = 0;
 static uintptr_t g_sl_info_draw_original = 0;
 static uintptr_t* g_sl_info_draw_slot = 0;
 static uint8_t g_sl_info_draw_hook_installed = 0;
+static uintptr_t g_sl_info_window_vtable = 0;
 static ArcaneSpecialistBuildSetSelector g_specialist_build_set_selectors[ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT];
 static uintptr_t g_specialist_build_set_click_context = 0;
 static uint8_t g_specialist_build_set_cached_state_valid = 0;
@@ -4849,11 +4852,19 @@ static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBu
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     for (index = 0; index < 2; ++index)
     {
-        if (selector->buttons[index] != 0)
+        if (selector->buttons[index] == 0)
         {
-            arcane_native_set_widget_visible(set_visible_fn, selector->buttons[index], 0);
-            arcane_native_set_widget_interactive(selector->buttons[index], 0);
+            continue;
         }
+
+        if (!arcane_specialist_build_set_button_is_live(selector->buttons[index]))
+        {
+            selector->buttons[index] = 0;
+            continue;
+        }
+
+        arcane_native_set_widget_visible(set_visible_fn, selector->buttons[index], 0);
+        arcane_native_set_widget_interactive(selector->buttons[index], 0);
     }
 }
 
@@ -4867,9 +4878,52 @@ static uint8_t arcane_specialist_build_set_window_is_valid(uintptr_t window)
     return 1;
 }
 
+/*
+ * Writability alone cannot tell a live slinfo window from a freed block that the heap re-used
+ * (screen teardown on map change / act4 relog frees the whole widget tree while the selector
+ * cache keeps the raw pointers). Require the object to still carry the slinfo class vtable that
+ * was captured when the draw hook was installed; a recycled allocation practically never does.
+ */
+static uint8_t arcane_specialist_build_set_window_is_live(uintptr_t window)
+{
+    if (!arcane_specialist_build_set_window_is_valid(window))
+    {
+        return 0;
+    }
+
+    if (g_sl_info_window_vtable != 0 && *(uintptr_t*)window != g_sl_info_window_vtable)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+/*
+ * Same idea for the selector buttons: only touch them while their click-handler field still
+ * points at our handlers. A freed/re-used allocation fails this identity check, which keeps the
+ * per-frame styling writes from stamping foreign heap blocks (observed as 0x88xxxxxx garbage in
+ * Delphi allocator headers followed by FreeMem access violations during asset loads).
+ */
+static uint8_t arcane_specialist_build_set_button_is_live(uintptr_t button)
+{
+    uintptr_t handler;
+
+    if (button == 0 || !arcane_native_pointer_is_writable_object(button, 0xF8))
+    {
+        return 0;
+    }
+
+    handler = *(uintptr_t*)(button + 0xB8);
+    return handler == (uintptr_t)arcane_specialist_build_set_button_one_click_handler ||
+        handler == (uintptr_t)arcane_specialist_build_set_button_two_click_handler
+        ? 1
+        : 0;
+}
+
 static uint8_t arcane_specialist_build_set_window_is_visible(ArcaneSpecialistBuildSetSelector* selector)
 {
-    if (selector == NULL || !arcane_specialist_build_set_window_is_valid(selector->window))
+    if (selector == NULL || !arcane_specialist_build_set_window_is_live(selector->window))
     {
         return 0;
     }
@@ -5064,8 +5118,9 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fo
             return selector;
         }
 
-        if (selector->window != 0 && !arcane_specialist_build_set_window_is_valid(selector->window))
+        if (selector->window != 0 && !arcane_specialist_build_set_window_is_live(selector->window))
         {
+            arcane_specialist_build_set_hide_selector_buttons(selector);
             arcane_specialist_build_set_reset_selector(selector);
         }
 
@@ -5120,7 +5175,7 @@ static uint8_t arcane_specialist_build_set_get_tab_bounds(
     int16_t size;
 
     if (selector == NULL || left == NULL || top == NULL || right == NULL || bottom == NULL ||
-        set_index == 0 || set_index > 2 || !arcane_specialist_build_set_window_is_valid(selector->window) ||
+        set_index == 0 || set_index > 2 || !arcane_specialist_build_set_window_is_live(selector->window) ||
         selector->parent == 0)
     {
         return 0;
@@ -5299,6 +5354,16 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         return;
     }
 
+    if (selector->window != 0 && !arcane_specialist_build_set_window_is_live(selector->window))
+    {
+        // The slinfo window was freed (screen teardown on map change / act4 relog) while the
+        // selector cache kept the pointer. Hide whichever buttons are still ours and drop the
+        // cache entry instead of styling through dangling pointers every frame.
+        arcane_specialist_build_set_hide_selector_buttons(selector);
+        arcane_specialist_build_set_reset_selector(selector);
+        return;
+    }
+
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     visible = arcane_specialist_build_set_window_is_visible(selector) &&
         arcane_specialist_build_set_window_is_recently_drawn(selector);
@@ -5308,6 +5373,12 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         uint8_t interactive;
 
         button = selector->buttons[index];
+        if (button != 0 && !arcane_specialist_build_set_button_is_live(button))
+        {
+            selector->buttons[index] = 0;
+            button = 0;
+        }
+
         interactive = visible != 0;
 
         arcane_specialist_build_set_update_tab_bounds(selector, index + 1);
@@ -5398,6 +5469,7 @@ static int arcane_install_sl_info_draw_hook(uintptr_t widget)
     {
         g_sl_info_draw_slot = draw_slot;
         g_sl_info_draw_hook_installed = 1;
+        g_sl_info_window_vtable = vtable;
         return 1;
     }
     if (g_sl_info_draw_hook_installed != 0)
@@ -5420,6 +5492,7 @@ static int arcane_install_sl_info_draw_hook(uintptr_t widget)
     FlushInstructionCache(GetCurrentProcess(), draw_slot, sizeof(uintptr_t));
     VirtualProtect(draw_slot, sizeof(uintptr_t), old_protect, &old_protect);
     g_sl_info_draw_hook_installed = 1;
+    g_sl_info_window_vtable = vtable;
     return 1;
 }
 
