@@ -96,6 +96,26 @@ function ConvertTo-CdnFileUrls {
     )
 }
 
+function ConvertTo-CdnVerificationUrls {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$CdnBaseUrl,
+
+        [Parameter(Mandatory=$true)]
+        [string]$RelativePath,
+
+        [string]$FileVersion
+    )
+
+    $baseUrls = @(ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $RelativePath)
+    if ([string]::IsNullOrWhiteSpace($FileVersion)) {
+        return $baseUrls
+    }
+
+    $escapedVersion = [System.Uri]::EscapeDataString($FileVersion)
+    return @($baseUrls + ($baseUrls | ForEach-Object { "$_`?v=$escapedVersion" }))
+}
+
 function Get-Sha256Hex {
     param(
         [Parameter(Mandatory=$true)]
@@ -290,6 +310,17 @@ function Invoke-SelfTest {
         throw "Self-test failed: unexpected CDN URL expansion: $($urls -join ', ')"
     }
 
+    $verifyUrls = @(ConvertTo-CdnVerificationUrls -CdnBaseUrl 'https://cdn.example.com/' -RelativePath 'EWSF.EWS' -FileVersion 'abc123')
+    $expectedVerifyUrls = @(
+        'https://cdn.example.com/EWSF.EWS',
+        'https://cdn.example.com/client/EWSF.EWS',
+        'https://cdn.example.com/EWSF.EWS?v=abc123',
+        'https://cdn.example.com/client/EWSF.EWS?v=abc123'
+    )
+    if (($verifyUrls -join "`n") -ne ($expectedVerifyUrls -join "`n")) {
+        throw "Self-test failed: unexpected CDN verification URL expansion: $($verifyUrls -join ', ')"
+    }
+
     Write-Host 'publish-launcher-update.ps1 self-test passed.'
 }
 
@@ -425,11 +456,11 @@ if (-not $SkipVerify) {
             $expectedVersion = $Version
         }
 
-        $verifyUrls = @(ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path)
+        $fileVersion = $null
         if ($path -ine 'manifest.json' -and $after.ContainsKey($path)) {
-            $fileVersion = [System.Uri]::EscapeDataString($after[$path].Hash)
-            $verifyUrls = @($verifyUrls | ForEach-Object { "$_`?v=$fileVersion" })
+            $fileVersion = $after[$path].Hash
         }
+        $verifyUrls = @(ConvertTo-CdnVerificationUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path -FileVersion $fileVersion)
 
         foreach ($url in $verifyUrls) {
             $result = Verify-CdnFileHash `
