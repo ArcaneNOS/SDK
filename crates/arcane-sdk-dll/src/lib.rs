@@ -7248,6 +7248,8 @@ mod tests {
                 && bridge.contains("arcane_specialist_build_set_try_apply_cached_state")
                 && bridge.contains("arcane_specialist_build_set_selector_for_window")
                 && bridge.contains("arcane_specialist_build_set_selector_from_context")
+                && bridge.contains("click_context_token")
+                && bridge.contains("g_specialist_build_set_next_click_context_token")
                 && bridge.contains("arcane_specialist_build_set_root_parent_for_window")
                 && !bridge.contains("g_specialist_build_set_window")
                 && !bridge.contains("g_specialist_build_set_selector_parent")
@@ -7316,7 +7318,8 @@ mod tests {
                 && bridge.contains("arcane_specialist_build_set_button_two_click_handler")
                 && bridge.contains("arcane_dispatch_specialist_build_set_button_clicked")
                 && bridge.contains("arcane_install_sl_info_update_hook")
-                && bridge.contains("*(uintptr_t*)(button + 0xBC) = (uintptr_t)selector")
+                && bridge.contains("*(uintptr_t*)(button + 0xBC) = selector->click_context_token")
+                && !bridge.contains("*(uintptr_t*)(button + 0xBC) = (uintptr_t)selector")
                 && bridge.contains("selector->transport_id")
                 && !bridge.contains("*(uintptr_t*)(button + 0xEC) = (uintptr_t)selector")
                 && !bridge.contains("*(uintptr_t*)(button + 0xE8) = (uintptr_t)arcane_specialist_build_set_button_noop_handler")
@@ -7411,6 +7414,151 @@ mod tests {
                 && click_one.contains("push dword ptr [g_specialist_build_set_click_context]")
                 && click_one.contains("push 1"),
             "button click hooks must preserve the stock EAX owner/context so each open slinfo uses its own transport id"
+        );
+    }
+
+    #[test]
+    fn specialist_build_set_native_bridge_drops_stale_selectors_without_touching_freed_widgets() {
+        let bridge = include_str!("../native/bridge.c");
+        let update_visual_state = bridge
+            .split("static void arcane_specialist_build_set_update_visual_state(")
+            .nth(1)
+            .expect("selector visual state helper should exist")
+            .split("static void arcane_specialist_build_set_sync_overlay_from_draw")
+            .next()
+            .expect("selector visual state helper should end before global sweep");
+        let visibility_changed = bridge
+            .split("static void __stdcall arcane_dispatch_sl_info_visibility_changed")
+            .nth(1)
+            .expect("slinfo visibility dispatcher should exist")
+            .split("static void __stdcall arcane_dispatch_community_quest_window_closed")
+            .next()
+            .expect("slinfo visibility dispatcher should end before next dispatcher");
+        let drop_selector = bridge
+            .split("static void arcane_specialist_build_set_drop_selector(")
+            .nth(1)
+            .expect("selector drop helper should exist")
+            .split("static void arcane_specialist_build_set_hide_selector_buttons")
+            .next()
+            .expect("selector drop helper should end before button hide helper");
+        let button_live = bridge
+            .split("static uint8_t arcane_specialist_build_set_button_is_live(")
+            .last()
+            .expect("selector button identity guard should exist")
+            .split("static uint8_t arcane_specialist_build_set_window_is_visible")
+            .next()
+            .expect("selector button identity guard should end before visibility helper");
+
+        assert!(
+            bridge.contains("static void arcane_specialist_build_set_drop_selector(")
+                && update_visual_state.contains(
+                    "!arcane_specialist_build_set_window_is_recently_drawn(selector)"
+                )
+                && update_visual_state.contains("arcane_specialist_build_set_drop_selector(selector);")
+                && visibility_changed.contains("arcane_specialist_build_set_drop_selector(selector);"),
+            "stale or hidden slinfo selectors must be dropped instead of repeatedly styling cached widget pointers after the stock window is gone"
+        );
+        let hide_before_reset = drop_selector
+            .find("arcane_specialist_build_set_hide_selector_buttons(selector);")
+            .expect("selector drop helper should hide root-parented buttons before clearing pointers");
+        let reset_after_hide = drop_selector
+            .find("arcane_specialist_build_set_reset_selector(selector);")
+            .expect("selector drop helper should clear cached selector state");
+        assert!(
+            hide_before_reset < reset_after_hide,
+            "dropping a selector must hide live root-parented buttons before losing their widget pointers"
+        );
+        assert!(
+            button_live.contains("ArcaneSpecialistBuildSetSelector* selector")
+                && button_live.contains("*(uintptr_t*)(button + 0x08) != selector->parent")
+                && button_live.contains("selector->click_context_token == 0")
+                && button_live.contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
+            "selector button writes must verify both the parent widget and the stored selector context, not only the click handler address"
+        );
+    }
+
+    #[test]
+    fn specialist_build_set_native_bridge_hardens_click_context_and_widget_reads() {
+        let bridge = include_str!("../native/bridge.c");
+        let selector = bridge
+            .split("typedef struct ArcaneSpecialistBuildSetSelector")
+            .last()
+            .expect("selector struct should exist")
+            .split("} ArcaneSpecialistBuildSetSelector;")
+            .next()
+            .expect("selector struct should end before typedef name");
+        let selector_from_context = bridge
+            .split("static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_from_context(")
+            .last()
+            .expect("selector context resolver should exist")
+            .split("static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_for_existing_window")
+            .next()
+            .expect("selector context resolver should end before existing-window resolver");
+        let create_button = bridge
+            .split("static uintptr_t arcane_specialist_build_set_create_button(")
+            .nth(1)
+            .expect("selector button factory should exist")
+            .split("static void arcane_sync_specialist_build_set_selector")
+            .next()
+            .expect("selector button factory should end before sync helper");
+        let dispatch_click = bridge
+            .split("static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(")
+            .last()
+            .expect("selector click dispatcher should exist")
+            .split("static void __stdcall arcane_capture_sl_info_update_rect")
+            .next()
+            .expect("selector click dispatcher should end before slinfo update helpers");
+        let button_live = bridge
+            .split("static uint8_t arcane_specialist_build_set_button_is_live(")
+            .last()
+            .expect("selector button identity guard should exist")
+            .split("static uint8_t arcane_specialist_build_set_window_is_visible")
+            .next()
+            .expect("selector button identity guard should end before visibility helper");
+        let move_widget_after = bridge
+            .split("static void arcane_specialist_build_set_move_widget_after(")
+            .nth(1)
+            .expect("selector z-order helper should exist")
+            .split("static void arcane_specialist_build_set_sync_button_z_order")
+            .next()
+            .expect("selector z-order helper should end before z-order sync");
+        let read_absolute_rect = bridge
+            .split("static uint8_t arcane_community_quest_read_widget_absolute_rect(")
+            .nth(1)
+            .expect("widget absolute rect reader should exist")
+            .split("static uint8_t arcane_community_quest_read_widget_parent_absolute_origin")
+            .next()
+            .expect("widget absolute rect reader should end before parent origin reader");
+
+        assert!(
+            selector.contains("uintptr_t click_context_token;")
+                && bridge.contains("g_specialist_build_set_next_click_context_token")
+                && selector_from_context.contains(
+                    "g_specialist_build_set_selectors[index].click_context_token == selector_context"
+                )
+                && create_button.contains("*(uintptr_t*)(button + 0xBC) = selector->click_context_token")
+                && !create_button.contains("*(uintptr_t*)(button + 0xBC) = (uintptr_t)selector"),
+            "selector click context must be a generation token, not the reusable selector slot address"
+        );
+        assert!(
+            dispatch_click.contains("selector->transport_id == 0")
+                && dispatch_click.contains("!arcane_specialist_build_set_window_is_live(selector->window)")
+                && dispatch_click.contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)"),
+            "native selector clicks must reject stale, hidden, or no-longer-drawn slinfo windows before sending"
+        );
+        assert!(
+            button_live.contains("selector->click_context_token == 0")
+                && button_live.contains("!arcane_native_pointer_is_writable_object(button, 0x104)")
+                && button_live.contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
+            "button liveness must validate the token and cover every offset the selector styling/text path writes"
+        );
+        assert!(
+            move_widget_after.contains("!arcane_native_pointer_is_writable_object(parent, 0x20)")
+                && move_widget_after.contains("!arcane_native_pointer_is_writable_object(widget, 0x104)")
+                && move_widget_after.contains("!arcane_native_pointer_is_writable_object(anchor, 0x20)")
+                && read_absolute_rect.contains("!arcane_native_pointer_is_writable_object(current, 0x0C)")
+                && read_absolute_rect.contains("!arcane_native_pointer_is_writable_object(parent, 0x0C)"),
+            "selector placement must not dereference parent/widget pointers before checking their memory range"
         );
     }
 

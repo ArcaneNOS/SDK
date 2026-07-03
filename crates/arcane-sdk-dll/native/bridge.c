@@ -86,7 +86,10 @@ static uint8_t arcane_specialist_build_set_try_apply_cached_state(
     ArcaneSpecialistBuildSetSelector* selector,
     uint64_t transport_id);
 static uint8_t arcane_specialist_build_set_window_is_live(uintptr_t window);
-static uint8_t arcane_specialist_build_set_button_is_live(uintptr_t button);
+static uint8_t arcane_specialist_build_set_button_is_live(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uintptr_t button);
+static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBuildSetSelector* selector);
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
@@ -542,6 +545,7 @@ typedef struct ArcaneSpecialistBuildSetSelector
     uintptr_t window;
     uintptr_t parent;
     uintptr_t buttons[2];
+    uintptr_t click_context_token;
     uint64_t transport_id;
     uint32_t active;
     uint32_t last_draw_tick_ms;
@@ -578,6 +582,7 @@ static uint8_t g_sl_info_draw_hook_installed = 0;
 static uintptr_t g_sl_info_window_vtable = 0;
 static ArcaneSpecialistBuildSetSelector g_specialist_build_set_selectors[ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT];
 static uintptr_t g_specialist_build_set_click_context = 0;
+static uintptr_t g_specialist_build_set_next_click_context_token = 1;
 static uint8_t g_specialist_build_set_cached_state_valid = 0;
 static uint32_t g_specialist_build_set_cached_active = 1;
 static uint8_t g_specialist_build_set_cached_second_unlocked = 1;
@@ -1717,7 +1722,8 @@ static uint8_t arcane_community_quest_read_widget_local_rect(
     uint32_t rect_start;
     uint32_t rect_end;
 
-    if (widget == 0 || left == NULL || top == NULL || right == NULL || bottom == NULL)
+    if (widget == 0 || left == NULL || top == NULL || right == NULL || bottom == NULL ||
+        !arcane_native_pointer_is_writable_object(widget, 0x18))
     {
         return 0;
     }
@@ -1760,10 +1766,18 @@ static uint8_t arcane_community_quest_read_widget_absolute_rect(
     width = local_right - local_left;
     height = local_bottom - local_top;
     current = widget;
+    if (!arcane_native_pointer_is_writable_object(current, 0x0C))
+    {
+        return 0;
+    }
     parent = *(uintptr_t*)(current + 0x08);
     depth = 0;
     while (parent != 0 && parent != current && depth < 16)
     {
+        if (!arcane_native_pointer_is_writable_object(parent, 0x0C))
+        {
+            break;
+        }
         if (!arcane_community_quest_read_widget_local_rect(parent, &local_left, &local_top, &local_right, &local_bottom))
         {
             break;
@@ -1801,7 +1815,7 @@ static uint8_t arcane_community_quest_read_widget_parent_absolute_origin(
 
     *left = 0;
     *top = 0;
-    if (widget == 0)
+    if (widget == 0 || !arcane_native_pointer_is_writable_object(widget, 0x0C))
     {
         return 0;
     }
@@ -4832,6 +4846,31 @@ static void arcane_specialist_build_set_reset_selector(ArcaneSpecialistBuildSetS
     selector->second_unlocked = 1;
 }
 
+static uintptr_t arcane_specialist_build_set_allocate_click_context_token(void)
+{
+    uintptr_t token;
+
+    token = g_specialist_build_set_next_click_context_token;
+    if (token == 0)
+    {
+        token = 1;
+    }
+
+    g_specialist_build_set_next_click_context_token = token + 1;
+    if (g_specialist_build_set_next_click_context_token == 0)
+    {
+        g_specialist_build_set_next_click_context_token = 1;
+    }
+
+    return token;
+}
+
+static void arcane_specialist_build_set_drop_selector(ArcaneSpecialistBuildSetSelector* selector)
+{
+    arcane_specialist_build_set_hide_selector_buttons(selector);
+    arcane_specialist_build_set_reset_selector(selector);
+}
+
 static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBuildSetSelector* selector)
 {
     uintptr_t exe_base;
@@ -4857,7 +4896,7 @@ static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBu
             continue;
         }
 
-        if (!arcane_specialist_build_set_button_is_live(selector->buttons[index]))
+        if (!arcane_specialist_build_set_button_is_live(selector, selector->buttons[index]))
         {
             selector->buttons[index] = 0;
             continue;
@@ -4905,11 +4944,20 @@ static uint8_t arcane_specialist_build_set_window_is_live(uintptr_t window)
  * per-frame styling writes from stamping foreign heap blocks (observed as 0x88xxxxxx garbage in
  * Delphi allocator headers followed by FreeMem access violations during asset loads).
  */
-static uint8_t arcane_specialist_build_set_button_is_live(uintptr_t button)
+static uint8_t arcane_specialist_build_set_button_is_live(
+    ArcaneSpecialistBuildSetSelector* selector,
+    uintptr_t button)
 {
     uintptr_t handler;
 
-    if (button == 0 || !arcane_native_pointer_is_writable_object(button, 0xF8))
+    if (selector == NULL || selector->parent == 0 || selector->click_context_token == 0 ||
+        button == 0 || !arcane_native_pointer_is_writable_object(button, 0x104))
+    {
+        return 0;
+    }
+
+    if (*(uintptr_t*)(button + 0x08) != selector->parent ||
+        *(uintptr_t*)(button + 0xBC) != selector->click_context_token)
     {
         return 0;
     }
@@ -4966,6 +5014,9 @@ static void arcane_specialist_build_set_move_widget_after(uintptr_t parent, uint
 
     exe_base = arcane_main_module_base();
     if (exe_base == 0 || parent == 0 || widget == 0 || anchor == 0 ||
+        !arcane_native_pointer_is_writable_object(parent, 0x20) ||
+        !arcane_native_pointer_is_writable_object(widget, 0x104) ||
+        !arcane_native_pointer_is_writable_object(anchor, 0x20) ||
         !arcane_widget_pointer_looks_valid(exe_base, parent) ||
         !arcane_widget_pointer_looks_valid(exe_base, widget) ||
         !arcane_widget_pointer_looks_valid(exe_base, anchor) ||
@@ -5069,7 +5120,8 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fr
 
     for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
     {
-        if ((uintptr_t)&g_specialist_build_set_selectors[index] == selector_context)
+        if (g_specialist_build_set_selectors[index].click_context_token != 0 &&
+            g_specialist_build_set_selectors[index].click_context_token == selector_context)
         {
             return &g_specialist_build_set_selectors[index];
         }
@@ -5151,6 +5203,7 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fo
 
     arcane_specialist_build_set_reset_selector(empty_selector);
     empty_selector->window = window;
+    empty_selector->click_context_token = arcane_specialist_build_set_allocate_click_context_token();
     return empty_selector;
 }
 
@@ -5357,23 +5410,34 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
     if (selector->window != 0 && !arcane_specialist_build_set_window_is_live(selector->window))
     {
         // The slinfo window was freed (screen teardown on map change / act4 relog) while the
-        // selector cache kept the pointer. Hide whichever buttons are still ours and drop the
-        // cache entry instead of styling through dangling pointers every frame.
-        arcane_specialist_build_set_hide_selector_buttons(selector);
-        arcane_specialist_build_set_reset_selector(selector);
+        // selector cache kept the pointer. Drop the cache entry instead of styling through
+        // dangling pointers every frame.
+        arcane_specialist_build_set_drop_selector(selector);
+        return;
+    }
+
+    if (selector->last_draw_tick_ms != 0 &&
+        !arcane_specialist_build_set_window_is_recently_drawn(selector))
+    {
+        arcane_specialist_build_set_drop_selector(selector);
         return;
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     visible = arcane_specialist_build_set_window_is_visible(selector) &&
         arcane_specialist_build_set_window_is_recently_drawn(selector);
+    if (visible == 0)
+    {
+        return;
+    }
+
     for (index = 0; index < 2; ++index)
     {
         uintptr_t button;
         uint8_t interactive;
 
         button = selector->buttons[index];
-        if (button != 0 && !arcane_specialist_build_set_button_is_live(button))
+        if (button != 0 && !arcane_specialist_build_set_button_is_live(selector, button))
         {
             selector->buttons[index] = 0;
             button = 0;
@@ -5406,7 +5470,15 @@ static void arcane_specialist_build_set_sync_overlay_from_draw(void)
         {
             if (g_specialist_build_set_selectors[index].window != 0)
             {
-                arcane_specialist_build_set_update_visual_state(&g_specialist_build_set_selectors[index]);
+                ArcaneSpecialistBuildSetSelector* selector;
+
+                selector = &g_specialist_build_set_selectors[index];
+                if (!arcane_specialist_build_set_window_is_live(selector->window) ||
+                    (selector->last_draw_tick_ms != 0 &&
+                        !arcane_specialist_build_set_window_is_recently_drawn(selector)))
+                {
+                    arcane_specialist_build_set_drop_selector(selector);
+                }
             }
         }
     }
@@ -5554,7 +5626,11 @@ static uintptr_t arcane_specialist_build_set_create_button(
     arcane_specialist_build_set_style_button(selector, button, set_index);
     arcane_specialist_build_set_assign_button_text(button, set_index == 2 ? "2" : "1");
     *(uint32_t*)(button + 0x60) = set_index;
-    *(uintptr_t*)(button + 0xBC) = (uintptr_t)selector;
+    if (selector->click_context_token == 0)
+    {
+        selector->click_context_token = arcane_specialist_build_set_allocate_click_context_token();
+    }
+    *(uintptr_t*)(button + 0xBC) = selector->click_context_token;
     *(uintptr_t*)(button + 0xB8) =
         set_index == 2
             ? (uintptr_t)arcane_specialist_build_set_button_two_click_handler
@@ -9943,7 +10019,9 @@ static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(
     __try
     {
         selector = arcane_specialist_build_set_selector_from_context(selector_context);
-        if (selector == NULL || selector->transport_id == 0)
+        if (selector == NULL || selector->transport_id == 0 ||
+            !arcane_specialist_build_set_window_is_live(selector->window) ||
+            !arcane_specialist_build_set_window_is_recently_drawn(selector))
         {
             return;
         }
@@ -10344,8 +10422,8 @@ static void __stdcall arcane_dispatch_sl_info_visibility_changed(uintptr_t widge
             return;
         }
 
-        arcane_specialist_build_set_hide_selector_buttons(selector);
         selector->last_draw_tick_ms = 0;
+        arcane_specialist_build_set_drop_selector(selector);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
