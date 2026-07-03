@@ -9,7 +9,7 @@ console_enabled = false
 [features.character]
 enabled = true
 role_name_override_enabled = true
-wing_override_enabled = false
+wing_override_enabled = true
 
 [features.connection]
 enabled = true

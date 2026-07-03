@@ -1189,13 +1189,16 @@ mod tests {
     }
 
     #[test]
-    fn embedded_wing_config_keeps_stock_wing_resolution() {
+    fn embedded_wing_config_keeps_blue_iced_onyx_and_stock_golden_resolution() {
         let catalog = WingDisplayCatalog::load_default();
         assert!(catalog.raw_overrides_by_raw_id.is_empty());
-        assert_eq!(catalog.style_override_count(), 0);
         assert_eq!(catalog.resolve(1210), None);
+        assert_eq!(catalog.style_override_count(), 20);
+        assert_eq!(catalog.resolve_pre(101, 1), Some(7000));
+        assert_eq!(catalog.resolve_pre(101, 2), Some(7000));
+        assert_eq!(catalog.resolve_pre(101, 15), Some(7009));
+        assert_eq!(catalog.resolve_pre(101, 20), Some(7009));
         assert_eq!(catalog.resolve_pre(11, 15), None);
-        assert_eq!(catalog.resolve_pre(101, 15), None);
     }
 
     #[test]
