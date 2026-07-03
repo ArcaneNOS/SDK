@@ -425,7 +425,13 @@ if (-not $SkipVerify) {
             $expectedVersion = $Version
         }
 
-        foreach ($url in @(ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path)) {
+        $verifyUrls = @(ConvertTo-CdnFileUrls -CdnBaseUrl $CdnBaseUrl -RelativePath $path)
+        if ($path -ine 'manifest.json' -and $after.ContainsKey($path)) {
+            $fileVersion = [System.Uri]::EscapeDataString($after[$path].Hash)
+            $verifyUrls = @($verifyUrls | ForEach-Object { "$_`?v=$fileVersion" })
+        }
+
+        foreach ($url in $verifyUrls) {
             $result = Verify-CdnFileHash `
                 -Url $url `
                 -LocalPath $localPath `

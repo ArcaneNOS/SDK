@@ -1189,38 +1189,13 @@ mod tests {
     }
 
     #[test]
-    fn embedded_wing_config_pins_golden_wings_to_confirmed_effect_ids() {
+    fn embedded_wing_config_keeps_stock_wing_resolution() {
         let catalog = WingDisplayCatalog::load_default();
-        let expected = [
-            (1, 7156),
-            (2, 7156),
-            (3, 7157),
-            (4, 7157),
-            (5, 7158),
-            (6, 7158),
-            (7, 7159),
-            (8, 7159),
-            (9, 7160),
-            (10, 7160),
-            (11, 7161),
-            (12, 7162),
-            (13, 7163),
-            (14, 7164),
-            (15, 7165),
-            (16, 7165),
-            (17, 7165),
-            (18, 7165),
-            (19, 7165),
-            (20, 7165),
-        ];
-
-        for (level, effect_id) in expected {
-            assert_eq!(
-                catalog.resolve_pre(11, level),
-                Some(effect_id),
-                "Golden Wings level {level} must resolve to the Ghidra-confirmed style 11 effect"
-            );
-        }
+        assert!(catalog.raw_overrides_by_raw_id.is_empty());
+        assert_eq!(catalog.style_override_count(), 0);
+        assert_eq!(catalog.resolve(1210), None);
+        assert_eq!(catalog.resolve_pre(11, 15), None);
+        assert_eq!(catalog.resolve_pre(101, 15), None);
     }
 
     #[test]
