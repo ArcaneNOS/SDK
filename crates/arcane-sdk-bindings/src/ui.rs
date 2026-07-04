@@ -36,10 +36,6 @@ const ANCELLOAN_SKILL_BAR_HIDDEN_BORDER: WidgetBorder = WidgetBorder {
 const COMPANION_SKILL_SLOT_WIDGETS_OFFSET: usize = 0xCC;
 const TNT_QUICK_SLOT_ITEM_COPY_OFFSET: usize = 0xB0;
 const TNT_QUICK_SLOT_ITEM_COPY_DWORDS: usize = 8;
-const TNT_QUICK_SLOT_ACTION_POINTER_OFFSET: usize = 0x08;
-const TNT_QUICK_SLOT_RECORD_KIND_OFFSET: usize = 0x10;
-const TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET: usize = 0x1A;
-const TNT_QUICK_SLOT_SKILL_KIND: u16 = 5;
 const MAIN_SHORTCUT_EDIT_LABEL_LINE_COUNT: usize = 30;
 const MAIN_SHORTCUT_LABEL_INSET_X: i16 = 5;
 const MAIN_SHORTCUT_LABEL_INSET_Y: i16 = 5;
@@ -1384,9 +1380,6 @@ impl CompanionSkillBarBindings {
             if !active {
                 self.clear_inactive_companion_skill_slot(child)?;
             }
-            if label_mode == CompanionSkillLabelMode::CompositeTextLines && active {
-                self.repair_active_partner_skill_slot(child)?;
-            }
             self.set_visible_if_changed(child, true)?;
             self.set_handling_click_if_changed(child, active)?;
             match label_mode {
@@ -1430,55 +1423,6 @@ impl CompanionSkillBarBindings {
                 label_mode == CompanionSkillLabelMode::CompositeTextLines,
             )?;
             self.set_handling_click_if_changed(child, false)?;
-        }
-
-        Some(())
-    }
-
-    fn repair_active_partner_skill_slot(&self, skill_slot: usize) -> Option<()> {
-        if !self.is_widget_like(skill_slot) {
-            return None;
-        }
-
-        let record = self
-            .client
-            .try_read_value::<usize>(skill_slot + TNT_QUICK_SLOT_ITEM_COPY_OFFSET)?;
-        if record == 0 {
-            return Some(());
-        }
-
-        let kind = self
-            .client
-            .try_read_value::<u16>(record + TNT_QUICK_SLOT_RECORD_KIND_OFFSET)?;
-        let record_action_kind = self
-            .client
-            .try_read_value::<u16>(record + TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET)?;
-        if kind == TNT_QUICK_SLOT_SKILL_KIND && record_action_kind == 0 {
-            unsafe {
-                self.client.write_value::<u16>(
-                    record + TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET,
-                    TNT_QUICK_SLOT_SKILL_KIND,
-                );
-            }
-        }
-
-        let action = self
-            .client
-            .try_read_value::<usize>(record + TNT_QUICK_SLOT_ACTION_POINTER_OFFSET)?;
-        if action == 0 {
-            return Some(());
-        }
-
-        let action_kind = self
-            .client
-            .try_read_value::<u16>(action + TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET)?;
-        if kind == TNT_QUICK_SLOT_SKILL_KIND && action_kind != TNT_QUICK_SLOT_SKILL_KIND {
-            unsafe {
-                self.client.write_value::<u16>(
-                    action + TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET,
-                    TNT_QUICK_SLOT_SKILL_KIND,
-                );
-            }
         }
 
         Some(())
@@ -2109,6 +2053,21 @@ mod companion_skill_bar_tests {
     }
 
     #[test]
+    fn companion_skill_bar_merge_never_dereferences_encoded_quickslot_copy_pointer() {
+        let production_source = production_source();
+
+        assert!(
+            !production_source.contains("fn repair_active_partner_skill_slot"),
+            "Ghidra shows stock FUN_00627a48 passes slot + 0xB0 to FUN_0072f2b8, which XOR-decrypts the pointer before dereferencing it; SDK code must not read/write through that encoded value directly",
+        );
+        assert!(
+            !production_source
+                .contains("try_read_value::<usize>(skill_slot + TNT_QUICK_SLOT_ITEM_COPY_OFFSET)"),
+            "slot + 0xB0 is an encoded quickslot-copy pointer, not a stable plain pointer for SDK dereference",
+        );
+    }
+
+    #[test]
     fn companion_skill_bar_merge_preserves_live_base_partner_skill_slots() {
         let production_source = production_source();
         let slot_sync = production_source
@@ -2128,39 +2087,6 @@ mod companion_skill_bar_tests {
         assert!(
             slot_sync.contains("let active = active_slots.get(index).copied().unwrap_or(false);"),
             "packet-derived slot state must be the single source of truth so pski replaces old SP slots and dpski clears removed partners"
-        );
-    }
-
-    #[test]
-    fn companion_skill_bar_merge_repairs_no_sp_partner_quickslot_action_kind() {
-        let production_source = production_source();
-        let slot_sync = production_source
-            .split("for (index, child) in skill_slots.into_iter().enumerate()")
-            .nth(1)
-            .and_then(|tail| tail.split("for (index, child) in label_slots").next())
-            .expect("companion skill slot sync loop should exist");
-
-        assert!(
-            production_source.contains("TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET: usize = 0x1A"),
-            "live no-SP partner pski records draw as skill icons but their action structure can keep a non-skill kind, which prevents the stock u_ps callback"
-        );
-        assert!(
-            production_source.contains("TNT_QUICK_SLOT_ACTION_POINTER_OFFSET: usize = 0x08"),
-            "FUN_0072f2b8 passes the action pointer stored at quickslot record + 0x08 into FUN_0072db90"
-        );
-        assert!(
-            production_source.contains("fn repair_active_partner_skill_slot"),
-            "active partner cells need a targeted record repair after stock pski refreshes the quickslot copies"
-        );
-        assert!(
-            production_source.contains("record + TNT_QUICK_SLOT_ACTION_POINTER_OFFSET")
-                && production_source.contains("action + TNT_QUICK_SLOT_PARTNER_ACTION_KIND_OFFSET"),
-            "repairing only the copied quickslot record is visual-only; the stock click path checks the pointed action structure"
-        );
-        assert!(
-            slot_sync
-                .contains("if label_mode == CompanionSkillLabelMode::CompositeTextLines && active"),
-            "only active partner skill cells should get the no-SP partner action-kind repair"
         );
     }
 
