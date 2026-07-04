@@ -7451,16 +7451,19 @@ mod tests {
 
         assert!(
             bridge.contains("static void arcane_specialist_build_set_drop_selector(")
-                && update_visual_state.contains(
-                    "!arcane_specialist_build_set_window_is_recently_drawn(selector)"
-                )
-                && update_visual_state.contains("arcane_specialist_build_set_drop_selector(selector);")
-                && visibility_changed.contains("arcane_specialist_build_set_drop_selector(selector);"),
+                && update_visual_state
+                    .contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)")
+                && update_visual_state
+                    .contains("arcane_specialist_build_set_drop_selector(selector);")
+                && visibility_changed
+                    .contains("arcane_specialist_build_set_drop_selector(selector);"),
             "stale or hidden slinfo selectors must be dropped instead of repeatedly styling cached widget pointers after the stock window is gone"
         );
         let hide_before_reset = drop_selector
             .find("arcane_specialist_build_set_hide_selector_buttons(selector);")
-            .expect("selector drop helper should hide root-parented buttons before clearing pointers");
+            .expect(
+                "selector drop helper should hide root-parented buttons before clearing pointers",
+            );
         let reset_after_hide = drop_selector
             .find("arcane_specialist_build_set_reset_selector(selector);")
             .expect("selector drop helper should clear cached selector state");
@@ -7472,7 +7475,8 @@ mod tests {
             button_live.contains("ArcaneSpecialistBuildSetSelector* selector")
                 && button_live.contains("*(uintptr_t*)(button + 0x08) != selector->parent")
                 && button_live.contains("selector->click_context_token == 0")
-                && button_live.contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
+                && button_live
+                    .contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
             "selector button writes must verify both the parent widget and the stored selector context, not only the click handler address"
         );
     }
@@ -7542,22 +7546,29 @@ mod tests {
         );
         assert!(
             dispatch_click.contains("selector->transport_id == 0")
-                && dispatch_click.contains("!arcane_specialist_build_set_window_is_live(selector->window)")
-                && dispatch_click.contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)"),
+                && dispatch_click
+                    .contains("!arcane_specialist_build_set_window_is_live(selector->window)")
+                && dispatch_click
+                    .contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)"),
             "native selector clicks must reject stale, hidden, or no-longer-drawn slinfo windows before sending"
         );
         assert!(
             button_live.contains("selector->click_context_token == 0")
                 && button_live.contains("!arcane_native_pointer_is_writable_object(button, 0x104)")
-                && button_live.contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
+                && button_live
+                    .contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
             "button liveness must validate the token and cover every offset the selector styling/text path writes"
         );
         assert!(
             move_widget_after.contains("!arcane_native_pointer_is_writable_object(parent, 0x20)")
-                && move_widget_after.contains("!arcane_native_pointer_is_writable_object(widget, 0x104)")
-                && move_widget_after.contains("!arcane_native_pointer_is_writable_object(anchor, 0x20)")
-                && read_absolute_rect.contains("!arcane_native_pointer_is_writable_object(current, 0x0C)")
-                && read_absolute_rect.contains("!arcane_native_pointer_is_writable_object(parent, 0x0C)"),
+                && move_widget_after
+                    .contains("!arcane_native_pointer_is_writable_object(widget, 0x104)")
+                && move_widget_after
+                    .contains("!arcane_native_pointer_is_writable_object(anchor, 0x20)")
+                && read_absolute_rect
+                    .contains("!arcane_native_pointer_is_writable_object(current, 0x0C)")
+                && read_absolute_rect
+                    .contains("!arcane_native_pointer_is_writable_object(parent, 0x0C)"),
             "selector placement must not dereference parent/widget pointers before checking their memory range"
         );
     }
@@ -9501,6 +9512,68 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn native_widget_validation_rejects_sentinel_pointers_before_deref() {
+        let bridge_source = include_str!("../native/bridge.c");
+        let validator = bridge_source
+            .split("static int arcane_widget_pointer_looks_valid")
+            .nth(1)
+            .and_then(|section| section.split("static int arcane_widget_is_visible").next())
+            .expect("widget pointer validator should exist");
+
+        assert!(
+            validator.contains("widget < 0x10000u"),
+            "widget validator must reject low sentinel pointers like 0x1 before reading the vtable",
+        );
+        assert!(
+            validator.contains("arcane_native_pointer_is_writable_object(widget, 0x1A)"),
+            "widget validator must prove the widget object range is mapped before reading native fields",
+        );
+        assert!(
+            validator.contains("__except (EXCEPTION_EXECUTE_HANDLER)"),
+            "widget validator must fail closed if the client frees or invalidates a native widget mid-sync",
+        );
+    }
+
+    #[test]
+    fn bottom_owner_button_creation_uses_guarded_native_slot_reads() {
+        let bridge_source = include_str!("../native/bridge.c");
+        let community_creation = bridge_source
+            .split("static uintptr_t arcane_create_community_quest_button")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static int arcane_try_create_community_quest_button")
+                    .next()
+            })
+            .expect("community quest button creation should exist");
+        let status_creation = bridge_source
+            .split("static uintptr_t arcane_create_status_timer_button")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static int arcane_try_create_status_timer_button")
+                    .next()
+            })
+            .expect("status timer button creation should exist");
+
+        assert!(
+            bridge_source.contains("static uintptr_t arcane_community_quest_bottom_owner_battle_pass_button")
+                && bridge_source.contains("arcane_native_pointer_is_writable_object(\n            bottom_button_owner,\n            ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET + sizeof(uintptr_t))"),
+            "bottom-owner BP slot reads must validate the high owner offset before dereferencing it",
+        );
+        assert!(
+            community_creation.contains("arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner)")
+                && !community_creation.contains("*(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET)"),
+            "community quest button creation must not directly dereference the bottom-owner BP slot",
+        );
+        assert!(
+            status_creation.contains("arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner)")
+                && !status_creation.contains("*(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET)"),
+            "status timer button creation must not directly dereference the bottom-owner BP slot",
+        );
+    }
+
+    #[test]
     fn qnaml_prompt_icons_are_repositioned_above_event_timer_when_it_exists() {
         let bridge_source = include_str!("../native/bridge.c");
         let prompt_positioning = bridge_source
@@ -9525,9 +9598,10 @@ preferred_base_address = 0x00400000
         );
         assert!(
             prompt_positioning.contains("anchor_button = g_status_timer_button;")
-                && prompt_positioning.contains("*(uint8_t*)(anchor_button + 0x18) == 0")
-                && prompt_positioning
-                    .contains("*(uintptr_t*)(anchor_button + 0x08) != battle_pass_parent")
+                && prompt_positioning.contains("!arcane_widget_is_visible(anchor_button)")
+                && prompt_positioning.contains(
+                    "arcane_widget_parent_if_valid(exe_base, anchor_button) != battle_pass_parent"
+                )
                 && prompt_positioning.contains("anchor_button = battle_pass_button;"),
             "qnaml prompt strip should anchor above the event timer button when available and fall back to BP otherwise",
         );

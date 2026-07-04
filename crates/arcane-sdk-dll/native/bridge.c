@@ -3221,21 +3221,32 @@ static int arcane_widget_pointer_looks_valid(uintptr_t exe_base, uintptr_t widge
     int16_t right;
     int16_t bottom;
 
-    if (exe_base == 0 || widget == 0)
+    if (exe_base == 0 || widget < 0x10000u)
+    {
+        return 0;
+    }
+    if (!arcane_native_pointer_is_writable_object(widget, 0x1A))
     {
         return 0;
     }
 
-    vtable = *(uintptr_t*)widget;
-    if (vtable < exe_base || vtable > exe_base + 0x00600000u)
+    __try
+    {
+        vtable = *(uintptr_t*)widget;
+        if (vtable < exe_base || vtable > exe_base + 0x00600000u)
+        {
+            return 0;
+        }
+
+        left = *(int16_t*)(widget + 0x10);
+        top = *(int16_t*)(widget + 0x12);
+        right = *(int16_t*)(widget + 0x14);
+        bottom = *(int16_t*)(widget + 0x16);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return 0;
     }
-
-    left = *(int16_t*)(widget + 0x10);
-    top = *(int16_t*)(widget + 0x12);
-    right = *(int16_t*)(widget + 0x14);
-    bottom = *(int16_t*)(widget + 0x16);
     if (right < left || bottom < top)
     {
         return 0;
@@ -3246,7 +3257,44 @@ static int arcane_widget_pointer_looks_valid(uintptr_t exe_base, uintptr_t widge
 
 static int arcane_widget_is_visible(uintptr_t widget)
 {
-    return widget != 0 && *(uint8_t*)(widget + 0x18) != 0 ? 1 : 0;
+    uint8_t visible;
+
+    if (widget < 0x10000u || !arcane_native_pointer_is_writable_object(widget, 0x19))
+    {
+        return 0;
+    }
+
+    __try
+    {
+        visible = *(uint8_t*)(widget + 0x18);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    return visible != 0 ? 1 : 0;
+}
+
+static uintptr_t arcane_widget_parent_if_valid(uintptr_t exe_base, uintptr_t widget)
+{
+    uintptr_t parent_widget;
+
+    if (!arcane_widget_pointer_looks_valid(exe_base, widget))
+    {
+        return 0;
+    }
+
+    __try
+    {
+        parent_widget = *(uintptr_t*)(widget + 0x08);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    return arcane_widget_pointer_looks_valid(exe_base, parent_widget) ? parent_widget : 0;
 }
 
 static int arcane_community_quest_root_widget_looks_valid(uintptr_t exe_base, uintptr_t root_widget)
@@ -3286,12 +3334,11 @@ static uintptr_t arcane_community_quest_visible_owner_for_widget(
         return 0;
     }
 
-    parent_widget = *(uintptr_t*)(widget + 0x08);
-    if (arcane_widget_pointer_looks_valid(exe_base, parent_widget))
+    parent_widget = arcane_widget_parent_if_valid(exe_base, widget);
+    if (parent_widget != 0)
     {
-        grand_parent_widget = *(uintptr_t*)(parent_widget + 0x08);
-        if (arcane_widget_pointer_looks_valid(exe_base, grand_parent_widget) &&
-            arcane_widget_is_visible(grand_parent_widget))
+        grand_parent_widget = arcane_widget_parent_if_valid(exe_base, parent_widget);
+        if (grand_parent_widget != 0 && arcane_widget_is_visible(grand_parent_widget))
         {
             return grand_parent_widget;
         }
@@ -3378,6 +3425,60 @@ static int arcane_community_quest_anchor_button_looks_valid(
     uintptr_t root_widget,
     uintptr_t button);
 
+static uintptr_t arcane_community_quest_bottom_owner_battle_pass_button(
+    uintptr_t exe_base,
+    uintptr_t bottom_button_owner)
+{
+    uintptr_t battle_pass_button;
+
+    if (!arcane_widget_pointer_looks_valid(exe_base, bottom_button_owner) ||
+        !arcane_native_pointer_is_writable_object(
+            bottom_button_owner,
+            ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET + sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+
+    __try
+    {
+        battle_pass_button =
+            *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    return arcane_widget_pointer_looks_valid(exe_base, battle_pass_button) ? battle_pass_button : 0;
+}
+
+static uintptr_t arcane_community_quest_bottom_owner_qnaml_prompt_strip(
+    uintptr_t exe_base,
+    uintptr_t bottom_button_owner)
+{
+    uintptr_t prompt_strip;
+
+    if (!arcane_widget_pointer_looks_valid(exe_base, bottom_button_owner) ||
+        !arcane_native_pointer_is_writable_object(
+            bottom_button_owner,
+            ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET + sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+
+    __try
+    {
+        prompt_strip =
+            *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    return arcane_widget_pointer_looks_valid(exe_base, prompt_strip) ? prompt_strip : 0;
+}
+
 static uintptr_t arcane_community_quest_live_bottom_button_owner(uintptr_t exe_base)
 {
     uintptr_t bottom_button_owner;
@@ -3395,15 +3496,14 @@ static uintptr_t arcane_community_quest_live_bottom_button_owner(uintptr_t exe_b
         return 0;
     }
 
-    battle_pass_button =
-        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET);
-    if (!arcane_widget_pointer_looks_valid(exe_base, battle_pass_button))
+    battle_pass_button = arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner);
+    if (battle_pass_button == 0)
     {
         return 0;
     }
 
-    root_widget = *(uintptr_t*)(battle_pass_button + 0x08);
-    if (!arcane_widget_pointer_looks_valid(exe_base, root_widget))
+    root_widget = arcane_widget_parent_if_valid(exe_base, battle_pass_button);
+    if (root_widget == 0)
     {
         return 0;
     }
@@ -3429,9 +3529,12 @@ static int arcane_community_quest_qnaml_prompt_visible(uintptr_t exe_base)
         return 0;
     }
 
-    prompt_strip =
-        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
-    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_strip))
+    prompt_strip = arcane_community_quest_bottom_owner_qnaml_prompt_strip(exe_base, bottom_button_owner);
+    if (prompt_strip == 0 ||
+        !arcane_native_pointer_is_writable_object(
+            prompt_strip,
+            ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET +
+                ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT * sizeof(uintptr_t)))
     {
         return 0;
     }
@@ -3485,15 +3588,18 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
         return;
     }
 
-    prompt_strip =
-        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
-    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_strip))
+    prompt_strip = arcane_community_quest_bottom_owner_qnaml_prompt_strip(exe_base, bottom_button_owner);
+    if (prompt_strip == 0 ||
+        !arcane_native_pointer_is_writable_object(
+            prompt_strip,
+            ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET +
+                ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT * sizeof(uintptr_t)))
     {
         return;
     }
 
-    prompt_parent = *(uintptr_t*)(prompt_strip + 0x08);
-    battle_pass_parent = *(uintptr_t*)(battle_pass_button + 0x08);
+    prompt_parent = arcane_widget_parent_if_valid(exe_base, prompt_strip);
+    battle_pass_parent = arcane_widget_parent_if_valid(exe_base, battle_pass_button);
     if (prompt_parent != battle_pass_parent)
     {
         return;
@@ -3510,8 +3616,8 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
 
     anchor_button = g_status_timer_button;
     if (!arcane_widget_pointer_looks_valid(exe_base, anchor_button) ||
-        *(uint8_t*)(anchor_button + 0x18) == 0 ||
-        *(uintptr_t*)(anchor_button + 0x08) != battle_pass_parent)
+        !arcane_widget_is_visible(anchor_button) ||
+        arcane_widget_parent_if_valid(exe_base, anchor_button) != battle_pass_parent)
     {
         anchor_button = battle_pass_button;
     }
@@ -3523,7 +3629,7 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
         prompt_button = *(uintptr_t*)(
             prompt_strip + ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET + button_index * sizeof(uintptr_t));
         if (!arcane_widget_pointer_looks_valid(exe_base, prompt_button) ||
-            *(uint8_t*)(prompt_button + 0x18) == 0)
+            !arcane_widget_is_visible(prompt_button))
         {
             continue;
         }
@@ -3717,7 +3823,8 @@ static int arcane_community_quest_button_should_be_visible(
     uintptr_t exe_base,
     uintptr_t battle_pass_button)
 {
-    if (battle_pass_button == 0 || *(uint8_t*)(battle_pass_button + 0x18) == 0)
+    if (!arcane_widget_pointer_looks_valid(exe_base, battle_pass_button) ||
+        !arcane_widget_is_visible(battle_pass_button))
     {
         return 0;
     }
@@ -3746,7 +3853,7 @@ static int arcane_community_quest_anchor_button_looks_valid(
     {
         return 0;
     }
-    if (root_widget != 0 && *(uintptr_t*)(button + 0x08) != root_widget)
+    if (root_widget != 0 && arcane_widget_parent_if_valid(exe_base, button) != root_widget)
     {
         return 0;
     }
@@ -3764,7 +3871,7 @@ static int arcane_community_quest_anchor_button_looks_valid(
         return 0;
     }
 
-    return *(uint8_t*)(button + 0x18) != 0 ? 1 : 0;
+    return arcane_widget_is_visible(button);
 }
 
 static uintptr_t arcane_community_quest_live_battle_pass_button(
@@ -3778,11 +3885,10 @@ static uintptr_t arcane_community_quest_live_battle_pass_button(
     bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
     if (bottom_button_owner != 0)
     {
-        battle_pass_button =
-            *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET);
+        battle_pass_button = arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner);
         if (arcane_community_quest_anchor_button_looks_valid(
                 exe_base,
-                *(uintptr_t*)(battle_pass_button + 0x08),
+                arcane_widget_parent_if_valid(exe_base, battle_pass_button),
                 battle_pass_button))
         {
             return battle_pass_button;
@@ -3871,8 +3977,8 @@ static uintptr_t arcane_community_quest_button_parent_widget(
 
     if (arcane_widget_pointer_looks_valid(exe_base, anchor_button))
     {
-        parent_widget = *(uintptr_t*)(anchor_button + 0x08);
-        if (arcane_widget_pointer_looks_valid(exe_base, parent_widget))
+        parent_widget = arcane_widget_parent_if_valid(exe_base, anchor_button);
+        if (parent_widget != 0)
         {
             return parent_widget;
         }
@@ -3895,8 +4001,8 @@ static uintptr_t arcane_community_quest_shortcut_button_parent_widget(
 
     if (arcane_widget_pointer_looks_valid(exe_base, anchor_button))
     {
-        parent_widget = *(uintptr_t*)(anchor_button + 0x08);
-        if (arcane_widget_pointer_looks_valid(exe_base, parent_widget))
+        parent_widget = arcane_widget_parent_if_valid(exe_base, anchor_button);
+        if (parent_widget != 0)
         {
             return parent_widget;
         }
@@ -8986,6 +9092,8 @@ static uintptr_t arcane_create_community_quest_button(
     uintptr_t set_secondary_image_fn;
     uintptr_t button;
     uintptr_t bottom_button_owner;
+    uintptr_t bottom_owner_battle_pass_button;
+    uintptr_t bottom_owner_parent_widget;
     uintptr_t shortcut_widget;
     uintptr_t descriptor;
     uint32_t rect[2];
@@ -9018,10 +9126,18 @@ static uintptr_t arcane_create_community_quest_button(
     bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
     if (bottom_button_owner != 0)
     {
-        battle_pass_button =
-            *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET);
-        parent_widget = *(uintptr_t*)(battle_pass_button + 0x08);
-        root_widget = parent_widget;
+        bottom_owner_battle_pass_button =
+            arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner);
+        if (bottom_owner_battle_pass_button != 0)
+        {
+            bottom_owner_parent_widget = arcane_widget_parent_if_valid(exe_base, bottom_owner_battle_pass_button);
+            if (bottom_owner_parent_widget != 0)
+            {
+                battle_pass_button = bottom_owner_battle_pass_button;
+                parent_widget = bottom_owner_parent_widget;
+                root_widget = bottom_owner_parent_widget;
+            }
+        }
     }
 
     if (battle_pass_button == 0 || !arcane_community_quest_anchor_button_looks_valid(exe_base, parent_widget, battle_pass_button))
@@ -9036,7 +9152,7 @@ static uintptr_t arcane_create_community_quest_button(
     {
         return 0;
     }
-    if (parent_widget == 0 || *(uintptr_t*)(battle_pass_button + 0x08) != parent_widget)
+    if (parent_widget == 0 || arcane_widget_parent_if_valid(exe_base, battle_pass_button) != parent_widget)
     {
         parent_widget = arcane_community_quest_shortcut_button_parent_widget(exe_base, root_widget, battle_pass_button);
     }
@@ -9049,7 +9165,7 @@ static uintptr_t arcane_create_community_quest_button(
     using_bottom_button_layer =
         bottom_button_owner != 0 &&
                 battle_pass_button ==
-                    *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET)
+                    arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner)
             ? 1
             : 0;
     using_shortcut_layer = using_bottom_button_layer == 0 && shortcut_widget != 0 && parent_widget == shortcut_widget ? 1 : 0;
@@ -9485,6 +9601,8 @@ static uintptr_t arcane_create_status_timer_button(
     uintptr_t set_secondary_image_fn;
     uintptr_t button;
     uintptr_t bottom_button_owner;
+    uintptr_t bottom_owner_battle_pass_button;
+    uintptr_t bottom_owner_parent_widget;
     uintptr_t shortcut_widget;
     uintptr_t descriptor;
     uint32_t rect[2];
@@ -9516,10 +9634,18 @@ static uintptr_t arcane_create_status_timer_button(
     bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
     if (bottom_button_owner != 0)
     {
-        battle_pass_button =
-            *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET);
-        parent_widget = *(uintptr_t*)(battle_pass_button + 0x08);
-        root_widget = parent_widget;
+        bottom_owner_battle_pass_button =
+            arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner);
+        if (bottom_owner_battle_pass_button != 0)
+        {
+            bottom_owner_parent_widget = arcane_widget_parent_if_valid(exe_base, bottom_owner_battle_pass_button);
+            if (bottom_owner_parent_widget != 0)
+            {
+                battle_pass_button = bottom_owner_battle_pass_button;
+                parent_widget = bottom_owner_parent_widget;
+                root_widget = bottom_owner_parent_widget;
+            }
+        }
     }
 
     if (battle_pass_button == 0 || !arcane_community_quest_anchor_button_looks_valid(exe_base, parent_widget, battle_pass_button))
@@ -9534,7 +9660,7 @@ static uintptr_t arcane_create_status_timer_button(
     {
         return 0;
     }
-    if (parent_widget == 0 || *(uintptr_t*)(battle_pass_button + 0x08) != parent_widget)
+    if (parent_widget == 0 || arcane_widget_parent_if_valid(exe_base, battle_pass_button) != parent_widget)
     {
         parent_widget = arcane_community_quest_shortcut_button_parent_widget(exe_base, root_widget, battle_pass_button);
     }
@@ -9547,7 +9673,7 @@ static uintptr_t arcane_create_status_timer_button(
     using_bottom_button_layer =
         bottom_button_owner != 0 &&
                 battle_pass_button ==
-                    *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET)
+                    arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner)
             ? 1
             : 0;
     using_shortcut_layer = using_bottom_button_layer == 0 && shortcut_widget != 0 && parent_widget == shortcut_widget ? 1 : 0;
