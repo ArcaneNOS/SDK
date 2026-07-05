@@ -80,6 +80,15 @@ const COMMUNITY_QUEST_BUTTON_CREATE_HOOK_LEN: u32 = 9;
 const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
 const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;
 const PLAYER_ROLE_ICON_DRAW_HOOK_LEN: u32 = 7;
+const DRAGON_FAIRY_RENDER_KEY: u32 = 0x4FB09103;
+const DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY: u32 = 0x4FB09155;
+const DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY: u32 = 0x4FB091D7;
+const DRAGON_FAIRY_REQUIRED_VISUAL_ASSETS: [(&str, u32); 4] = [
+    ("NStgeData.NOS", DRAGON_FAIRY_RENDER_KEY),
+    ("NStgeData.NOS", DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY),
+    ("NStpeData03.NOS", DRAGON_FAIRY_RENDER_KEY),
+    ("NStpeData05.NOS", DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY),
+];
 const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
     ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
 const ROLE_PLAYER_VISUAL_ROLE_OFFSET: usize = 0x20C;
@@ -3135,6 +3144,7 @@ unsafe extern "C" {
     fn arcane_install_hit_visual_update_guard_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_fairy_visual_setup_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_title_window_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -3316,6 +3326,13 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_fairy_visual_setup(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_fairy_visual_setup_hook(target) };
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("failed installing fairy visual setup hook at {target:p}"))?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_motion_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_motion_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -3481,6 +3498,7 @@ struct NativeHooks {
     _space_target_candidate_filter: Option<InstalledJumpHook>,
     _target_apply_block: Option<InstalledJumpHook>,
     _hit_visual_update_guard: Option<InstalledJumpHook>,
+    _fairy_visual_setup: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _title_window_ctor: Option<InstalledJumpHook>,
@@ -5150,6 +5168,70 @@ fn install_companion_skill_bar_layout_hooks(
     Ok(hooks)
 }
 
+fn nt_data_archive_contains_entry_id(path: &Path, entry_id: u32) -> bool {
+    const NT_DATA_HEADER_SIZE: usize = 0x15;
+    const NT_DATA_ENTRY_SIZE: usize = 0x08;
+    const NT_DATA_ENTRY_COUNT_OFFSET: usize = 0x10;
+
+    let Ok(data) = std::fs::read(path) else {
+        return false;
+    };
+    if data.len() < NT_DATA_HEADER_SIZE || !data.starts_with(b"NT Data") {
+        return false;
+    }
+
+    let count = u32::from_le_bytes([
+        data[NT_DATA_ENTRY_COUNT_OFFSET],
+        data[NT_DATA_ENTRY_COUNT_OFFSET + 1],
+        data[NT_DATA_ENTRY_COUNT_OFFSET + 2],
+        data[NT_DATA_ENTRY_COUNT_OFFSET + 3],
+    ]) as usize;
+    let Some(entry_table_bytes) = count.checked_mul(NT_DATA_ENTRY_SIZE) else {
+        return false;
+    };
+    let Some(table_size) = NT_DATA_HEADER_SIZE.checked_add(entry_table_bytes) else {
+        return false;
+    };
+    if table_size > data.len() {
+        return false;
+    }
+
+    for index in 0..count {
+        let cursor = NT_DATA_HEADER_SIZE + index * NT_DATA_ENTRY_SIZE;
+        let current_id = u32::from_le_bytes([
+            data[cursor],
+            data[cursor + 1],
+            data[cursor + 2],
+            data[cursor + 3],
+        ]);
+        if current_id == entry_id {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn missing_dragon_fairy_visual_assets_in_client_dir(client_dir: &Path) -> Vec<String> {
+    let data_dir = client_dir.join("NostaleData");
+    DRAGON_FAIRY_REQUIRED_VISUAL_ASSETS
+        .iter()
+        .filter_map(|(archive, entry_id)| {
+            let path = data_dir.join(archive);
+            if nt_data_archive_contains_entry_id(&path, *entry_id) {
+                None
+            } else {
+                Some(format!("{archive}:0x{entry_id:08X}"))
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn dragon_fairy_visual_assets_available_in_client_dir(client_dir: &Path) -> bool {
+    missing_dragon_fairy_visual_assets_in_client_dir(client_dir).is_empty()
+}
+
 fn install_native_hooks(
     client: &VerifiedClient,
     install_packet_hooks: bool,
@@ -5293,6 +5375,44 @@ fn install_native_hooks(
         None => {
             log::warn!(
                 "Hit visual update guard hook unavailable: manifest is missing HitVisualUpdate"
+            );
+            None
+        }
+    };
+
+    let fairy_visual_setup = match client.resolve_symbol("FairyVisualSetupCallsite") {
+        Some(target) => {
+            let missing_assets = client
+                .executable()
+                .path
+                .parent()
+                .map(missing_dragon_fairy_visual_assets_in_client_dir)
+                .unwrap_or_else(|| vec!["NostaleData:<unknown client directory>".to_owned()]);
+            if !missing_assets.is_empty() {
+                log::warn!(
+                    "Arcane dragon fairy visual hook disabled at 0x{target:08X}: missing {}",
+                    missing_assets.join(", ")
+                );
+                None
+            } else {
+                match unsafe { InstalledJumpHook::install_fairy_visual_setup(target as *mut c_void) }
+                {
+                    Ok(hook) => {
+                        log::warn!("Arcane dragon fairy visual hook installed at 0x{target:08X}");
+                        Some(hook)
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Arcane dragon fairy visual hook unavailable at 0x{target:08X}: {error:#}"
+                        );
+                        None
+                    }
+                }
+            }
+        }
+        None => {
+            log::warn!(
+                "Arcane dragon fairy visual hook unavailable: manifest is missing FairyVisualSetupCallsite"
             );
             None
         }
@@ -5858,6 +5978,7 @@ fn install_native_hooks(
         _space_target_candidate_filter: space_target_candidate_filter,
         _target_apply_block: target_apply_block,
         _hit_visual_update_guard: hit_visual_update_guard,
+        _fairy_visual_setup: fairy_visual_setup,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _title_window_ctor: title_window_ctor,
@@ -7680,6 +7801,135 @@ mod tests {
     }
 
     #[test]
+    fn arcane_dragon_fairy_visual_uses_custom_render_key_after_stock_setup() {
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+        let production = include_str!("../src/lib.rs");
+
+        assert!(
+            manifest.contains("[symbols.FairyVisualSetupCallsite]")
+                && manifest.contains("resolved_va = 0x005A4836"),
+            "manifest must expose the FUN_005A4700 default visual setup callsite proven from the pairy path"
+        );
+        assert!(
+            bridge.contains("ARCANE_DRAGON_FAIRY_CUSTOM_VISUAL_ID 67")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID 66")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_RENDER_KEY 0x4FB09103u"),
+            "bridge must keep the custom item id while reusing the proven stock visual/movement id"
+        );
+        assert!(
+            bridge.contains("__declspec(naked) void arcane_fairy_visual_setup_call_hook(void)")
+                && bridge.contains("arcane_install_fairy_visual_setup_hook"),
+            "SDK must install a call hook that preserves the stock FUN_005A3C20 setup"
+        );
+        assert!(
+            bridge.contains("call dword ptr [g_fairy_visual_setup_original]")
+                && bridge.contains("call arcane_apply_dragon_fairy_visual")
+                && bridge.contains("*visual_id = ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID")
+                && bridge.contains("*main_key = ARCANE_DRAGON_FAIRY_RENDER_KEY")
+                && bridge.contains("*scale_bits = ARCANE_DRAGON_FAIRY_SCALE_BITS")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_SCALE_BITS 0x3FC00000u")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_LIGHT_TEXTURE_KEY 0x4FB05455u")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY 0x4FB09155u")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_LIGHT_GEOMETRY_KEY 0x4FB001D7u")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY 0x4FB091D7u")
+                && bridge.contains("*effect_front = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY")
+                && bridge.contains("*effect_back = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY")
+                && !bridge.contains("ARCANE_DRAGON_FAIRY_ORBIT_SPEED_BITS")
+                && !bridge.contains("*orbit_speed_bits =")
+                && !bridge.contains("*vertical_scale_bits =")
+                && !bridge.contains("*phase_index =")
+                && !bridge.contains("*movement_mode =")
+                && !bridge.contains("mov dword ptr [eax + 0x4C], 0FFFFFFFFh")
+                && !bridge.contains("mov dword ptr [eax + 0x50], 0FFFFFFFFh"),
+            "hook must call the original setup, keep the stock fire fairy movement fields, then replace only the body and fire aura assets"
+        );
+        assert!(
+            production.contains("install_fairy_visual_setup")
+                && production.contains("FairyVisualSetupCallsite")
+                && production.contains("missing_dragon_fairy_visual_assets_in_client_dir"),
+            "Rust installer must keep the fairy visual hook under manifest, fingerprint, and live-asset control"
+        );
+    }
+
+    fn write_test_nt_data_archive(path: &Path, ids: &[u32]) {
+        let mut data = vec![0u8; 0x15 + ids.len() * 8];
+        let payload_offset = data.len() as u32;
+        data[0..7].copy_from_slice(b"NT Data");
+        data[0x10..0x14].copy_from_slice(&(ids.len() as u32).to_le_bytes());
+        for (index, id) in ids.iter().enumerate() {
+            let cursor = 0x15 + index * 8;
+            data[cursor..cursor + 4].copy_from_slice(&id.to_le_bytes());
+            data[cursor + 4..cursor + 8].copy_from_slice(&payload_offset.to_le_bytes());
+        }
+        std::fs::write(path, data).expect("test archive write");
+    }
+
+    #[test]
+    fn nt_data_archive_checker_accepts_real_client_header_layout() {
+        let root = std::env::temp_dir().join(format!(
+            "arcane-real-ntdata-header-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("test dir create");
+        let archive_path = root.join("NStgeData.NOS");
+        let ids = [DRAGON_FAIRY_RENDER_KEY];
+        let mut data = vec![0u8; 0x15 + ids.len() * 8];
+        let payload_offset = data.len() as u32;
+        data[0..7].copy_from_slice(b"NT Data");
+        data[0x10..0x14].copy_from_slice(&(ids.len() as u32).to_le_bytes());
+        for (index, id) in ids.iter().enumerate() {
+            let cursor = 0x15 + index * 8;
+            data[cursor..cursor + 4].copy_from_slice(&id.to_le_bytes());
+            data[cursor + 4..cursor + 8].copy_from_slice(&payload_offset.to_le_bytes());
+        }
+        std::fs::write(&archive_path, data).expect("test archive write");
+
+        assert!(
+            nt_data_archive_contains_entry_id(&archive_path, DRAGON_FAIRY_RENDER_KEY),
+            "real client NT Data archives put the entry table immediately after the 0x15-byte header"
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn dragon_fairy_visual_hook_requires_live_custom_render_records() {
+        let root = std::env::temp_dir().join(format!(
+            "arcane-dragon-fairy-assets-{}",
+            std::process::id()
+        ));
+        let data_dir = root.join("NostaleData");
+        std::fs::create_dir_all(&data_dir).expect("test data dir create");
+
+        write_test_nt_data_archive(
+            &data_dir.join("NStgeData.NOS"),
+            &[
+                DRAGON_FAIRY_RENDER_KEY,
+                DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY,
+            ],
+        );
+        write_test_nt_data_archive(&data_dir.join("NStpeData03.NOS"), &[DRAGON_FAIRY_RENDER_KEY]);
+        write_test_nt_data_archive(
+            &data_dir.join("NStpeData05.NOS"),
+            &[DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY],
+        );
+
+        assert!(
+            dragon_fairy_visual_assets_available_in_client_dir(&root),
+            "all custom render records present should allow the hook"
+        );
+
+        write_test_nt_data_archive(&data_dir.join("NStpeData05.NOS"), &[]);
+        assert!(
+            !dragon_fairy_visual_assets_available_in_client_dir(&root),
+            "missing custom light texture record must disable the hook"
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn guard_talk_npc_req_is_only_built_for_internal_monster_targets() {
         clear_guard_talkable_ids();
         handle_guard_talkable_packet("arc_gtalk 1234 1");
@@ -9100,7 +9350,10 @@ preferred_base_address = 0x00400000
         assert_eq!(loaded.manifest.fingerprint.sha256, "LOCAL");
         assert_eq!(loaded_path.as_ref(), Some(&manifest_path));
         #[cfg(debug_assertions)]
-        assert!(loaded.source.ends_with("manifests\\client.toml"));
+        assert!(
+            loaded.source.ends_with("manifests\\client.toml")
+                || loaded.source.ends_with("manifests/client.toml")
+        );
 
         std::fs::remove_dir_all(&module_dir).ok();
     }
@@ -9642,6 +9895,34 @@ preferred_base_address = 0x00400000
             status_creation.contains("arcane_community_quest_bottom_owner_battle_pass_button(exe_base, bottom_button_owner)")
                 && !status_creation.contains("*(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_BATTLE_PASS_BUTTON_OFFSET)"),
             "status timer button creation must not directly dereference the bottom-owner BP slot",
+        );
+    }
+
+    #[test]
+    fn status_timer_button_sync_rejects_stale_cached_widget_before_stock_calls() {
+        let bridge_source = include_str!("../native/bridge.c");
+        let sync = bridge_source
+            .split("__declspec(dllexport) int arcane_try_sync_status_timer_button_bounds")
+            .nth(1)
+            .and_then(|section| section.split("static void __stdcall arcane_dispatch_community_quest_button_create").next())
+            .expect("status timer sync function should exist");
+
+        assert!(
+            bridge_source.contains("static void arcane_status_timer_clear_button_cache(void)")
+                && bridge_source.contains("static int arcane_status_timer_cached_button_is_live(uintptr_t exe_base)")
+                && bridge_source.contains("static int arcane_status_timer_hide_cached_button(uintptr_t exe_base)"),
+            "status timer cached button lifecycle needs explicit live-widget validation helpers",
+        );
+        assert!(
+            sync.contains("if (!arcane_status_timer_cached_button_is_live(exe_base))")
+                && sync.contains("button = g_status_timer_button;"),
+            "status timer sync must validate the cached native button before reusing it",
+        );
+        assert!(
+            sync.contains("arcane_status_timer_hide_cached_button(exe_base)")
+                && !sync.contains("mov eax, g_status_timer_button")
+                && !sync.contains("*(uint32_t*)(g_status_timer_button + 0x10)"),
+            "status timer sync must not call stock SetVisible or read bounds through a stale global button pointer",
         );
     }
 

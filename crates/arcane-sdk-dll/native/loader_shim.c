@@ -15,6 +15,7 @@ typedef DWORD (WINAPI *arcane_backend_thread_proc_fn)(LPVOID param);
 
 static HMODULE g_shim_module = NULL;
 static HMODULE g_backend_module = NULL;
+static HMODULE g_backend_lifetime_module = NULL;
 static arcane_process_attach_fn g_backend_process_attach = NULL;
 static arcane_lifecycle_fn g_backend_on_show = NULL;
 static arcane_lifecycle_fn g_backend_on_free = NULL;
@@ -540,6 +541,13 @@ static void arcane_free_impl(void)
                 {
                     arcane_console_log("loader_shim: backend worker thread created");
                     CloseHandle(thread_handle);
+                    if (g_backend_lifetime_module == NULL)
+                    {
+                        GetModuleHandleExA(
+                            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            (LPCSTR)g_backend_thread_proc,
+                            &g_backend_lifetime_module);
+                    }
                     FreeLibrary(g_backend_module);
                     g_backend_module = NULL;
                     g_backend_process_attach = NULL;

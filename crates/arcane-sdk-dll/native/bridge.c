@@ -66,6 +66,7 @@ void arcane_family_reward_fxp_active_state_hook(void);
 void arcane_minimap_selector_refresh_call_hook(void);
 void arcane_companion_partner_position_call_hook(void);
 void arcane_companion_pet_position_call_hook(void);
+void arcane_fairy_visual_setup_call_hook(void);
 __declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
 static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
@@ -94,6 +95,7 @@ static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
 static void __stdcall arcane_dispatch_title_favorite_clicked(void);
+static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual);
 static void __cdecl arcane_dispatch_title_window_refreshing(void* widget);
 static void __stdcall arcane_dispatch_title_window_refreshed(void);
 static void __cdecl arcane_dispatch_title_window_created(void* widget);
@@ -426,11 +428,20 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_GOLD_EATER_SPIN_TOP 146
 #define ARCANE_GOLD_EATER_SPIN_RIGHT 276
 #define ARCANE_GOLD_EATER_SPIN_BOTTOM 274
+#define ARCANE_DRAGON_FAIRY_CUSTOM_VISUAL_ID 67
+#define ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID 66
+#define ARCANE_DRAGON_FAIRY_RENDER_KEY 0x4FB09103u
+#define ARCANE_DRAGON_FAIRY_SCALE_BITS 0x3FC00000u
+#define ARCANE_DRAGON_FAIRY_LIGHT_TEXTURE_KEY 0x4FB05455u
+#define ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY 0x4FB09155u
+#define ARCANE_DRAGON_FAIRY_LIGHT_GEOMETRY_KEY 0x4FB001D7u
+#define ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY 0x4FB091D7u
 static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
 static uintptr_t g_target_apply_continue = 0;
 static uintptr_t g_hit_visual_update_continue = 0;
+static uintptr_t g_fairy_visual_setup_original = 0;
 static uintptr_t g_motion_dispatch_original = 0;
 static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
@@ -9704,6 +9715,59 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
     }
 }
 
+static void arcane_status_timer_clear_button_cache(void)
+{
+    g_status_timer_button = 0;
+    g_status_timer_button_root = 0;
+    g_status_timer_battle_pass_button = 0;
+}
+
+static int arcane_status_timer_cached_button_is_live(uintptr_t exe_base)
+{
+    uintptr_t parent_widget;
+
+    if (g_status_timer_button == 0)
+    {
+        return 0;
+    }
+    if (!arcane_widget_pointer_looks_valid(exe_base, g_status_timer_button))
+    {
+        return 0;
+    }
+    if (g_status_timer_button_root == 0 ||
+        !arcane_widget_pointer_looks_valid(exe_base, g_status_timer_button_root))
+    {
+        return 0;
+    }
+
+    parent_widget = arcane_widget_parent_if_valid(exe_base, g_status_timer_button);
+    return parent_widget == g_status_timer_button_root ? 1 : 0;
+}
+
+static int arcane_status_timer_hide_cached_button(uintptr_t exe_base)
+{
+    uintptr_t button;
+
+    if (!arcane_status_timer_cached_button_is_live(exe_base))
+    {
+        arcane_status_timer_clear_button_cache();
+        return 0;
+    }
+
+    button = g_status_timer_button;
+    __try
+    {
+        arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, button, 0);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_status_timer_clear_button_cache();
+        return 0;
+    }
+
+    return 1;
+}
+
 static uintptr_t arcane_create_status_timer_button(
     uintptr_t root_widget,
     uintptr_t parent_widget,
@@ -9795,7 +9859,7 @@ static uintptr_t arcane_create_status_timer_button(
     using_shortcut_layer = using_bottom_button_layer == 0 && shortcut_widget != 0 && parent_widget == shortcut_widget ? 1 : 0;
     button_size = using_shortcut_layer != 0 ? ARCANE_COMMUNITY_QUEST_SHORTCUT_BUTTON_SIZE : ARCANE_COMMUNITY_QUEST_BUTTON_SIZE;
 
-    if (g_status_timer_button != 0 && g_status_timer_button_root == parent_widget)
+    if (arcane_status_timer_cached_button_is_live(exe_base) && g_status_timer_button_root == parent_widget)
     {
         if (battle_pass_button != 0)
         {
@@ -9809,9 +9873,8 @@ static uintptr_t arcane_create_status_timer_button(
     }
     if (g_status_timer_button != 0)
     {
-        arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, g_status_timer_button, 0);
-        g_status_timer_button = 0;
-        g_status_timer_button_root = 0;
+        (void)arcane_status_timer_hide_cached_button(exe_base);
+        arcane_status_timer_clear_button_cache();
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
@@ -9944,7 +10007,6 @@ static uintptr_t arcane_create_status_timer_button(
 __declspec(dllexport) int arcane_set_status_timer_button_creation_enabled(int enabled)
 {
     uintptr_t exe_base;
-    uintptr_t set_visible_fn;
 
     __try
     {
@@ -9960,13 +10022,7 @@ __declspec(dllexport) int arcane_set_status_timer_button_creation_enabled(int en
             return 1;
         }
 
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        __asm
-        {
-            xor dl, dl
-            mov eax, g_status_timer_button
-            call set_visible_fn
-        }
+        (void)arcane_status_timer_hide_cached_button(exe_base);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -9978,7 +10034,7 @@ __declspec(dllexport) int arcane_set_status_timer_button_creation_enabled(int en
 __declspec(dllexport) int arcane_set_status_timer_button_visible(int visible)
 {
     uintptr_t exe_base;
-    uintptr_t set_visible_fn;
+    uintptr_t button;
 
     __try
     {
@@ -9987,17 +10043,21 @@ __declspec(dllexport) int arcane_set_status_timer_button_visible(int visible)
         {
             return 0;
         }
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        __asm
+        if (!arcane_status_timer_cached_button_is_live(exe_base))
         {
-            mov dl, byte ptr visible
-            mov eax, g_status_timer_button
-            call set_visible_fn
+            arcane_status_timer_clear_button_cache();
+            return 0;
         }
+        button = g_status_timer_button;
+        arcane_native_set_widget_visible(
+            exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA,
+            button,
+            visible != 0 ? 1 : 0);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        arcane_status_timer_clear_button_cache();
         return 0;
     }
 }
@@ -10021,13 +10081,11 @@ __declspec(dllexport) int arcane_try_create_status_timer_button_from_live_ui(voi
             return 0;
         }
 
-        if (g_status_timer_button != 0 &&
-            arcane_widget_pointer_looks_valid(exe_base, g_status_timer_button_root))
+        if (arcane_status_timer_cached_button_is_live(exe_base))
         {
             return 1;
         }
-        g_status_timer_button = 0;
-        g_status_timer_button_root = 0;
+        arcane_status_timer_clear_button_cache();
 
         root_widget = arcane_community_quest_live_root_widget(exe_base);
         if (root_widget == 0)
@@ -10056,7 +10114,7 @@ __declspec(dllexport) int arcane_try_sync_status_timer_button_bounds(void)
     uintptr_t parent_widget;
     uintptr_t shortcut_widget;
     uintptr_t battle_pass_button;
-    uintptr_t set_visible_fn;
+    uintptr_t button;
     uint32_t rect[2];
     int32_t button_size;
     int32_t button_visible;
@@ -10068,12 +10126,17 @@ __declspec(dllexport) int arcane_try_sync_status_timer_button_bounds(void)
         {
             return 0;
         }
-        if (g_status_timer_button_creation_enabled == 0)
+        if (!arcane_status_timer_cached_button_is_live(exe_base))
         {
-            arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, g_status_timer_button, 0);
+            arcane_status_timer_clear_button_cache();
             return 0;
         }
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        button = g_status_timer_button;
+        if (g_status_timer_button_creation_enabled == 0)
+        {
+            (void)arcane_status_timer_hide_cached_button(exe_base);
+            return 0;
+        }
 
         root_widget = arcane_community_quest_live_root_widget(exe_base);
         if (root_widget == 0)
@@ -10084,12 +10147,7 @@ __declspec(dllexport) int arcane_try_sync_status_timer_button_bounds(void)
         battle_pass_button = arcane_community_quest_live_battle_pass_button(exe_base, g_status_timer_button_root);
         if (battle_pass_button == 0)
         {
-            __asm
-            {
-                xor dl, dl
-                mov eax, g_status_timer_button
-                call set_visible_fn
-            }
+            (void)arcane_status_timer_hide_cached_button(exe_base);
             return 0;
         }
 
@@ -10100,26 +10158,15 @@ __declspec(dllexport) int arcane_try_sync_status_timer_button_bounds(void)
         }
         if (parent_widget != g_status_timer_button_root)
         {
-            __asm
-            {
-                xor dl, dl
-                mov eax, g_status_timer_button
-                call set_visible_fn
-            }
-            g_status_timer_button = 0;
-            g_status_timer_button_root = 0;
+            (void)arcane_status_timer_hide_cached_button(exe_base);
+            arcane_status_timer_clear_button_cache();
             return arcane_create_status_timer_button(root_widget, parent_widget, battle_pass_button) != 0 ? 1 : 0;
         }
 
         button_visible = arcane_community_quest_button_should_be_visible(exe_base, battle_pass_button);
         if (button_visible == 0)
         {
-            __asm
-            {
-                xor dl, dl
-                mov eax, g_status_timer_button
-                call set_visible_fn
-            }
+            (void)arcane_status_timer_hide_cached_button(exe_base);
             return 1;
         }
 
@@ -10133,46 +10180,38 @@ __declspec(dllexport) int arcane_try_sync_status_timer_button_bounds(void)
                 rect,
                 button_size))
         {
-            __asm
-            {
-                xor dl, dl
-                mov eax, g_status_timer_button
-                call set_visible_fn
-            }
+            (void)arcane_status_timer_hide_cached_button(exe_base);
             return 0;
         }
         arcane_community_quest_expand_parent_for_child_rect(parent_widget, rect);
 
-        if (*(uint32_t*)(g_status_timer_button + 0x10) == rect[0] &&
-            *(uint32_t*)(g_status_timer_button + 0x14) == rect[1])
+        if (*(uint32_t*)(button + 0x10) == rect[0] &&
+            *(uint32_t*)(button + 0x14) == rect[1])
         {
-            __asm
-            {
-                mov dl, byte ptr button_visible
-                mov eax, g_status_timer_button
-                call set_visible_fn
-            }
+            arcane_native_set_widget_visible(
+                exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA,
+                button,
+                (uint8_t)button_visible);
             return 1;
         }
 
         arcane_community_quest_set_bounds(
-            g_status_timer_button,
+            button,
             (int16_t)(rect[0] & 0xFFFFu),
             (int16_t)(rect[0] >> 16),
             (int16_t)(rect[1] & 0xFFFFu),
             (int16_t)(rect[1] >> 16));
 
-        __asm
-        {
-            mov dl, byte ptr button_visible
-            mov eax, g_status_timer_button
-            call set_visible_fn
-        }
+        arcane_native_set_widget_visible(
+            exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA,
+            button,
+            (uint8_t)button_visible);
 
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        arcane_status_timer_clear_button_cache();
         return 0;
     }
 }
@@ -11547,6 +11586,74 @@ __declspec(naked) void arcane_hit_visual_update_guard_hook(void)
     }
 }
 
+static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual)
+{
+    uint32_t* visual_id;
+    uint32_t* main_key;
+    uint32_t* scale_bits;
+    uint32_t* effect_front;
+    uint32_t* effect_back;
+    uint32_t* color;
+
+    if (visual == 0)
+    {
+        return;
+    }
+
+    visual_id = (uint32_t*)(visual + 0x78);
+    main_key = (uint32_t*)(visual + 0x44);
+    scale_bits = (uint32_t*)(visual + 0x48);
+    effect_front = (uint32_t*)(visual + 0x4C);
+    effect_back = (uint32_t*)(visual + 0x50);
+    color = (uint32_t*)(visual + 0x74);
+
+    *visual_id = ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID;
+    *main_key = ARCANE_DRAGON_FAIRY_RENDER_KEY;
+    *scale_bits = ARCANE_DRAGON_FAIRY_SCALE_BITS;
+    *effect_front = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY;
+    *effect_back = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY;
+    *color = 0xFFFFFFFFu;
+}
+
+__declspec(naked) void arcane_fairy_visual_setup_call_hook(void)
+{
+    __asm
+    {
+        push ebp
+        mov ebp, esp
+        push ebx
+        push esi
+        push edi
+        sub esp, 8
+
+        mov dword ptr [ebp - 0x10], eax
+        mov eax, dword ptr [ebp + 0x10]
+        mov dword ptr [ebp - 0x14], eax
+
+        push dword ptr [ebp + 0x14]
+        push dword ptr [ebp + 0x10]
+        push dword ptr [ebp + 0x0C]
+        push dword ptr [ebp + 0x08]
+        mov eax, dword ptr [ebp - 0x10]
+        call dword ptr [g_fairy_visual_setup_original]
+
+        cmp dword ptr [ebp - 0x14], ARCANE_DRAGON_FAIRY_CUSTOM_VISUAL_ID
+        jne arcane_fairy_visual_setup_done
+
+        mov eax, dword ptr [ebp - 0x10]
+        push eax
+        call arcane_apply_dragon_fairy_visual
+
+    arcane_fairy_visual_setup_done:
+        add esp, 8
+        pop edi
+        pop esi
+        pop ebx
+        pop ebp
+        ret 0x10
+    }
+}
+
 __declspec(naked) void arcane_motion_dispatch_hook(void)
 {
     __asm
@@ -12317,6 +12424,39 @@ ArcaneJumpHookHandle* arcane_install_hit_visual_update_guard_hook(void* target)
 
     g_hit_visual_update_continue = (uintptr_t)target + 6;
     return arcane_install_jump_hook(target, arcane_hit_visual_update_guard_hook, 6);
+}
+
+ArcaneJumpHookHandle* arcane_install_fairy_visual_setup_hook(void* target)
+{
+    uint8_t* code;
+    int32_t relative_address;
+    uintptr_t original;
+
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    code = (uint8_t*)target;
+    if (code[0] != 0xE8)
+    {
+        return NULL;
+    }
+
+    relative_address = *(int32_t*)(code + 1);
+    original = (uintptr_t)target + 5 + relative_address;
+    if (original == 0)
+    {
+        return NULL;
+    }
+
+    if (g_fairy_visual_setup_original != 0 && g_fairy_visual_setup_original != original)
+    {
+        return NULL;
+    }
+
+    g_fairy_visual_setup_original = original;
+    return arcane_install_call_hook(target, arcane_fairy_visual_setup_call_hook, 5);
 }
 
 ArcaneJumpHookHandle* arcane_install_key_bind_release_hook(void* target, void* callsite_target)

@@ -896,6 +896,26 @@ fn fd_set_contains(set: &FD_SET, socket: SOCKET) -> bool {
         .any(|&candidate| candidate == socket)
 }
 
+fn legacy_loopback_send(
+    original_send: SendFn,
+    socket: SOCKET,
+    buffer: windows_sys::core::PCSTR,
+    len: i32,
+    flags: SEND_RECV_FLAGS,
+) -> i32 {
+    unsafe { original_send(socket, buffer, len, flags) }
+}
+
+fn legacy_loopback_recv(
+    original_recv: RecvFn,
+    socket: SOCKET,
+    buffer: windows_sys::core::PSTR,
+    len: i32,
+    flags: SEND_RECV_FLAGS,
+) -> i32 {
+    unsafe { original_recv(socket, buffer, len, flags) }
+}
+
 fn transport_send_impl(
     socket: SOCKET,
     buffer: windows_sys::core::PCSTR,
@@ -906,6 +926,17 @@ fn transport_send_impl(
     let original_send = runtime
         .original_send
         .context("transport send hook is not initialized")?;
+    if socket_uses_legacy_loopback_transport(socket) {
+        log::debug!("Transport AEAD bypassed for loopback send socket=0x{socket:08X}");
+        return Ok(legacy_loopback_send(
+            original_send,
+            socket,
+            buffer,
+            len,
+            flags,
+        ));
+    }
+
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
@@ -1007,6 +1038,17 @@ fn transport_recv_impl(
     let original_recv = runtime
         .original_recv
         .context("transport recv hook is not initialized")?;
+    if socket_uses_legacy_loopback_transport(socket) {
+        log::debug!("Transport AEAD bypassed for loopback recv socket=0x{socket:08X}");
+        return Ok(legacy_loopback_recv(
+            original_recv,
+            socket,
+            buffer,
+            len,
+            flags,
+        ));
+    }
+
     let rsa_key = runtime
         .rsa_key
         .as_ref()
@@ -1562,6 +1604,14 @@ fn local_info(socket: SOCKET) -> Option<PeerInfo> {
     socket_info(socket, false)
 }
 
+fn socket_uses_legacy_loopback_transport(socket: SOCKET) -> bool {
+    peer_info(socket).is_some_and(|peer| is_loopback_ipv4_addr(peer.addr))
+}
+
+fn is_loopback_ipv4_addr(addr: u32) -> bool {
+    addr.to_ne_bytes()[0] == 127
+}
+
 fn socket_info(socket: SOCKET, peer: bool) -> Option<PeerInfo> {
     let mut addr = SOCKADDR_IN::default();
     let mut addr_len = size_of::<SOCKADDR_IN>() as i32;
@@ -1821,6 +1871,33 @@ mod tests {
             .expect("frame should encrypt");
 
         assert_eq!(&hex_prefix(&frame, 10), "00-1C-00-00-00-00-00-00-00-00");
+    }
+
+    #[test]
+    fn loopback_ipv4_detection_uses_winsock_wire_order() {
+        assert!(is_loopback_ipv4_addr(0x0100_007F));
+        assert!(is_loopback_ipv4_addr(0x0200_007F));
+        assert!(!is_loopback_ipv4_addr(0x0102_0304));
+        assert!(!is_loopback_ipv4_addr(0xC0A8_0001));
+        assert!(!is_loopback_ipv4_addr(0x7F03_0201));
+    }
+
+    #[test]
+    fn connected_loopback_socket_uses_legacy_transport_bypass() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::windows::io::AsRawSocket;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = TcpStream::connect(address).expect("connect loopback client");
+        let (server, _) = listener.accept().expect("accept loopback client");
+
+        assert!(socket_uses_legacy_loopback_transport(
+            client.as_raw_socket() as SOCKET
+        ));
+        assert!(socket_uses_legacy_loopback_transport(
+            server.as_raw_socket() as SOCKET
+        ));
     }
 
     #[test]

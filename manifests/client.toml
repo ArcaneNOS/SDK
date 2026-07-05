@@ -412,6 +412,12 @@ deref_depth = 0
 ghidra_func = "FUN_005a08f8"
 offset_in_func = 0
 
+[symbols.FairyVisualSetupCallsite]
+resolved_va = 0x005A4836
+deref_depth = 0
+ghidra_func = "FUN_005a4700"
+offset_in_func = 310
+
 [symbols.MotionDispatchCallsite]
 resolved_va = 0x005E28AA
 deref_depth = 0
