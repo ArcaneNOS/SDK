@@ -406,6 +406,12 @@ deref_depth = 0
 ghidra_func = "FUN_00571244"
 offset_in_func = 0
 
+[symbols.HitVisualUpdate]
+resolved_va = 0x005A08F8
+deref_depth = 0
+ghidra_func = "FUN_005a08f8"
+offset_in_func = 0
+
 [symbols.MotionDispatchCallsite]
 resolved_va = 0x005E28AA
 deref_depth = 0

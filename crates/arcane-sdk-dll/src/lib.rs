@@ -3132,6 +3132,9 @@ unsafe extern "C" {
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_target_apply_block_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_hit_visual_update_guard_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_title_window_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -3305,6 +3308,14 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_hit_visual_update_guard(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_hit_visual_update_guard_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing hit visual update guard hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_motion_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_motion_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -3469,6 +3480,7 @@ struct NativeHooks {
     _key_bind_release: Option<InstalledJumpHook>,
     _space_target_candidate_filter: Option<InstalledJumpHook>,
     _target_apply_block: Option<InstalledJumpHook>,
+    _hit_visual_update_guard: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _title_window_ctor: Option<InstalledJumpHook>,
@@ -5261,6 +5273,31 @@ fn install_native_hooks(
         }
     };
 
+    let hit_visual_update_guard = match client.resolve_symbol("HitVisualUpdate") {
+        Some(target) => {
+            match unsafe {
+                InstalledJumpHook::install_hit_visual_update_guard(target as *mut c_void)
+            } {
+                Ok(hook) => {
+                    log::warn!("Hit visual update guard hook installed at 0x{target:08X}");
+                    Some(hook)
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Hit visual update guard hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            }
+        }
+        None => {
+            log::warn!(
+                "Hit visual update guard hook unavailable: manifest is missing HitVisualUpdate"
+            );
+            None
+        }
+    };
+
     let battle_pass_render = if install_battle_pass_render {
         let battle_pass_row_render = decode_runtime_symbol_name(SYMBOL_BATTLE_PASS_ROW_RENDER);
         let target = client
@@ -5820,6 +5857,7 @@ fn install_native_hooks(
         _key_bind_release: key_bind_release,
         _space_target_candidate_filter: space_target_candidate_filter,
         _target_apply_block: target_apply_block,
+        _hit_visual_update_guard: hit_visual_update_guard,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _title_window_ctor: title_window_ctor,
@@ -7580,9 +7618,9 @@ mod tests {
             .split("__declspec(naked) void arcane_target_apply_block_hook(void)")
             .nth(1)
             .expect("target apply hook should exist")
-            .split("__declspec(naked) void arcane_motion_dispatch_hook(void)")
+            .split("__declspec(naked) void arcane_hit_visual_update_guard_hook(void)")
             .next()
-            .expect("target apply hook should end before motion dispatch hook");
+            .expect("target apply hook should end before hit visual update hook");
         assert!(
             !hook.contains("ret 0x0C") && !hook.contains("xor eax, eax"),
             "TargetApply hook must not swallow normal target selection; the client needs it for ncif/hp/name"
@@ -7604,6 +7642,40 @@ mod tests {
         assert!(
             interaction_flag < notify && notify < allow_target,
             "TargetApply should inject npc_req before continuing the original client selection path"
+        );
+    }
+
+    #[test]
+    fn hit_visual_update_guard_drops_stale_entity_pointers_before_stock_deref() {
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+
+        assert!(
+            manifest.contains("[symbols.HitVisualUpdate]")
+                && manifest.contains("resolved_va = 0x005A08F8"),
+            "manifest must expose the stock hit visual update routine at the faulting address"
+        );
+        assert!(
+            bridge.contains("__declspec(naked) void arcane_hit_visual_update_guard_hook(void)")
+                && bridge.contains("arcane_install_hit_visual_update_guard_hook"),
+            "SDK must install a native guard before the hit visual updater dereferences entity state"
+        );
+        assert!(
+            bridge.contains("0x53") && bridge.contains("0x56") && bridge.contains("0x57")
+                && bridge.contains("0x83") && bridge.contains("0xC4") && bridge.contains("0xF8"),
+            "guard hook must byte-check the stock 005A08F8 prologue before patching it"
+        );
+        assert!(
+            bridge.contains("visual + 0x10") && bridge.contains("entity + 0x08"),
+            "guard must compare the queued visual cached entity id with the current entity id"
+        );
+        assert!(
+            bridge.contains("entity + 0xBC") && bridge.contains("vtable + 0x48"),
+            "guard must validate the exact fields used by crash sites 005A0941 and 005A0AE6"
+        );
+        assert!(
+            bridge.contains("visual + 0x0C) = 0xFF"),
+            "stale visuals should be marked complete so the queue does not retry the bad pointer"
         );
     }
 

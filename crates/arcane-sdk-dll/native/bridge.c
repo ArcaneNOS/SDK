@@ -430,6 +430,7 @@ static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
 static uintptr_t g_target_apply_continue = 0;
+static uintptr_t g_hit_visual_update_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
 static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
@@ -1659,6 +1660,121 @@ static uint8_t arcane_native_pointer_is_readable_object(uintptr_t pointer, size_
 static uint8_t arcane_native_pointer_is_executable(uintptr_t pointer)
 {
     return arcane_native_memory_range_has_access(pointer, 1, 0, 1);
+}
+
+static void arcane_hit_visual_update_mark_dropped(uintptr_t visual)
+{
+    if (visual < 0x10000u || !arcane_native_pointer_is_writable_object(visual, 0x14))
+    {
+        return;
+    }
+
+    __try
+    {
+        *(uint8_t*)(visual + 0x0C) = 0xFF;
+        *(uintptr_t*)(visual + 0x08) = 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+static int arcane_hit_visual_update_should_drop(uintptr_t visual)
+{
+    uintptr_t exe_base;
+    uintptr_t entity;
+    uintptr_t vtable;
+    uintptr_t callback;
+    uintptr_t aux;
+    uint32_t cached_id;
+    uint32_t current_id;
+    uint8_t visual_kind;
+    uint8_t entity_type;
+
+    if (visual < 0x10000u || !arcane_native_pointer_is_writable_object(visual, 0x14))
+    {
+        return 1;
+    }
+
+    __try
+    {
+        entity = *(uintptr_t*)(visual + 0x08);
+        visual_kind = *(uint8_t*)(visual + 0x0C);
+        cached_id = *(uint32_t*)(visual + 0x10);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 1;
+    }
+
+    if (entity == 0)
+    {
+        return 0;
+    }
+
+    if (entity < 0x10000u || !arcane_native_pointer_is_readable_object(entity, 0x1F4))
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 1;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 1;
+    }
+
+    __try
+    {
+        vtable = *(uintptr_t*)entity;
+        entity_type = *(uint8_t*)(entity + 0x04);
+        current_id = *(uint32_t*)(entity + 0x08);
+
+        if (current_id == 0xFFFFFFFFu || current_id != cached_id)
+        {
+            arcane_hit_visual_update_mark_dropped(visual);
+            return 1;
+        }
+
+        if (entity_type < 1 || entity_type > 4)
+        {
+            arcane_hit_visual_update_mark_dropped(visual);
+            return 1;
+        }
+
+        if (vtable < exe_base || vtable > exe_base + 0x00600000u ||
+            !arcane_native_pointer_is_readable_object(vtable, 0x4C))
+        {
+            arcane_hit_visual_update_mark_dropped(visual);
+            return 1;
+        }
+
+        callback = *(uintptr_t*)(vtable + 0x48);
+        if (!arcane_native_pointer_is_executable(callback))
+        {
+            arcane_hit_visual_update_mark_dropped(visual);
+            return 1;
+        }
+
+        if (visual_kind == 2)
+        {
+            aux = *(uintptr_t*)(entity + 0xBC);
+            if (aux < 0x10000u || !arcane_native_pointer_is_readable_object(aux, 0x08))
+            {
+                arcane_hit_visual_update_mark_dropped(visual);
+                return 1;
+            }
+            (void)*(uint32_t*)(aux + 0x04);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 1;
+    }
+
+    return 0;
 }
 
 static void arcane_native_set_widget_visible(uintptr_t set_visible_fn, uintptr_t widget, uint8_t visible)
@@ -11403,6 +11519,34 @@ __declspec(naked) void arcane_target_apply_block_hook(void)
     }
 }
 
+__declspec(naked) void arcane_hit_visual_update_guard_hook(void)
+{
+    __asm
+    {
+        push eax
+        push edx
+        push ecx
+        push dword ptr [esp + 8]
+        call arcane_hit_visual_update_should_drop
+        add esp, 4
+        pop ecx
+        pop edx
+        test eax, eax
+        pop eax
+        jnz arcane_hit_visual_update_drop
+
+        push ebx
+        push esi
+        push edi
+        add esp, -8
+        jmp dword ptr [g_hit_visual_update_continue]
+
+    arcane_hit_visual_update_drop:
+        xor eax, eax
+        ret
+    }
+}
+
 __declspec(naked) void arcane_motion_dispatch_hook(void)
 {
     __asm
@@ -12152,6 +12296,27 @@ ArcaneJumpHookHandle* arcane_install_target_apply_block_hook(void* target)
 
     g_target_apply_continue = (uintptr_t)target + 6;
     return arcane_install_jump_hook(target, arcane_target_apply_block_hook, 6);
+}
+
+ArcaneJumpHookHandle* arcane_install_hit_visual_update_guard_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    if (*(uint8_t*)((uint32_t)target) != 0x53 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0x56 ||
+        *(uint8_t*)((uint32_t)target + 2) != 0x57 ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0xC4 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0xF8)
+    {
+        return NULL;
+    }
+
+    g_hit_visual_update_continue = (uintptr_t)target + 6;
+    return arcane_install_jump_hook(target, arcane_hit_visual_update_guard_hook, 6);
 }
 
 ArcaneJumpHookHandle* arcane_install_key_bind_release_hook(void* target, void* callsite_target)

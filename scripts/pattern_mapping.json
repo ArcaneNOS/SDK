@@ -34,6 +34,11 @@
     "offset_in_func": 0,
     "resolved_va": "0x004DB4A8"
   },
+  "HitVisualUpdate": {
+    "ghidra_func": "FUN_005a08f8",
+    "offset_in_func": 0,
+    "resolved_va": "0x005A08F8"
+  },
   "PacketThis": {
     "ghidra_func": "FUN_00567b44",
     "offset_in_func": 260,
