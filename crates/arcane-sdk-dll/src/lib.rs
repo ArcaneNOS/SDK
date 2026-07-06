@@ -3145,6 +3145,9 @@ unsafe extern "C" {
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_fairy_visual_setup_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_dragon_fairy_solid_render_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_standard_info_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_title_window_ctor_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -3333,6 +3336,14 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_dragon_fairy_solid_render(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_dragon_fairy_solid_render_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing dragon fairy solid render hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_motion_dispatch(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_motion_dispatch_hook(target) };
         let handle = NonNull::new(handle)
@@ -3499,6 +3510,7 @@ struct NativeHooks {
     _target_apply_block: Option<InstalledJumpHook>,
     _hit_visual_update_guard: Option<InstalledJumpHook>,
     _fairy_visual_setup: Option<InstalledJumpHook>,
+    _dragon_fairy_solid_render: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
     _title_window_ctor: Option<InstalledJumpHook>,
@@ -5395,8 +5407,9 @@ fn install_native_hooks(
                 );
                 None
             } else {
-                match unsafe { InstalledJumpHook::install_fairy_visual_setup(target as *mut c_void) }
-                {
+                match unsafe {
+                    InstalledJumpHook::install_fairy_visual_setup(target as *mut c_void)
+                } {
                     Ok(hook) => {
                         log::warn!("Arcane dragon fairy visual hook installed at 0x{target:08X}");
                         Some(hook)
@@ -5416,6 +5429,36 @@ fn install_native_hooks(
             );
             None
         }
+    };
+
+    // Only force the dragon body onto the solid blend when the visual hook is actually live
+    // (custom fairy assets deployed); otherwise geometry key 0x4FB09103 never renders and the
+    // hook would add a no-op branch to every effect draw for nothing.
+    let dragon_fairy_solid_render = if fairy_visual_setup.is_some() {
+        match client.resolve_symbol("DragonFairyEffectRenderPrologue") {
+            Some(target) => match unsafe {
+                InstalledJumpHook::install_dragon_fairy_solid_render(target as *mut c_void)
+            } {
+                Ok(hook) => {
+                    log::warn!("Arcane dragon fairy solid-render hook installed at 0x{target:08X}");
+                    Some(hook)
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Arcane dragon fairy solid-render hook unavailable at 0x{target:08X}: {error:#}"
+                    );
+                    None
+                }
+            },
+            None => {
+                log::warn!(
+                    "Arcane dragon fairy solid-render hook unavailable: manifest is missing DragonFairyEffectRenderPrologue"
+                );
+                None
+            }
+        }
+    } else {
+        None
     };
 
     let battle_pass_render = if install_battle_pass_render {
@@ -5979,6 +6022,7 @@ fn install_native_hooks(
         _target_apply_block: target_apply_block,
         _hit_visual_update_guard: hit_visual_update_guard,
         _fairy_visual_setup: fairy_visual_setup,
+        _dragon_fairy_solid_render: dragon_fairy_solid_render,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
         _title_window_ctor: title_window_ctor,
@@ -7607,6 +7651,48 @@ mod tests {
             .split("static uint8_t arcane_specialist_build_set_window_is_visible")
             .next()
             .expect("selector button identity guard should end before visibility helper");
+        let slinfo_hook = bridge
+            .split("__declspec(naked) void arcane_sl_info_update_call_hook(void)")
+            .nth(1)
+            .expect("slinfo update hook should exist")
+            .split("__declspec(naked) void arcane_motion_skill_event_hook(void)")
+            .next()
+            .expect("slinfo update hook should end before the next hook");
+        let identity_capture = bridge
+            .split("static void __stdcall arcane_capture_sl_info_update_identity(")
+            .nth(1)
+            .expect("slinfo identity capture helper should exist")
+            .split("static uint8_t arcane_sl_info_update_widget_is_live")
+            .next()
+            .expect("identity capture helper should end before live helper");
+        let restore_rect = bridge
+            .split("static void __stdcall arcane_restore_sl_info_update_rect(")
+            .last()
+            .expect("slinfo rect restore helper should exist")
+            .split("static uint16_t arcane_sl_info_stock_page_child_offset")
+            .next()
+            .expect("slinfo rect restore helper should end before stock page helpers");
+        let restore_stock_page = bridge
+            .split("static void __stdcall arcane_restore_sl_info_update_stock_page_state(")
+            .nth(1)
+            .expect("slinfo stock page restore helper should exist")
+            .split("static void __stdcall arcane_capture_sl_info_update_page_state")
+            .next()
+            .expect("stock page restore helper should end before page state capture");
+        let restore_page_state = bridge
+            .split("static void __stdcall arcane_restore_sl_info_update_page_state(")
+            .last()
+            .expect("slinfo page restore helper should exist")
+            .split("static void __stdcall arcane_dispatch_sl_info_updated")
+            .next()
+            .expect("page restore helper should end before update dispatcher");
+        let dispatch_updated = bridge
+            .split("static void __stdcall arcane_dispatch_sl_info_updated(")
+            .nth(1)
+            .expect("slinfo update dispatcher should exist")
+            .split("static void __stdcall arcane_dispatch_role_name_override")
+            .next()
+            .expect("update dispatcher should end before role-name dispatcher");
 
         assert!(
             bridge.contains("static void arcane_specialist_build_set_drop_selector(")
@@ -7638,6 +7724,24 @@ mod tests {
                     .contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
             "selector button writes must verify both the parent widget and the stored selector context, not only the click handler address"
         );
+        assert!(
+            identity_capture.contains("g_sl_info_update_identity_valid = 0")
+                && identity_capture.contains("g_sl_info_update_widget_vtable = 0")
+                && identity_capture.contains("arcane_sl_info_window_matches_vtable(widget, vtable)")
+                && identity_capture.contains("g_sl_info_window_vtable = vtable")
+                && slinfo_hook.find("call arcane_capture_sl_info_update_identity")
+                    < slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                && slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
+                    < slinfo_hook.find("call arcane_clear_sl_info_update_identity"),
+            "slinfo update hook must capture the live widget vtable before stock refresh and clear it after SDK post-processing"
+        );
+        assert!(
+            restore_rect.contains("!arcane_sl_info_update_widget_is_live(widget)")
+                && restore_stock_page.contains("!arcane_sl_info_update_widget_is_live(widget)")
+                && restore_page_state.contains("!arcane_sl_info_update_widget_is_live(widget)")
+                && dispatch_updated.contains("!arcane_sl_info_update_widget_is_live(widget)"),
+            "post-stock slinfo rect/page restore and selector sync must fail closed if the stock refresh invalidated the widget pointer"
+        );
     }
 
     #[test]
@@ -7668,7 +7772,7 @@ mod tests {
             .split("static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(")
             .last()
             .expect("selector click dispatcher should exist")
-            .split("static void __stdcall arcane_capture_sl_info_update_rect")
+            .split("static void __stdcall arcane_capture_sl_info_update_identity")
             .next()
             .expect("selector click dispatcher should end before slinfo update helpers");
         let button_live = bridge
@@ -7782,8 +7886,12 @@ mod tests {
             "SDK must install a native guard before the hit visual updater dereferences entity state"
         );
         assert!(
-            bridge.contains("0x53") && bridge.contains("0x56") && bridge.contains("0x57")
-                && bridge.contains("0x83") && bridge.contains("0xC4") && bridge.contains("0xF8"),
+            bridge.contains("0x53")
+                && bridge.contains("0x56")
+                && bridge.contains("0x57")
+                && bridge.contains("0x83")
+                && bridge.contains("0xC4")
+                && bridge.contains("0xF8"),
             "guard hook must byte-check the stock 005A08F8 prologue before patching it"
         );
         assert!(
@@ -7850,6 +7958,23 @@ mod tests {
                 && production.contains("missing_dragon_fairy_visual_assets_in_client_dir"),
             "Rust installer must keep the fairy visual hook under manifest, fingerprint, and live-asset control"
         );
+        assert!(
+            bridge.contains("__declspec(naked) void arcane_dragon_fairy_solid_render_hook(void)")
+                && bridge.contains("arcane_install_dragon_fairy_solid_render_hook")
+                && bridge.contains("cmp dword ptr [eax + 0x10], 0x4FB09103")
+                && bridge.contains("mov byte ptr [eax + 5], 0x04"),
+            "bridge must force the custom dragon body (key 0x4FB09103) onto the solid wing blend selector 0x04 at the effect render dispatcher"
+        );
+        assert!(
+            manifest.contains("[symbols.DragonFairyEffectRenderPrologue]")
+                && manifest.contains("resolved_va = 0x00498C14"),
+            "manifest must expose the FUN_00498C14 effect render prologue used by the solid-render hook"
+        );
+        assert!(
+            production.contains("install_dragon_fairy_solid_render")
+                && production.contains("DragonFairyEffectRenderPrologue"),
+            "Rust installer must install the dragon fairy solid-render hook behind the fairy visual gate"
+        );
     }
 
     fn write_test_nt_data_archive(path: &Path, ids: &[u32]) {
@@ -7867,10 +7992,8 @@ mod tests {
 
     #[test]
     fn nt_data_archive_checker_accepts_real_client_header_layout() {
-        let root = std::env::temp_dir().join(format!(
-            "arcane-real-ntdata-header-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("arcane-real-ntdata-header-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("test dir create");
         let archive_path = root.join("NStgeData.NOS");
         let ids = [DRAGON_FAIRY_RENDER_KEY];
@@ -7895,10 +8018,8 @@ mod tests {
 
     #[test]
     fn dragon_fairy_visual_hook_requires_live_custom_render_records() {
-        let root = std::env::temp_dir().join(format!(
-            "arcane-dragon-fairy-assets-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("arcane-dragon-fairy-assets-{}", std::process::id()));
         let data_dir = root.join("NostaleData");
         std::fs::create_dir_all(&data_dir).expect("test data dir create");
 
@@ -7909,7 +8030,10 @@ mod tests {
                 DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY,
             ],
         );
-        write_test_nt_data_archive(&data_dir.join("NStpeData03.NOS"), &[DRAGON_FAIRY_RENDER_KEY]);
+        write_test_nt_data_archive(
+            &data_dir.join("NStpeData03.NOS"),
+            &[DRAGON_FAIRY_RENDER_KEY],
+        );
         write_test_nt_data_archive(
             &data_dir.join("NStpeData05.NOS"),
             &[DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY],
@@ -9183,7 +9307,7 @@ mod tests {
     }
 
     #[test]
-    fn title_favorite_runtime_sends_server_packet_without_deferred_title_window_mutation() {
+    fn title_favorite_runtime_sends_server_packet_without_standard_info_title_mutation() {
         let full_source = include_str!("lib.rs");
         let production = production_lib_source();
         let post_create = full_source
@@ -9205,9 +9329,9 @@ mod tests {
             "SDK must install and poll the title favorite native runtime",
         );
         assert!(
-            post_create.contains("deferred resize mutation remains disabled")
-                && !post_create.contains("PENDING_STANDARD_INFO_WIDGET.store"),
-            "the title hook must not re-enable the unsafe deferred Character Info child mutation",
+            post_create.contains("PENDING_STANDARD_INFO_WIDGET.store(widget, Ordering::Release)")
+                && !post_create.contains("arcane_title_favorite"),
+            "the standard-info hook may queue its verified resize pass but must not attach title favorite controls",
         );
         let bridge = include_str!("../native/bridge.c");
         let standard_info_dispatch = bridge
@@ -9904,13 +10028,21 @@ preferred_base_address = 0x00400000
         let sync = bridge_source
             .split("__declspec(dllexport) int arcane_try_sync_status_timer_button_bounds")
             .nth(1)
-            .and_then(|section| section.split("static void __stdcall arcane_dispatch_community_quest_button_create").next())
+            .and_then(|section| {
+                section
+                    .split("static void __stdcall arcane_dispatch_community_quest_button_create")
+                    .next()
+            })
             .expect("status timer sync function should exist");
 
         assert!(
             bridge_source.contains("static void arcane_status_timer_clear_button_cache(void)")
-                && bridge_source.contains("static int arcane_status_timer_cached_button_is_live(uintptr_t exe_base)")
-                && bridge_source.contains("static int arcane_status_timer_hide_cached_button(uintptr_t exe_base)"),
+                && bridge_source.contains(
+                    "static int arcane_status_timer_cached_button_is_live(uintptr_t exe_base)"
+                )
+                && bridge_source.contains(
+                    "static int arcane_status_timer_hide_cached_button(uintptr_t exe_base)"
+                ),
             "status timer cached button lifecycle needs explicit live-widget validation helpers",
         );
         assert!(
@@ -11748,8 +11880,9 @@ pub extern "C" fn arcane_handle_motion_skill_event_from_ptr(skill_struct: *mut c
 pub extern "C" fn arcane_post_create_standard_info_widget(widget: *mut c_void) {
     let widget = widget as usize;
     if widget != 0 {
+        PENDING_STANDARD_INFO_WIDGET.store(widget, Ordering::Release);
         log::debug!(
-            "Standard info widget created at 0x{widget:X}; deferred resize mutation remains disabled"
+            "Standard info widget created at 0x{widget:X}; queued deferred resize mutation"
         );
     }
 }

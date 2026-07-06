@@ -2623,6 +2623,11 @@ const STANDARD_INFO_ORIG_STAT_X: i16 = 0x10D;
 const STANDARD_INFO_ORIG_INDENTED_X: i16 = 0x102;
 const STANDARD_INFO_ORIG_BOTTOM_LEFT_X: i16 = 0x10A;
 const STANDARD_INFO_ORIG_BOTTOM_RIGHT_X: i16 = 0x14C;
+const STANDARD_INFO_ORIG_PET_TRAINING_TEXT_X: i16 = 0x187;
+const STANDARD_INFO_PET_TRAINING_TEXT_X: i16 = 0x222;
+const STANDARD_INFO_PET_TRAINING_TEXT_WIDTH: u16 = 0x96;
+const STANDARD_INFO_PET_TRAINING_TEXT_LINE_SPACING: u16 = 0x0F;
+const STANDARD_INFO_PET_TRAINING_TEXT_ROW_COUNT: usize = 10;
 
 const STANDARD_INFO_ORIG_LEFT_TEXT_X: i16 = 0x6D;
 const STANDARD_INFO_ORIG_LEFT_TEXT_ALT_X: i16 = 0x6E;
@@ -2657,7 +2662,7 @@ const STANDARD_INFO_REPUTATION_TEXT_PADDING_X: i16 = 2;
 const STANDARD_INFO_REPUTATION_ICON_SIDE_GAP_X: i16 = 6;
 
 const STANDARD_INFO_CONSTRUCTOR_SCAN_BACK: usize = 0x4000;
-const STANDARD_INFO_CONSTRUCTOR_SCAN_SIZE: usize = 0x8000;
+const STANDARD_INFO_CONSTRUCTOR_SCAN_SIZE: usize = 0x12000;
 
 #[derive(Default)]
 struct StandardInfoCounters {
@@ -2783,6 +2788,10 @@ impl StandardInfoBindings {
             new_reputation_icon_x,
             STANDARD_INFO_ORIG_REPUTATION_ICON_WIDTH as u32,
         );
+        let mate_stat_icon_patches =
+            self.patch_constructor_mate_stat_icon_positions(base_offset_location);
+        let pet_training_text_patches =
+            self.patch_constructor_pet_training_text_positions(base_offset_location);
 
         let _ = text_patches;
 
@@ -2791,6 +2800,8 @@ impl StandardInfoBindings {
             && patched_right_panel_x
             && stats_panel_border_patches > 0
             && reputation_icon_border_patches > 0
+            && mate_stat_icon_patches > 0
+            && pet_training_text_patches >= STANDARD_INFO_PET_TRAINING_TEXT_ROW_COUNT
     }
 
     pub fn find_widget(&self) -> Option<usize> {
@@ -2806,6 +2817,7 @@ impl StandardInfoBindings {
     pub fn patch_character_standard_info_layout(&self) -> Option<StandardInfoPatchResult> {
         let widget = self.get_addresses()?;
         if self.is_widget_fully_beautified(widget) {
+            self.refresh_dynamic_companion_text_layout(widget)?;
             return None;
         }
 
@@ -2846,6 +2858,7 @@ impl StandardInfoBindings {
         }
 
         if self.is_widget_fully_beautified(widget) {
+            self.refresh_dynamic_companion_text_layout(widget)?;
             return None;
         }
 
@@ -3383,12 +3396,19 @@ impl StandardInfoBindings {
     fn refresh_dynamic_companion_text_layout(&self, widget: usize) -> Option<()> {
         let mut counters = StandardInfoCounters::default();
         self.expand_info_label_canvases(widget, &mut counters)?;
-        let Some(partner_info_labels) =
+        if let Some(partner_info_labels) =
             self.read_embedded_widget(widget, STANDARD_INFO_PARTNER_INFO_LABELS_OFFSET)
-        else {
-            return Some(());
-        };
-        self.align_partner_info_text_fallback(widget, partner_info_labels)
+        {
+            self.align_partner_info_text_fallback(widget, partner_info_labels)?;
+        }
+        if let Some(pet_info_labels) =
+            self.read_embedded_widget(widget, STANDARD_INFO_PET_INFO_LABELS_OFFSET)
+        {
+            self.shift_middle_text_positions(pet_info_labels)?;
+        }
+
+        self.pin_mate_stat_icons_to_center_panel(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)?;
+        self.center_mate_resistance_icons(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)
     }
 
     fn resize_left_section_widgets(
@@ -4550,6 +4570,209 @@ impl StandardInfoBindings {
         count
     }
 
+    fn patch_constructor_mate_stat_icon_positions(&self, anchor: usize) -> usize {
+        const ICON_SIDE: u32 = 0x15;
+        const CENTER_STAT_Y: &[u32] = &[0x42, 0x58, 0x84, 0x9A, 0xB0, 0xC6, 0xDC];
+        const LEFT_RESISTANCE_Y: &[u32] = &[0xF2, 0x108];
+        const RIGHT_RESISTANCE_Y: &[u32] = &[0xF3, 0x109];
+
+        let desired_center_stat_x = (STANDARD_INFO_ORIG_CENTER_PANEL_X
+            + STANDARD_INFO_CENTER_PANEL_SHIFT_X
+            + STANDARD_INFO_MIDDLE_ICON_INSET_X) as u32;
+        let desired_left_resistance_x =
+            (STANDARD_INFO_ORIG_MIDDLE_ICON_X + STANDARD_INFO_TEXT_POSITION_SHIFT_X) as u32;
+        let desired_right_resistance_x = (STANDARD_INFO_ORIG_MATE_RESISTANCE_RIGHT_X
+            + STANDARD_INFO_TEXT_POSITION_SHIFT_X) as u32;
+
+        let mut count = 0;
+        for y in CENTER_STAT_Y {
+            count += self.patch_constructor_panel_border(
+                anchor,
+                STANDARD_INFO_ORIG_MIDDLE_ICON_X as u32,
+                *y,
+                ICON_SIDE,
+                ICON_SIDE,
+                desired_center_stat_x,
+                ICON_SIDE,
+            );
+        }
+        for y in LEFT_RESISTANCE_Y {
+            count += self.patch_constructor_panel_border(
+                anchor,
+                STANDARD_INFO_ORIG_MIDDLE_ICON_X as u32,
+                *y,
+                ICON_SIDE,
+                ICON_SIDE,
+                desired_left_resistance_x,
+                ICON_SIDE,
+            );
+        }
+        for y in RIGHT_RESISTANCE_Y {
+            count += self.patch_constructor_panel_border(
+                anchor,
+                STANDARD_INFO_ORIG_MATE_RESISTANCE_RIGHT_X as u32,
+                *y,
+                ICON_SIDE,
+                ICON_SIDE,
+                desired_right_resistance_x,
+                ICON_SIDE,
+            );
+        }
+        count
+    }
+
+    fn patch_constructor_pet_training_text_positions(&self, anchor: usize) -> usize {
+        const STANDARD_INFO_PET_TRAINING_TEXT_ROWS: &[(u32, u16)] = &[
+            (0x130, 0x37),
+            (0x140, 0x5F),
+            (0x150, 0x73),
+            (0x160, 0x87),
+            (0x170, 0xA0),
+            (0x180, 0xB4),
+            (0x190, 0xC8),
+            (0x1A0, 0xDC),
+            (0x1B0, 0xF0),
+            (0x1C0, 0x109),
+        ];
+
+        let Some((scan_start, scan)) = self.constructor_scan_window(anchor) else {
+            return 0;
+        };
+
+        let mut count = 0;
+        for (row_offset, row_y) in STANDARD_INFO_PET_TRAINING_TEXT_ROWS {
+            if self.patch_constructor_pet_training_text_row_ebp(
+                scan_start,
+                scan,
+                *row_offset,
+                *row_y,
+            ) || self.patch_constructor_pet_training_text_row_esi(
+                scan_start,
+                scan,
+                *row_offset,
+                *row_y,
+            ) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn patch_constructor_pet_training_text_row_ebp(
+        &self,
+        scan_start: usize,
+        scan: &[u8],
+        row_offset: u32,
+        row_y: u16,
+    ) -> bool {
+        const PATTERN_LEN: usize = 49;
+        let row_offset = row_offset.to_le_bytes();
+        let row_y = row_y.to_le_bytes();
+        let width = STANDARD_INFO_PET_TRAINING_TEXT_WIDTH.to_le_bytes();
+        let line_spacing = STANDARD_INFO_PET_TRAINING_TEXT_LINE_SPACING.to_le_bytes();
+
+        for index in 0..scan.len().saturating_sub(PATTERN_LEN) {
+            let window = &scan[index..index + PATTERN_LEN];
+            if window[0..6] != [0x8B, 0x86, 0x8C, 0x00, 0x00, 0x00] {
+                continue;
+            }
+            if window[6] != 0x05 || window[7..11] != row_offset {
+                continue;
+            }
+            if window[11] != 0x89 || window[12] != 0x45 {
+                continue;
+            }
+            let slot = window[13];
+            if window[14..20] != [0x8B, 0x45, slot, 0x66, 0xC7, 0x00] {
+                continue;
+            }
+            if window[22..29] != [0x8B, 0x45, slot, 0x66, 0xC7, 0x40, 0x02] {
+                continue;
+            }
+            if window[29..31] != row_y {
+                continue;
+            }
+            if window[31..38] != [0x8B, 0x45, slot, 0x66, 0xC7, 0x40, 0x04] {
+                continue;
+            }
+            if window[38..40] != width {
+                continue;
+            }
+            if window[40..47] != [0x8B, 0x45, slot, 0x66, 0xC7, 0x40, 0x06] {
+                continue;
+            }
+            if window[47..49] != line_spacing {
+                continue;
+            }
+
+            return self.patch_constructor_pet_training_text_x(scan_start + index + 20);
+        }
+        false
+    }
+
+    fn patch_constructor_pet_training_text_row_esi(
+        &self,
+        scan_start: usize,
+        scan: &[u8],
+        row_offset: u32,
+        row_y: u16,
+    ) -> bool {
+        const PATTERN_LEN: usize = 36;
+        let row_offset = row_offset.to_le_bytes();
+        let row_y = row_y.to_le_bytes();
+        let width = STANDARD_INFO_PET_TRAINING_TEXT_WIDTH.to_le_bytes();
+        let line_spacing = STANDARD_INFO_PET_TRAINING_TEXT_LINE_SPACING.to_le_bytes();
+
+        for index in 0..scan.len().saturating_sub(PATTERN_LEN) {
+            let window = &scan[index..index + PATTERN_LEN];
+            if window[0..6] != [0x8B, 0x86, 0x8C, 0x00, 0x00, 0x00] {
+                continue;
+            }
+            if window[6] != 0x05 || window[7..11] != row_offset {
+                continue;
+            }
+            if window[11..16] != [0x8B, 0xF0, 0x66, 0xC7, 0x06] {
+                continue;
+            }
+            if window[18..22] != [0x66, 0xC7, 0x46, 0x02] {
+                continue;
+            }
+            if window[22..24] != row_y {
+                continue;
+            }
+            if window[24..28] != [0x66, 0xC7, 0x46, 0x04] {
+                continue;
+            }
+            if window[28..30] != width {
+                continue;
+            }
+            if window[30..34] != [0x66, 0xC7, 0x46, 0x06] {
+                continue;
+            }
+            if window[34..36] != line_spacing {
+                continue;
+            }
+
+            return self.patch_constructor_pet_training_text_x(scan_start + index + 16);
+        }
+        false
+    }
+
+    fn patch_constructor_pet_training_text_x(&self, patch_address: usize) -> bool {
+        let Some(current) = self.client.try_read_value::<u16>(patch_address) else {
+            return false;
+        };
+        let expected = STANDARD_INFO_ORIG_PET_TRAINING_TEXT_X as u16;
+        let desired = STANDARD_INFO_PET_TRAINING_TEXT_X as u16;
+        if current == desired {
+            return true;
+        }
+        if current != expected {
+            return false;
+        }
+        unsafe { self.patch_memory(patch_address, &desired.to_le_bytes()) }
+    }
+
     unsafe fn patch_memory(&self, address: usize, bytes: &[u8]) -> bool {
         unsafe { patch_memory(address, bytes) }
     }
@@ -4597,6 +4820,98 @@ mod tests {
         assert!(
             production_source.contains("is_character_standard_info_widget(widget)"),
             "hook-provided widgets must be verified against the resolved TNTNewCharacterStandardInfoWidget before layout mutation"
+        );
+    }
+
+    #[test]
+    fn standard_info_dynamic_refresh_keeps_tamed_pet_trainer_sp_layout_shifted() {
+        let source = include_str!("ui.rs").replace("\r\n", "\n");
+        let production_source = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let refresh_function = production_source
+            .split("fn refresh_dynamic_companion_text_layout")
+            .nth(1)
+            .and_then(|tail| tail.split("fn resize_left_section_widgets").next())
+            .expect("standard-info dynamic companion refresh should exist");
+
+        assert!(
+            refresh_function.contains("STANDARD_INFO_PET_INFO_LABELS_OFFSET")
+                && refresh_function.contains("shift_middle_text_positions(pet_info_labels)")
+                && refresh_function.contains(
+                    "pin_mate_stat_icons_to_center_panel(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)"
+                )
+                && refresh_function.contains(
+                    "center_mate_resistance_icons(widget, STANDARD_INFO_PET_STAT_ICONS_OFFSET)"
+                ),
+            "tamed-pet trainer SP labels and icons live in the pet block and must be refreshed after the initial resize"
+        );
+    }
+
+    #[test]
+    fn standard_info_pet_training_text_is_owned_by_right_star_panel_constructor_patch() {
+        let source = include_str!("ui.rs").replace("\r\n", "\n");
+        let production_source = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let refresh_function = production_source
+            .split("fn refresh_dynamic_companion_text_layout")
+            .nth(1)
+            .and_then(|tail| tail.split("fn resize_left_section_widgets").next())
+            .expect("standard-info dynamic companion refresh should exist");
+        let constructor_function = production_source
+            .split("pub fn patch_character_standard_info_constructor_layout")
+            .nth(1)
+            .and_then(|tail| tail.split("pub fn find_widget").next())
+            .expect("standard-info constructor patch should exist");
+        let patch_function = production_source
+            .split("fn patch_constructor_pet_training_text_positions")
+            .nth(1)
+            .and_then(|tail| tail.split("unsafe fn patch_memory").next())
+            .expect("pet training row-table constructor patch should exist");
+
+        assert!(
+            !refresh_function.contains("align_pet_training_text_to_right_panel")
+                && production_source
+                    .contains("const STANDARD_INFO_ORIG_PET_TRAINING_TEXT_X: i16 = 0x187;")
+                && production_source
+                    .contains("const STANDARD_INFO_PET_TRAINING_TEXT_X: i16 = 0x222;")
+                && production_source.contains("STANDARD_INFO_PET_TRAINING_TEXT_ROWS")
+                && constructor_function
+                    .contains("patch_constructor_pet_training_text_positions(base_offset_location)")
+                && !constructor_function.contains(
+                    "STANDARD_INFO_ORIG_PET_TRAINING_TEXT_X,\n            STANDARD_INFO_PET_TRAINING_TEXT_X",
+                )
+                && patch_function.contains("0x130")
+                && patch_function.contains("0x1C0")
+                && patch_function.contains("STANDARD_INFO_PET_TRAINING_TEXT_WIDTH")
+                && patch_function.contains("STANDARD_INFO_PET_TRAINING_TEXT_LINE_SPACING"),
+            "pet training/star rows are initialized in the late pet row table at positions +0x130..+0x1c0; the SDK must patch that table, not the unrelated broad 0x187 text helper"
+        );
+    }
+
+    #[test]
+    fn standard_info_constructor_scan_reaches_tamed_pet_trainer_sp_block() {
+        let source = include_str!("ui.rs").replace("\r\n", "\n");
+        let production_source = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+
+        assert!(
+            production_source
+                .contains("const STANDARD_INFO_CONSTRUCTOR_SCAN_SIZE: usize = 0x12000;")
+                && production_source.contains("patch_constructor_mate_stat_icon_positions"),
+            "the constructor patch scan must reach the pet trainer SP block and later pet training row table"
+        );
+    }
+
+    #[test]
+    fn standard_info_beautified_windows_still_run_dynamic_companion_refresh() {
+        let source = include_str!("ui.rs").replace("\r\n", "\n");
+        let production_source = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let refresh_count = production_source
+            .matches(
+                "if self.is_widget_fully_beautified(widget) {\n            self.refresh_dynamic_companion_text_layout(widget)?;",
+            )
+            .count();
+
+        assert_eq!(
+            refresh_count, 2,
+            "both standard-info patch entrypoints must keep refreshing companion text/icons even after the window is marked beautified"
         );
     }
 

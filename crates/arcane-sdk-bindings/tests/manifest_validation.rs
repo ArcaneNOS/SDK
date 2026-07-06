@@ -43,6 +43,9 @@ fn manifest_contains_transport_winsock_wrapper_symbols() {
             .symbol(name)
             .unwrap_or_else(|| panic!("missing {name} symbol"));
         assert_eq!(symbol.resolved_va, expected_va, "{name} VA changed");
-        assert_eq!(symbol.deref_depth, 0, "{name} must be a wrapper function entry");
+        assert_eq!(
+            symbol.deref_depth, 0,
+            "{name} must be a wrapper function entry"
+        );
     }
 }

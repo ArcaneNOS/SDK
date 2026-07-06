@@ -418,6 +418,16 @@ deref_depth = 0
 ghidra_func = "FUN_005a4700"
 offset_in_func = 310
 
+# Effect/particle child render dispatcher (FUN_00498c14). Prologue 55 8B EC 83 C4 B4.
+# child+0x10 = NStge geometry key, child+0x05 = blend mode selector. The SDK hooks the
+# prologue to force the dragon fairy body (key 0x4FB09103) onto the solid wing blend (0x04)
+# instead of the stock fire-fairy translucent glow blend, so it renders as a solid model.
+[symbols.DragonFairyEffectRenderPrologue]
+resolved_va = 0x00498C14
+deref_depth = 0
+ghidra_func = "FUN_00498c14"
+offset_in_func = 0
+
 [symbols.MotionDispatchCallsite]
 resolved_va = 0x005E28AA
 deref_depth = 0

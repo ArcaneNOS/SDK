@@ -67,6 +67,7 @@ void arcane_minimap_selector_refresh_call_hook(void);
 void arcane_companion_partner_position_call_hook(void);
 void arcane_companion_pet_position_call_hook(void);
 void arcane_fairy_visual_setup_call_hook(void);
+void arcane_dragon_fairy_solid_render_hook(void);
 __declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
 static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
@@ -442,6 +443,7 @@ static uintptr_t g_key_bind_release_original = 0;
 static uintptr_t g_target_apply_continue = 0;
 static uintptr_t g_hit_visual_update_continue = 0;
 static uintptr_t g_fairy_visual_setup_original = 0;
+static uintptr_t g_dragon_fairy_solid_render_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
 static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
@@ -585,6 +587,8 @@ static ArcaneStatusTimerRowWidgets g_status_timer_rows[ARCANE_STATUS_TIMER_ROW_C
 
 static uintptr_t g_sl_info_update_original = 0;
 static uintptr_t g_sl_info_update_widget = 0;
+static uintptr_t g_sl_info_update_widget_vtable = 0;
+static uint8_t g_sl_info_update_identity_valid = 0;
 static uintptr_t g_sl_info_visibility_set_visible_fn = 0;
 static uintptr_t g_sl_info_visibility_clear_capture_fn = 0;
 static uintptr_t g_sl_info_visibility_set_active_control_fn = 0;
@@ -5150,6 +5154,47 @@ static uint8_t arcane_specialist_build_set_window_is_valid(uintptr_t window)
     return 1;
 }
 
+static uint8_t arcane_sl_info_window_matches_vtable(uintptr_t window, uintptr_t expected_vtable)
+{
+    uintptr_t exe_base;
+    uintptr_t vtable;
+
+    if (!arcane_specialist_build_set_window_is_valid(window))
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    __try
+    {
+        vtable = *(uintptr_t*)window;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+
+    if (vtable < exe_base || vtable > exe_base + 0x00600000u)
+    {
+        return 0;
+    }
+    if (expected_vtable != 0 && vtable != expected_vtable)
+    {
+        return 0;
+    }
+    if (g_sl_info_window_vtable != 0 && vtable != g_sl_info_window_vtable)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
 /*
  * Writability alone cannot tell a live slinfo window from a freed block that the heap re-used
  * (screen teardown on map change / act4 relog frees the whole widget tree while the selector
@@ -5163,12 +5208,7 @@ static uint8_t arcane_specialist_build_set_window_is_live(uintptr_t window)
         return 0;
     }
 
-    if (g_sl_info_window_vtable != 0 && *(uintptr_t*)window != g_sl_info_window_vtable)
-    {
-        return 0;
-    }
-
-    return 1;
+    return arcane_sl_info_window_matches_vtable(window, g_sl_info_window_vtable);
 }
 
 /*
@@ -5878,7 +5918,11 @@ static void arcane_sync_specialist_build_set_selector(uintptr_t widget)
     uintptr_t previous_parent;
     ArcaneSpecialistBuildSetSelector* selector;
 
-    if (widget == 0 || !arcane_native_pointer_is_writable_object(widget, ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+    if (widget == 0 ||
+        !arcane_sl_info_window_matches_vtable(widget, g_sl_info_window_vtable) ||
+        !arcane_native_pointer_is_writable_object(
+            widget,
+            ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
     {
         return;
     }
@@ -10316,6 +10360,59 @@ static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(
     }
 }
 
+static void __stdcall arcane_capture_sl_info_update_identity(uintptr_t widget)
+{
+    uintptr_t vtable;
+
+    g_sl_info_update_identity_valid = 0;
+    g_sl_info_update_widget_vtable = 0;
+
+    __try
+    {
+        if (widget == 0 ||
+            !arcane_native_pointer_is_writable_object(
+                widget,
+                ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
+        {
+            return;
+        }
+
+        vtable = *(uintptr_t*)widget;
+        if (!arcane_sl_info_window_matches_vtable(widget, vtable))
+        {
+            return;
+        }
+
+        g_sl_info_update_widget_vtable = vtable;
+        g_sl_info_update_identity_valid = 1;
+        if (g_sl_info_window_vtable == 0)
+        {
+            g_sl_info_window_vtable = vtable;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_sl_info_update_identity_valid = 0;
+        g_sl_info_update_widget_vtable = 0;
+    }
+}
+
+static uint8_t arcane_sl_info_update_widget_is_live(uintptr_t widget)
+{
+    if (g_sl_info_update_identity_valid == 0 || g_sl_info_update_widget_vtable == 0)
+    {
+        return 0;
+    }
+
+    return arcane_sl_info_window_matches_vtable(widget, g_sl_info_update_widget_vtable);
+}
+
+static void __stdcall arcane_clear_sl_info_update_identity(void)
+{
+    g_sl_info_update_identity_valid = 0;
+    g_sl_info_update_widget_vtable = 0;
+}
+
 static void __stdcall arcane_capture_sl_info_update_rect(uintptr_t widget)
 {
     int32_t left;
@@ -10363,6 +10460,7 @@ static void __stdcall arcane_restore_sl_info_update_rect(uintptr_t widget)
     __try
     {
         if (g_sl_info_update_restore_rect == 0 || widget == 0 ||
+            !arcane_sl_info_update_widget_is_live(widget) ||
             !arcane_native_pointer_is_writable_object(widget, 0x18))
         {
             return;
@@ -10543,6 +10641,7 @@ static void __stdcall arcane_restore_sl_info_update_stock_page_state(uintptr_t w
     {
         exe_base = arcane_main_module_base();
         if (restore_stock_page_state == 0 || exe_base == 0 || widget == 0 ||
+            !arcane_sl_info_update_widget_is_live(widget) ||
             !arcane_native_pointer_is_writable_object(
                 widget,
                 ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
@@ -10634,6 +10733,7 @@ static void __stdcall arcane_restore_sl_info_update_page_state(uintptr_t widget)
     __try
     {
         if (restore_page_state == 0 || widget == 0 ||
+            !arcane_sl_info_update_widget_is_live(widget) ||
             !arcane_native_pointer_is_writable_object(
                 widget,
                 ARCANE_SLINFO_TRANSPORT_ID_OFFSET + sizeof(uint32_t)))
@@ -10666,6 +10766,11 @@ static void __stdcall arcane_dispatch_sl_info_updated(uintptr_t widget)
 {
     __try
     {
+        if (!arcane_sl_info_update_widget_is_live(widget))
+        {
+            return;
+        }
+
         arcane_sync_specialist_build_set_selector(widget);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -11654,6 +11759,34 @@ __declspec(naked) void arcane_fairy_visual_setup_call_hook(void)
     }
 }
 
+// Entry hook on the effect/particle child render dispatcher (FUN_00498c14). On entry EAX is
+// the render child; child+0x10 is the NStge geometry key and child+0x05 is the blend-mode
+// selector. The stock fire fairy (visual 66) that the dragon reuses draws its body with a
+// translucent glow blend, so a solid PBR albedo renders as a faint tinted spirit. When the
+// child is the custom dragon body (key 0x4FB09103) we force the blend selector to 0x04 -- the
+// exact value the solid wing/eagle bodies use, which also routes the caller onto the default
+// white color matrix -- so the dragon draws as a solid, full-color model. Scoped by geometry
+// key, so the fairy aura and every other effect are untouched. The overwritten prologue bytes
+// (55 8B EC 83 C4 B4 = push ebp / mov ebp,esp / add esp,-0x4C) are replicated before jumping
+// back, and EAX/EDX/ECX plus the stack argument are preserved for the original function.
+__declspec(naked) void arcane_dragon_fairy_solid_render_hook(void)
+{
+    __asm
+    {
+        test eax, eax
+        jz arcane_dragon_fairy_solid_render_passthrough
+        cmp dword ptr [eax + 0x10], 0x4FB09103
+        jne arcane_dragon_fairy_solid_render_passthrough
+        mov byte ptr [eax + 5], 0x04
+
+    arcane_dragon_fairy_solid_render_passthrough:
+        push ebp
+        mov ebp, esp
+        add esp, -0x4C
+        jmp dword ptr [g_dragon_fairy_solid_render_continue]
+    }
+}
+
 __declspec(naked) void arcane_motion_dispatch_hook(void)
 {
     __asm
@@ -11874,6 +12007,8 @@ __declspec(naked) void arcane_sl_info_update_call_hook(void)
         pushad
         pushfd
         push dword ptr [g_sl_info_update_widget]
+        call arcane_capture_sl_info_update_identity
+        push dword ptr [g_sl_info_update_widget]
         call arcane_capture_sl_info_update_rect
         push dword ptr [g_sl_info_update_widget]
         call arcane_capture_sl_info_update_page_state
@@ -11894,6 +12029,7 @@ __declspec(naked) void arcane_sl_info_update_call_hook(void)
         call arcane_dispatch_sl_info_updated
         push dword ptr [g_sl_info_update_widget]
         call arcane_restore_sl_info_update_page_state
+        call arcane_clear_sl_info_update_identity
         popfd
         popad
         ret
@@ -12457,6 +12593,28 @@ ArcaneJumpHookHandle* arcane_install_fairy_visual_setup_hook(void* target)
 
     g_fairy_visual_setup_original = original;
     return arcane_install_call_hook(target, arcane_fairy_visual_setup_call_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_dragon_fairy_solid_render_hook(void* target)
+{
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    // FUN_00498c14 prologue: push ebp / mov ebp,esp / add esp,-0x4C.
+    if (*(uint8_t*)((uint32_t)target) != 0x55 ||
+        *(uint8_t*)((uint32_t)target + 1) != 0x8B ||
+        *(uint8_t*)((uint32_t)target + 2) != 0xEC ||
+        *(uint8_t*)((uint32_t)target + 3) != 0x83 ||
+        *(uint8_t*)((uint32_t)target + 4) != 0xC4 ||
+        *(uint8_t*)((uint32_t)target + 5) != 0xB4)
+    {
+        return NULL;
+    }
+
+    g_dragon_fairy_solid_render_continue = (uintptr_t)target + 6;
+    return arcane_install_jump_hook(target, arcane_dragon_fairy_solid_render_hook, 6);
 }
 
 ArcaneJumpHookHandle* arcane_install_key_bind_release_hook(void* target, void* callsite_target)
