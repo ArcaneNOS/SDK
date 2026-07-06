@@ -1525,6 +1525,7 @@ impl TitleFavoriteNativeRuntimeState {
         if !self.sync_character_scope() {
             return;
         }
+        self.poll_pending_click();
         if !self.should_sync_at(sdk_monotonic_millis()) {
             return;
         }
@@ -1570,6 +1571,17 @@ impl TitleFavoriteNativeRuntimeState {
         }
 
         character_id > 0
+    }
+
+    fn poll_pending_click(&self) {
+        let mut title_id = 0;
+        let mut favorite = 0;
+        let has_click =
+            unsafe { arcane_take_title_favorite_pending_click(&mut title_id, &mut favorite) } != 0;
+
+        if has_click && title_id >= 0 {
+            let _ = self.set_favorite(title_id, favorite != 0);
+        }
     }
 
     fn set_favorite(&self, title_id: i32, favorite: bool) -> bool {
@@ -3098,6 +3110,7 @@ unsafe extern "C" {
     fn arcane_handle_gold_eater_window_key_message(message: u32, virtual_key: u32) -> i32;
     fn arcane_sync_title_favorite_controls() -> i32;
     fn arcane_set_title_favorite_character_id(character_id: i32);
+    fn arcane_take_title_favorite_pending_click(title_id: *mut i32, favorite: *mut i32) -> i32;
     fn arcane_set_raid_box_drop_window_visible(visible: i32) -> i32;
     fn arcane_hide_existing_raid_box_drop_window() -> i32;
     fn arcane_clear_raid_box_drop_window_rows() -> i32;
@@ -7727,7 +7740,8 @@ mod tests {
         assert!(
             identity_capture.contains("g_sl_info_update_identity_valid = 0")
                 && identity_capture.contains("g_sl_info_update_widget_vtable = 0")
-                && identity_capture.contains("arcane_sl_info_window_matches_vtable(widget, vtable)")
+                && identity_capture
+                    .contains("arcane_sl_info_window_matches_vtable(widget, vtable)")
                 && identity_capture.contains("g_sl_info_window_vtable = vtable")
                 && slinfo_hook.find("call arcane_capture_sl_info_update_identity")
                     < slinfo_hook.find("call dword ptr [g_sl_info_update_original]")
@@ -8432,7 +8446,8 @@ mod tests {
             "arcane_title_window_ctor_hook",
             "arcane_dispatch_title_window_created",
             "arcane_install_title_window_ctor_hook",
-            "arcane_title_favorite_native_clicked(title_id, favorite)",
+            "arcane_queue_title_favorite_pending_click(title_id, favorite)",
+            "arcane_take_title_favorite_pending_click",
         ] {
             assert!(
                 bridge.contains(token),
@@ -9010,22 +9025,26 @@ mod tests {
         let cache_pos = click_handler
             .find("arcane_title_favorite_state_set(title_id, favorite != 0 ? 1 : 0);")
             .expect("click handler should cache the new favorite state");
-        let send_pos = click_handler
-            .find("arcane_title_favorite_native_clicked(title_id, favorite)")
-            .expect("click handler should still send the server packet");
+        let queue_pos = click_handler
+            .find("arcane_queue_title_favorite_pending_click(title_id, favorite)")
+            .expect("click handler should queue the server packet");
         let refresh_pos = click_handler
             .find("arcane_title_favorite_refresh_title_window(title_window);")
             .expect("click handler should repaint sorted title rows immediately");
 
         assert!(
-            cache_pos < send_pos && send_pos < refresh_pos,
-            "click handling must cache the state, send the packet, then refresh the sorted list immediately",
+            cache_pos < queue_pos && queue_pos < refresh_pos,
+            "click handling must cache the state, queue the packet, then refresh the sorted list immediately",
         );
         assert!(
             refresh_helper.contains("arcane_title_favorite_apply_favorite_order(title_window);")
                 && refresh_helper.contains("call refresh_fn")
                 && refresh_helper.contains("arcane_sync_title_favorite_controls();"),
             "manual click refresh must reuse the stock title refresh and then sync the favorite column",
+        );
+        assert!(
+            !click_handler.contains("arcane_title_favorite_native_clicked"),
+            "native row clicks must not enter Rust packet sending from the client release callback",
         );
     }
 
@@ -9318,7 +9337,9 @@ mod tests {
 
         assert!(
             production.contains("fn arcane_sync_title_favorite_controls() -> i32;")
+                && production.contains("fn arcane_take_title_favorite_pending_click")
                 && production.contains("TITLE_FAVORITE_NATIVE_RUNTIME.poll_sync();")
+                && production.contains("self.poll_pending_click();")
                 && production.contains("TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS")
                 && production.contains("fn arcane_install_title_window_ctor_hook")
                 && production.contains("TitleWindowCreateCallsite")
@@ -9355,6 +9376,13 @@ mod tests {
         assert!(
             production.contains(".send(&format!(\"arc_titlefav {title_id} {favorite_value}\"))"),
             "favorite clicks must use the existing Arcane title favorite packet",
+        );
+        assert!(
+            bridge.contains("arcane_queue_title_favorite_pending_click(title_id, favorite)")
+                && bridge.contains("InterlockedExchange(&g_title_favorite_pending_click_ready, 1)")
+                && bridge.contains("InterlockedExchange(&g_title_favorite_pending_click_ready, 0)")
+                && !bridge.contains("extern int arcane_title_favorite_native_clicked"),
+            "native title-favorite clicks must be queued and drained from Rust polling instead of sent from the UI callback",
         );
     }
 

@@ -39,7 +39,6 @@ extern void arcane_status_timer_native_window_closed(void);
 extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
 extern void arcane_raid_box_drop_native_window_closed(void);
-extern int arcane_title_favorite_native_clicked(int32_t title_id, int favorite);
 extern int arcane_sync_companion_skill_bar_layout_now(void);
 
 void arcane_community_quest_button_click_handler(void);
@@ -633,6 +632,9 @@ static uintptr_t g_title_favorite_click_parent = 0;
 static uintptr_t g_title_favorite_click_button = 0;
 static uintptr_t g_title_favorite_pending_window = 0;
 static uint32_t g_title_favorite_pending_attempts = 0;
+static volatile LONG g_title_favorite_pending_click_ready = 0;
+static int32_t g_title_favorite_pending_click_title_id = -1;
+static int32_t g_title_favorite_pending_click_favorite = 0;
 static int32_t g_title_favorite_state_ids[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint8_t g_title_favorite_state_values[ARCANE_TITLE_FAVORITE_STATE_CACHE_CAPACITY];
 static uint32_t g_title_favorite_state_count = 0;
@@ -2172,8 +2174,39 @@ __declspec(dllexport) void arcane_set_title_favorite_character_id(int32_t charac
     }
 
     g_title_favorite_character_id = character_id;
+    g_title_favorite_pending_click_title_id = -1;
+    g_title_favorite_pending_click_favorite = 0;
+    InterlockedExchange(&g_title_favorite_pending_click_ready, 0);
     arcane_title_favorite_state_clear();
     memset(g_title_favorite_button_checked_state, 0xFF, sizeof(g_title_favorite_button_checked_state));
+}
+
+__declspec(dllexport) int arcane_take_title_favorite_pending_click(int32_t* title_id, int32_t* favorite)
+{
+    if (title_id == NULL || favorite == NULL)
+    {
+        return 0;
+    }
+    if (InterlockedExchange(&g_title_favorite_pending_click_ready, 0) == 0)
+    {
+        return 0;
+    }
+
+    *title_id = g_title_favorite_pending_click_title_id;
+    *favorite = g_title_favorite_pending_click_favorite;
+    return *title_id >= 0 ? 1 : 0;
+}
+
+static void arcane_queue_title_favorite_pending_click(int32_t title_id, int favorite)
+{
+    if (title_id < 0)
+    {
+        return;
+    }
+
+    g_title_favorite_pending_click_title_id = title_id;
+    g_title_favorite_pending_click_favorite = favorite != 0 ? 1 : 0;
+    InterlockedExchange(&g_title_favorite_pending_click_ready, 1);
 }
 
 static uint8_t arcane_title_favorite_state_lookup(int32_t title_id, uint8_t* favorite)
@@ -3246,10 +3279,7 @@ static int arcane_title_favorite_handle_click(uintptr_t title_window, uintptr_t 
             favorite = cached_favorite == 0 ? 1 : 0;
             arcane_title_favorite_state_set(title_id, favorite != 0 ? 1 : 0);
         }
-        if (arcane_title_favorite_native_clicked(title_id, favorite) == 0)
-        {
-            return 0;
-        }
+        arcane_queue_title_favorite_pending_click(title_id, favorite);
         arcane_title_favorite_set_button_checked_if_changed((uint32_t)row_index, button, favorite != 0 ? 1 : 0);
         (void)arcane_title_favorite_refresh_title_window(title_window);
         return 1;
