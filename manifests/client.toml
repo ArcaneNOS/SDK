@@ -7,7 +7,7 @@ target_triple = "i686-pc-windows-msvc"
 [fingerprint]
 executable_name = "Arcane.exe"
 file_version = "0.9.3.3252"
-sha256 = "9FB456D7D276657AE925D8428936CFA8A48C37BE815A14925D01DB91B8D3B508"
+sha256 = "19BA79FB2ECA94A58CE4535211CCBCAD6B7334DF1C2D094360B6B54CC49F4F23"
 disk_size = 4073984
 preferred_base_address = 0x00400000
 
