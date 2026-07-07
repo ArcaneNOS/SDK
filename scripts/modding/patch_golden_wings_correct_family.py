@@ -64,7 +64,8 @@ CUSTOM_BOTTOM_EXTENSION_BY_STAGE = {
     "14": 0.30,
     "15-20": 0.38,
 }
-GOLDEN_RENDER_CENTER_Z = 0.05
+GOLDEN_RENDER_CENTER_Z = 0.25
+GOLDEN_RENDER_DEPTH_MULTIPLIER = 1.35
 # Working Tree and Christmas custom wings keep a single native body, disable
 # +0x5f, and use uniform +0x60 scale. For Golden, widen/size the generated
 # NStge geometry itself and keep +0x60 uniform so movement stays native-looking.
@@ -124,9 +125,9 @@ TEXTURE_STAGES: tuple[TextureStage, ...] = (
 # +12 -> 0x1BFA, +13 -> 0x1BFB, +14 -> 0x1BFC, +15..20 -> 0x1BFD.
 GOLDEN_WING_EFFECTS: tuple[EffectPatch, ...] = (
     EffectPatch(7156, 8159, "1-4", 0x4FB07406, 0x4FB07406),
-    EffectPatch(7157, 8160, "1-4", 0x4FB07407, 0x4FB07406),
+    EffectPatch(7157, 8160, "1-4", 0x4FB07407, 0x4FB07407),
     EffectPatch(7158, 8161, "5-8", 0x4FB0740E, 0x4FB0740E),
-    EffectPatch(7159, 8162, "5-8", 0x4FB0740F, 0x4FB0740E),
+    EffectPatch(7159, 8162, "5-8", 0x4FB0740F, 0x4FB0740F),
     EffectPatch(7160, 8163, "9-10", 0x4FB07416, 0x4FB07416),
     EffectPatch(7161, 8164, "11", 0x4FB0741E, 0x4FB0741E),
     EffectPatch(7162, 8165, "12", 0x4FB07426, 0x4FB07426),
@@ -134,6 +135,25 @@ GOLDEN_WING_EFFECTS: tuple[EffectPatch, ...] = (
     EffectPatch(7164, 8167, "14", 0x4FB07436, 0x4FB07436),
     EffectPatch(7165, 8168, "15-20", 0x4FB0743E, 0x4FB0743E),
 )
+
+
+# Golden Eagle is style 0x05. Its low-tier stock script used the same right-side
+# texture for both paired Tree bodies, so +3/+4 sampled transparent pixels.
+GOLDEN_EAGLE_EFFECTS: tuple[EffectPatch, ...] = (
+    EffectPatch(8118, 8159, "1-4", 0x4FB07406, 0x4FB07406),
+    EffectPatch(8117, 8160, "1-4", 0x4FB07407, 0x4FB07407),
+    EffectPatch(8116, 8161, "5-8", 0x4FB0740E, 0x4FB0740E),
+    EffectPatch(8115, 8162, "5-8", 0x4FB0740F, 0x4FB0740F),
+    EffectPatch(8114, 8163, "9-10", 0x4FB07416, 0x4FB07416),
+    EffectPatch(8113, 8164, "11", 0x4FB0741E, 0x4FB0741E),
+    EffectPatch(8112, 8165, "12", 0x4FB07426, 0x4FB07426),
+    EffectPatch(8111, 8166, "13", 0x4FB0742E, 0x4FB0742E),
+    EffectPatch(8110, 8167, "14", 0x4FB07436, 0x4FB07436),
+    EffectPatch(8109, 8168, "15-20", 0x4FB0743E, 0x4FB0743E),
+)
+
+
+TARGET_EFFECT_PATCHES: tuple[EffectPatch, ...] = GOLDEN_WING_EFFECTS + GOLDEN_EAGLE_EFFECTS
 
 
 def parse_args() -> argparse.Namespace:
@@ -1050,7 +1070,7 @@ def tree_body_main() -> None:
     stages_by_label = {stage.label: stage for stage in TEXTURE_STAGES}
 
     built_texture_keys: set[int] = set()
-    for patch in GOLDEN_WING_EFFECTS:
+    for patch in TARGET_EFFECT_PATCHES:
         if patch.texture_key in built_texture_keys:
             continue
         built_texture_keys.add(patch.texture_key)
@@ -1077,13 +1097,14 @@ def tree_body_main() -> None:
             data_dir=args.data_dir,
             archives=archives,
             key=patch.texture_key,
-            template_key=stage.template_right_key,
+            template_key=stage.template_left_key if patch.texture_key == stage.left_key else stage.template_right_key,
             image=image,
         )
         preview_rows.append((stage.label, image, image))
         texture_manifest.append(
             {
                 "stage": stage.label,
+                "target_effect_id": patch.target_effect_id,
                 "texture_key": f"0x{patch.texture_key:08X}",
                 "source": f"{stage.source_prefix} right.png",
                 "tree_effect_id": patch.template_effect_id,
@@ -1109,7 +1130,7 @@ def tree_body_main() -> None:
     target_center_y_by_stage = {
         label: center_y for label, (_width, _height, center_y) in GOLDEN_RENDER_TARGET_BY_STAGE.items()
     }
-    for patch in GOLDEN_WING_EFFECTS:
+    for patch in TARGET_EFFECT_PATCHES:
         tree_effect = decode_nseff_effect(nseff_archive.get_record(patch.template_effect_id), export=True)
         patched = copy.deepcopy(tree_effect)
         child = first_child(patched, patch.template_effect_id)
@@ -1122,7 +1143,7 @@ def tree_body_main() -> None:
         transform = retune_child_scale_to_center(
             child,
             bounds=bounds,
-            render_scale_xyz=(scale, scale, scale),
+            render_scale_xyz=(scale, scale, scale * GOLDEN_RENDER_DEPTH_MULTIPLIER),
             target_center=(0.0, target_center_y_by_stage[patch.stage_label], GOLDEN_RENDER_CENTER_Z),
         )
         replacements[patch.target_effect_id] = encode_nseff_effect(patched, target_id=patch.target_effect_id)
@@ -1147,7 +1168,7 @@ def tree_body_main() -> None:
 
     verify_archive = NtDataArchive.from_path(nseff_output)
     verify: dict[str, object] = {}
-    for patch in GOLDEN_WING_EFFECTS:
+    for patch in TARGET_EFFECT_PATCHES:
         effect = decode_nseff_effect(verify_archive.get_record(patch.target_effect_id), export=True)
         child = first_child(effect, patch.target_effect_id)
         template_child = first_child(
@@ -1216,8 +1237,8 @@ def tree_body_main() -> None:
                     "Golden Eagle wings. Ghidra FUN_00498c14 renders child+0x10 as the NStge body, "
                     "child+0x90 as the texture override, and FUN_004987dc applies child+0x60. The old "
                     "Golden generator still wrote custom flat 0x4FB074xx bodies, so changing center_z "
-                    "could not fix the side-view stripe. Effects 7156..7165 now keep Tree body "
-                    "0x4FB07580..89 render keys and bind Golden textures through fixup_90."
+                    "could not fix the side-view stripe. Effects 7156..7165 and 8109..8118 now "
+                    "keep Tree body 0x4FB07580..89 render keys and bind Golden textures through fixup_90."
                 ),
                 "source_data_dir": str(args.data_dir),
                 "reference_dir": str(args.reference_dir),
