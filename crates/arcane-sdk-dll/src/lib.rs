@@ -7279,6 +7279,7 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     let received_header = unsafe { packet_header_bytes(packet) };
+    let is_minimap_layout_state = received_header.is_some_and(|header| header == b"at");
     let is_community_quest_state = received_header.is_some_and(|header| header == b"cqst");
     let is_status_timer_state = received_header.is_some_and(|header| header == b"arc_tmr");
     let is_specialist_build_set_state =
@@ -7319,6 +7320,9 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
     if is_companion_skill_bar_layout_refresh {
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync_burst();
         NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION | UI_COMMIT_MINIMAP);
+    }
+    if is_minimap_layout_state {
+        NATIVE_UI_COMMITS.request(UI_COMMIT_MINIMAP);
     }
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = packet_text {
@@ -11146,6 +11150,10 @@ preferred_base_address = 0x00400000
             "minimap image must restore stock bounds with selector visible and move up when it is hidden",
         );
         assert!(
+            bridge.contains("if (selector_count <= 1)"),
+            "a single channel is informational, not a selector choice, so the minimap must still expand behind its channel label",
+        );
+        assert!(
             bridge.contains("ARCANE_MINIMAP_IMAGE_COMPACT_LEFT ARCANE_MINIMAP_IMAGE_STOCK_LEFT")
                 && bridge.contains(
                     "ARCANE_MINIMAP_IMAGE_COMPACT_RIGHT ARCANE_MINIMAP_IMAGE_STOCK_RIGHT"
@@ -11175,6 +11183,44 @@ preferred_base_address = 0x00400000
             production_source.contains("fn arcane_sync_minimap_selector_layout_now() -> i32;")
                 && production_source.contains("arcane_sync_minimap_selector_layout_now();"),
             "the UI-thread commit plane must re-sync minimap layout after the player is in world because the install-time sync can run before the minimap widget exists",
+        );
+    }
+
+    #[test]
+    fn minimap_layout_can_be_prepared_before_the_widget_becomes_visible() {
+        let bridge = include_str!("../native/bridge.c");
+        let minimap_sync = bridge
+            .split("static void arcane_sync_minimap_selector_layout(uintptr_t minimap)")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk
+                    .split("__declspec(dllexport) int arcane_sync_minimap_selector_layout_now")
+                    .next()
+            })
+            .expect("minimap layout sync helper should exist");
+
+        assert!(
+            !minimap_sync.contains("minimap + 0x18")
+                && !minimap_sync.contains("map_image + 0x18"),
+            "the at handler runs during map-entry setup, so hidden-but-constructed widgets must still receive their final bounds",
+        );
+    }
+
+    #[test]
+    fn at_packet_schedules_a_ui_thread_minimap_retry() {
+        let production_source = production_lib_source();
+        let recv_capture = production_source
+            .split("pub extern \"C\" fn arcane_capture_recv_packet")
+            .nth(1)
+            .and_then(|chunk| chunk.split("\n#[cfg(test)]").next())
+            .expect("receive capture function should exist");
+
+        assert!(
+            recv_capture.contains("let is_minimap_layout_state =")
+                && recv_capture.contains("header == b\"at\"")
+                && recv_capture.contains("if is_minimap_layout_state")
+                && recv_capture.contains("NATIVE_UI_COMMITS.request(UI_COMMIT_MINIMAP);"),
+            "the at packet must schedule a post-handler UI-thread retry instead of relying only on the early native callsite",
         );
     }
 

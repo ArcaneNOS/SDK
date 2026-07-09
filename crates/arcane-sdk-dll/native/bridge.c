@@ -6646,19 +6646,19 @@ static void arcane_sync_minimap_selector_layout(uintptr_t minimap)
     int32_t right;
     int32_t bottom;
 
-    if (minimap == 0 || *(uint8_t*)(minimap + 0x18) == 0)
+    if (minimap == 0)
     {
         return;
     }
 
     map_image = *(uintptr_t*)(minimap + ARCANE_MINIMAP_IMAGE_WIDGET_OFFSET);
-    if (map_image == 0 || *(uint8_t*)(map_image + 0x18) == 0)
+    if (map_image == 0)
     {
         return;
     }
 
     selector_count = *(int16_t*)(minimap + ARCANE_MINIMAP_SELECTOR_COUNT_OFFSET);
-    if (selector_count <= 0)
+    if (selector_count <= 1)
     {
         if (arcane_community_quest_read_widget_local_rect(map_image, &left, &top, &right, &bottom) &&
             left == ARCANE_MINIMAP_IMAGE_COMPACT_LEFT &&
