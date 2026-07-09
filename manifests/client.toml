@@ -412,6 +412,55 @@ deref_depth = 0
 ghidra_func = "FUN_005a08f8"
 offset_in_func = 0
 
+[symbols.HitVisualAuxBranch]
+resolved_va = 0x005A093B
+deref_depth = 0
+expected_bytes = "8B96BC000000837A04000F8F05040000"
+overwrite_len = 16
+abi = "ebx=visual esi=entity eax=visual_kind; invalid->0x005A0D4C; aux_positive->0x005A0D50; aux_nonpositive->0x005A094B"
+
+[symbols.HitVisualCallbackKind4]
+resolved_va = 0x005A0ADE
+deref_depth = 0
+expected_bytes = "8BD08BC6B1018B30FF5648"
+overwrite_len = 11
+abi = "ebx=visual esi=entity eax=visual_kind; valid->0x005A0AE9; invalid->0x005A0D4C"
+
+[symbols.HitVisualCallbackDefault]
+resolved_va = 0x005A0D41
+deref_depth = 0
+expected_bytes = "8BD08BC6B1018B30FF5648"
+overwrite_len = 11
+abi = "ebx=visual esi=entity eax=visual_kind; valid->0x005A0D4C; invalid->0x005A0D4C"
+
+[symbols.StaleTargetStatusEntry]
+resolved_va = 0x007331EC
+deref_depth = 0
+expected_bytes = "5356578BFA8BF033DB"
+overwrite_len = 9
+abi = "eax=context edx=entity; valid->0x007331F5; invalid->return eax=0"
+
+[symbols.NativeUiMemberRefreshGuard]
+resolved_va = 0x00580081
+deref_depth = 0
+expected_bytes = "8D55F88B86E80000000FBF00"
+overwrite_len = 12
+abi = "esi=window; member present->0x0058008D; member absent->0x005800B0"
+
+[symbols.WorldPlayerUpdateGuard]
+resolved_va = 0x0057009E
+deref_depth = 0
+expected_bytes = "A1A4DD91008B402080B8A9000000080F8589000000"
+overwrite_len = 21
+abi = "player live and state=8->0x005700B3; absent/not-ready->0x0057013C"
+
+[symbols.MissingGlyphGuard]
+resolved_va = 0x00480222
+deref_depth = 0
+expected_bytes = "8BF8A158127800"
+overwrite_len = 7
+abi = "eax=glyph; glyph present->0x00480229; null->0x004804C3"
+
 [symbols.FairyVisualSetupCallsite]
 resolved_va = 0x005A4836
 deref_depth = 0
