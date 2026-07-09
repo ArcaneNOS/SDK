@@ -21,6 +21,7 @@ windows-sys.workspace = true
 zeroize.workspace = true
 
 arcane-sdk-addons-example = { path = "../arcane-sdk-addons-example" }
+arcane-crash-protocol = { path = "../arcane-crash-protocol" }
 arcane-sdk-bindings = { path = "../arcane-sdk-bindings" }
 arcane-sdk-features = { path = "../arcane-sdk-features" }
 arcane-sdk-runtime = { path = "../arcane-sdk-runtime" }

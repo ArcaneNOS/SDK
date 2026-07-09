@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
@@ -64,6 +64,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::BSTR;
 use zeroize::Zeroize;
 
+mod crash_report;
 mod stock_splash;
 
 const EMBEDDED_SDK_CONFIG: &[u8] =
@@ -3594,6 +3595,7 @@ struct HostState {
     runtime_ready_sent: bool,
     free_phase_complete: bool,
     bootstrap: Option<BootstrapState>,
+    crash_reporter: Option<crash_report::CrashReporterRuntime>,
     nscli_catalog: Option<NscliCatalog>,
     transport_hooks: Option<InstalledTransportHooks>,
     nos0577_send_hooks: Vec<InstalledJumpHook>,
@@ -3820,6 +3822,7 @@ fn install_window_message_filter(
         thread_id != 0,
         "failed resolving current UI thread for alt-hotkey filter"
     );
+    crash_report::set_ui_thread_id(thread_id);
     let hook_handle = unsafe {
         SetWindowsHookExW(
             WH_GETMESSAGE,
@@ -4021,12 +4024,12 @@ impl ArcaneHost {
 
     fn prepare_show_phase(&self) -> anyhow::Result<()> {
         let _prepare_guard = self.bootstrap_prepare_lock.lock();
-        let module_handle = {
+        let (module_handle, needs_crash_reporter) = {
             let state = self.state.lock().expect("host mutex poisoned");
             if state.bootstrap.is_some() {
                 return Ok(());
             }
-            state.module_handle
+            (state.module_handle, state.crash_reporter.is_none())
         };
 
         anyhow::ensure!(
@@ -4037,6 +4040,30 @@ impl ArcaneHost {
         let module_dir = module_directory(module_handle)?;
         let bootstrap_log_path = module_dir.join("arcane-sdk.bootstrap.log");
         bootstrap_log!(&bootstrap_log_path, "show phase begin");
+        if needs_crash_reporter {
+            let crash_reporter =
+                crash_report::CrashReporterRuntime::install(module_handle, &module_dir);
+            let capabilities = crash_reporter.capabilities();
+            bootstrap_log!(
+                &bootstrap_log_path,
+                &format!(
+                    "crash capture installed text={} minidump={}",
+                    capabilities.text_enabled(),
+                    capabilities.dump_enabled()
+                ),
+            );
+            if !capabilities.text_enabled() {
+                log::warn!("Crash text capture is unavailable; SDK startup continues");
+            } else if !capabilities.dump_enabled() {
+                log::warn!(
+                    "Crash reporter helper is unavailable; SDK startup continues with text-only capture"
+                );
+            }
+            let mut state = self.state.lock().expect("host mutex poisoned");
+            if state.crash_reporter.is_none() {
+                state.crash_reporter = Some(crash_reporter);
+            }
+        }
         connect_client_lifetime_pipe_from_env(&bootstrap_log_path);
 
         bootstrap_log!(&bootstrap_log_path, "loading embedded sdk config");
@@ -4095,25 +4122,6 @@ impl ArcaneHost {
             }));
         }
 
-        // Vectored exception handler: record the faulting module + address of a hard fault
-        // (access violation, stack overflow, ...) to arcane-sdk.crash.log, even when the client's
-        // own exception filter swallows it and WER writes no dump. Observe-only -- it filters to
-        // fatal codes and returns EXCEPTION_CONTINUE_SEARCH, so the client's normal exception
-        // handling is unchanged. Complements the panic hook above, which only sees Rust panics.
-        {
-            let _ = CRASH_LOG_PATH.set(module_dir.join("arcane-sdk.crash.log"));
-            unsafe {
-                windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
-                    1,
-                    Some(arcane_crash_vectored_handler),
-                );
-            }
-            bootstrap_log!(
-                &bootstrap_log_path,
-                "crash vectored exception handler installed"
-            );
-        }
-
         let loaded_manifest = load_manifest(&module_dir, config.client.manifest_path.clone())?;
         config.client.manifest_path = loaded_manifest.path.clone();
         bootstrap_log!(
@@ -4138,6 +4146,18 @@ impl ArcaneHost {
                 verified_client.executable().base_address,
             ),
         );
+        crash_report::set_client_image(
+            verified_client.executable().base_address,
+            verified_client.executable().image_size,
+        );
+        crash_report::set_generations(0, 0);
+        crash_report::set_hook_active(0, false);
+        let executable_hash =
+            decode_sha256(&verified_client.executable().sha256).unwrap_or([0; 32]);
+        let sdk_hash = module_file_path(module_handle)
+            .and_then(|path| sha256_file(&path))
+            .unwrap_or([0; 32]);
+        crash_report::set_release_hashes(executable_hash, sdk_hash);
 
         LayoutValidator::new(verified_client.manifest())
             .validate_ported_core_layouts()
@@ -4830,6 +4850,15 @@ impl ArcaneHost {
 }
 
 fn module_directory(module_handle: usize) -> anyhow::Result<PathBuf> {
+    let module_path = module_file_path(module_handle)?;
+    let module_dir = module_path
+        .parent()
+        .map(Path::to_path_buf)
+        .context("module path has no parent directory")?;
+    Ok(module_dir)
+}
+
+fn module_file_path(module_handle: usize) -> anyhow::Result<PathBuf> {
     let module = module_handle as HMODULE;
     anyhow::ensure!(module != std::ptr::null_mut(), "module handle is null");
 
@@ -4837,13 +4866,29 @@ fn module_directory(module_handle: usize) -> anyhow::Result<PathBuf> {
     let len = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) };
     anyhow::ensure!(len != 0, "GetModuleFileNameW failed for module handle");
     buffer.truncate(len as usize);
+    Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
 
-    let module_path = PathBuf::from(String::from_utf16_lossy(&buffer));
-    let module_dir = module_path
-        .parent()
-        .map(Path::to_path_buf)
-        .context("module path has no parent directory")?;
-    Ok(module_dir)
+fn decode_sha256(encoded: &str) -> Option<[u8; 32]> {
+    let bytes = hex::decode(encoded.trim()).ok()?;
+    bytes.try_into().ok()
+}
+
+fn sha256_file(path: &Path) -> anyhow::Result<[u8; 32]> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("open hash source {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .with_context(|| format!("read hash source {}", path.display()))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hasher.finalize().into())
 }
 
 fn resolve_module_relative_path(module_dir: &Path, path: &Path) -> PathBuf {
@@ -7023,121 +7068,6 @@ pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
             HOST.forward_packet(PacketDirection::Sent, packet);
         }
     }
-}
-
-// --- Crash breadcrumb -------------------------------------------------------------------------
-// A vectored exception handler that names the faulting module + offset for a hard fault (access
-// violation, stack overflow, ...) in arcane-sdk.crash.log, even when the client's own exception
-// filter swallows the fault and WER produces no dump. Distinct from the panic hook, which only
-// catches Rust panics. Observe-only: filters to fatal exception codes and returns
-// EXCEPTION_CONTINUE_SEARCH so the client's own exception handling is left unchanged.
-static CRASH_LOG_PATH: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
-static CRASH_VEH_IN_HANDLER: AtomicBool = AtomicBool::new(false);
-static CRASH_VEH_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
-
-fn crash_module_for_address(addr: usize) -> (Option<String>, Option<usize>) {
-    use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        GetModuleHandleExW,
-    };
-    unsafe {
-        let mut module: HMODULE = std::ptr::null_mut();
-        let resolved = GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            addr as *const u16,
-            &mut module,
-        );
-        if resolved == 0 || module.is_null() {
-            return (None, None);
-        }
-        let base = module as usize;
-        let mut buffer = [0u16; 260];
-        let len = GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) as usize;
-        let name = if len == 0 {
-            None
-        } else {
-            let full = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
-            Some(
-                full.rsplit(|c: char| c == '\\' || c == '/')
-                    .next()
-                    .unwrap_or(full.as_str())
-                    .to_string(),
-            )
-        };
-        (name, Some(base))
-    }
-}
-
-unsafe extern "system" fn arcane_crash_vectored_handler(
-    info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
-) -> i32 {
-    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-    if info.is_null() {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    let record = unsafe { (*info).ExceptionRecord };
-    if record.is_null() {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    let code = unsafe { (*record).ExceptionCode } as u32;
-    // Only fatal hardware faults. The client raises frequent first-chance Delphi/language
-    // exceptions (e.g. 0x0EEDFADE) as normal control flow; ignoring them keeps this off the hot
-    // path and stops the log filling with noise.
-    let is_fatal = matches!(
-        code,
-        0xC0000005 | 0xC0000409 | 0xC00000FD | 0xC000001D | 0xC0000094 | 0xC0000096
-    );
-    if !is_fatal {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    // Cap the number of logged faults and guard against re-entry if our own logging faults.
-    if CRASH_VEH_LOG_COUNT.load(Ordering::Relaxed) >= 8
-        || CRASH_VEH_IN_HANDLER.swap(true, Ordering::AcqRel)
-    {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-
-    let fault_addr = unsafe { (*record).ExceptionAddress } as usize;
-    let number_parameters = unsafe { (*record).NumberParameters };
-    let exception_information = unsafe { (*record).ExceptionInformation };
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let (module_name, module_base) = crash_module_for_address(fault_addr);
-    let offset = module_base.map(|base| fault_addr.wrapping_sub(base));
-
-    let mut detail = String::new();
-    if code == 0xC0000005 && number_parameters >= 2 {
-        let op = match exception_information[0] {
-            0 => "read".to_string(),
-            1 => "write".to_string(),
-            8 => "execute".to_string(),
-            other => format!("op{other}"),
-        };
-        let target = exception_information[1];
-        detail = format!(" access={op} target=0x{target:08X}");
-    }
-
-    let line = format!(
-        "[CRASH] code=0x{code:08X} thread={thread_id} fault=0x{fault_addr:08X} module={} base=0x{:08X} offset=0x{:X}{detail}\n",
-        module_name.as_deref().unwrap_or("<unknown>"),
-        module_base.unwrap_or(0),
-        offset.unwrap_or(0),
-    );
-
-    if let Some(path) = CRASH_LOG_PATH.get() {
-        use std::io::Write as _;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = file.write_all(line.as_bytes());
-            let _ = file.flush();
-        }
-    }
-
-    CRASH_VEH_LOG_COUNT.fetch_add(1, Ordering::AcqRel);
-    CRASH_VEH_IN_HANDLER.store(false, Ordering::Release);
-    EXCEPTION_CONTINUE_SEARCH
 }
 
 #[unsafe(no_mangle)]

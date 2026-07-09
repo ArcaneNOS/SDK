@@ -71,6 +71,7 @@ name = "arcane-sdk-dll"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arcane-crash-protocol",
  "arcane-sdk-addons-example",
  "arcane-sdk-bindings",
  "arcane-sdk-features",
