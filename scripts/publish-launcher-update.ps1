@@ -287,15 +287,17 @@ function Invoke-SelfTest {
         'same.txt' = [pscustomobject]@{ Hash = 'aaa'; Size = 1 }
         'changed.txt' = [pscustomobject]@{ Hash = 'bbb'; Size = 2 }
         'removed.txt' = [pscustomobject]@{ Hash = 'ccc'; Size = 3 }
+        'arcane-crash-reporter.exe' = [pscustomobject]@{ Hash = 'old-reporter'; Size = 32768 }
     }
     $after = @{
         'same.txt' = [pscustomobject]@{ Hash = 'aaa'; Size = 1 }
         'changed.txt' = [pscustomobject]@{ Hash = 'ddd'; Size = 2 }
         'added/file name.txt' = [pscustomobject]@{ Hash = 'eee'; Size = 4 }
+        'arcane-crash-reporter.exe' = [pscustomobject]@{ Hash = 'new-reporter'; Size = 49152 }
     }
 
     $changed = @(Compare-ManifestFiles -Before $before -After $after)
-    foreach ($expected in @('added/file name.txt', 'changed.txt', 'removed.txt')) {
+    foreach ($expected in @('added/file name.txt', 'arcane-crash-reporter.exe', 'changed.txt', 'removed.txt')) {
         if ($changed -notcontains $expected) {
             throw "Self-test failed: expected changed path $expected"
         }
@@ -319,6 +321,17 @@ function Invoke-SelfTest {
     )
     if (($verifyUrls -join "`n") -ne ($expectedVerifyUrls -join "`n")) {
         throw "Self-test failed: unexpected CDN verification URL expansion: $($verifyUrls -join ', ')"
+    }
+
+    $reporterVerifyUrls = @(
+        ConvertTo-CdnVerificationUrls `
+            -CdnBaseUrl 'https://cdn.example.com/' `
+            -RelativePath 'arcane-crash-reporter.exe' `
+            -FileVersion 'reporter123'
+    )
+    if ($reporterVerifyUrls -notcontains 'https://cdn.example.com/arcane-crash-reporter.exe?v=reporter123' -or
+        $reporterVerifyUrls -notcontains 'https://cdn.example.com/client/arcane-crash-reporter.exe?v=reporter123') {
+        throw "Self-test failed: changed reporter is not covered by CDN verification URLs: $($reporterVerifyUrls -join ', ')"
     }
 
     Write-Host 'publish-launcher-update.ps1 self-test passed.'

@@ -3,11 +3,15 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane_sdk_dll.dll'
 $fallbackSource = Join-Path $repoRoot 'dist\EWSF.EWS'
+$reporterSource = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane-crash-reporter.exe'
+$reporterFallbackSource = Join-Path $repoRoot 'dist\arcane-crash-reporter.exe'
 $target = 'C:\Arcane\EWSF.EWS'
 $backendTarget = 'C:\Arcane\arcane_sdk_dll.dll'
+$reporterTarget = 'C:\Arcane\arcane-crash-reporter.exe'
 $backup = 'C:\Arcane\EWSF.EWS.bak'
 $log = Join-Path $repoRoot 'deploy-ewsf.log'
-$minimumPayloadBytes = 1MB
+$minimumDllBytes = 1MB
+$minimumReporterBytes = 32KB
 $embeddedOnlyArtifacts = @(
     'C:\Arcane\manifests\client.toml',
     'C:\Arcane\config\arcane-sdk.toml'
@@ -25,18 +29,39 @@ function Write-DeployLog {
 }
 
 function Resolve-ValidPayload {
-    foreach ($candidate in @($source, $fallbackSource)) {
+    param(
+        [string[]]$Candidates,
+        [long]$MinimumBytes,
+        [string]$Description
+    )
+
+    foreach ($candidate in $Candidates) {
         if (-not (Test-Path -LiteralPath $candidate)) {
             continue
         }
 
         $item = Get-Item -LiteralPath $candidate
-        if ($item.Length -ge $minimumPayloadBytes) {
+        if ($item.Length -ge $MinimumBytes) {
             return $item
         }
     }
 
-    throw "No valid Arcane SDK payload found. Checked $source and $fallbackSource"
+    throw "No valid $Description payload found. Checked $($Candidates -join ', ')"
+}
+
+function Copy-VerifiedPayload {
+    param(
+        [System.IO.FileInfo]$Payload,
+        [string]$Destination
+    )
+
+    Copy-Item -LiteralPath $Payload.FullName -Destination $Destination -Force
+    $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Payload.FullName).Hash
+    $targetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash
+    if ($sourceHash -ne $targetHash) {
+        throw "Arcane SDK deployment hash mismatch: $($Payload.FullName) -> $Destination"
+    }
+    Write-DeployLog "Deployed $($Payload.FullName) ($($Payload.Length) bytes, sha256=$sourceHash) to $Destination."
 }
 
 function Wait-ForClientExit {
@@ -59,11 +84,18 @@ if (Test-Path -LiteralPath $target) {
     Write-DeployLog 'Backed up current EWSF.EWS to EWSF.EWS.bak.'
 }
 
-$payload = Resolve-ValidPayload
-Copy-Item -LiteralPath $payload.FullName -Destination $target -Force
-Write-DeployLog "Deployed $($payload.FullName) ($($payload.Length) bytes) to C:\\Arcane\\EWSF.EWS."
-Copy-Item -LiteralPath $payload.FullName -Destination $backendTarget -Force
-Write-DeployLog "Deployed $($payload.FullName) ($($payload.Length) bytes) to C:\\Arcane\\arcane_sdk_dll.dll."
+$payload = Resolve-ValidPayload `
+    -Candidates @($source, $fallbackSource) `
+    -MinimumBytes $minimumDllBytes `
+    -Description 'Arcane SDK DLL'
+$reporterPayload = Resolve-ValidPayload `
+    -Candidates @($reporterSource, $reporterFallbackSource) `
+    -MinimumBytes $minimumReporterBytes `
+    -Description 'Arcane crash reporter'
+
+Copy-VerifiedPayload -Payload $payload -Destination $target
+Copy-VerifiedPayload -Payload $payload -Destination $backendTarget
+Copy-VerifiedPayload -Payload $reporterPayload -Destination $reporterTarget
 
 foreach ($artifact in $embeddedOnlyArtifacts) {
     if (Test-Path -LiteralPath $artifact) {
