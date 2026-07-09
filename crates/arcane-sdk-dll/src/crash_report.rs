@@ -441,6 +441,17 @@ pub fn set_hook_active(index: usize, active: bool) {
     }
 }
 
+#[cfg(test)]
+pub fn active_hook_words() -> [u32; 4] {
+    std::array::from_fn(|index| CRASH_ACTIVE_HOOK_WORDS[index].load(Ordering::Acquire))
+}
+
+pub fn clear_hook_activity() {
+    for word in &CRASH_ACTIVE_HOOK_WORDS {
+        word.store(0, Ordering::Release);
+    }
+}
+
 pub fn set_release_hashes(executable: [u8; 32], sdk: [u8; 32]) {
     store_hash(&CRASH_EXECUTABLE_HASH_WORDS, executable);
     store_hash(&CRASH_SDK_HASH_WORDS, sdk);

@@ -3,6 +3,7 @@ use arcane_sdk_addons_example::{
     MotionEmoteCatalog, MotionEmoteClient, MotionEmoteDispatcher, install_example_addons,
 };
 use arcane_sdk_bindings::client::VerifiedClient;
+use arcane_sdk_bindings::manifest::HookContract;
 use arcane_sdk_bindings::{
     BattlePassMissionRow as NativeBattlePassMissionRow, CharacterCreationBindings, ClientBindings,
     ClientManifest, ClientPacketGateway, CompanionSkillBarBindings, CompanionSkillSlotActivity,
@@ -3513,6 +3514,147 @@ impl Drop for InstalledJumpHook {
 unsafe impl Send for InstalledJumpHook {}
 unsafe impl Sync for InstalledJumpHook {}
 
+const HOOK_BIT_HIT_TARGET_GUARDS: usize = 0;
+const HOOK_BIT_STOCK_NULL_GUARDS: usize = 1;
+const HOOK_BIT_TITLE_FAVORITE: usize = 2;
+const HOOK_BIT_COMPANION_LAYOUT: usize = 3;
+const HOOK_BIT_WING_OVERRIDE: usize = 4;
+const HOOK_BIT_QUICKSLOT_INVENTORY: usize = 5;
+const HOOK_BIT_ROLE_RENDERING: usize = 6;
+
+#[derive(Default)]
+struct HookInstallTransaction {
+    hooks: Vec<InstalledJumpHook>,
+    bits: Vec<usize>,
+}
+
+impl HookInstallTransaction {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    unsafe fn install(
+        &mut self,
+        client: &VerifiedClient,
+        symbol: &str,
+        installer: CrashGuardInstaller,
+        bit: usize,
+    ) -> anyhow::Result<()> {
+        let (target, contract) = client.verify_hook_contract(symbol)?;
+        unsafe { self.install_at(target as *mut c_void, &contract, installer, bit) }
+            .with_context(|| format!("failed installing verified hook contract {symbol}"))
+    }
+
+    unsafe fn install_at(
+        &mut self,
+        target: *mut c_void,
+        contract: &HookContract,
+        installer: CrashGuardInstaller,
+        bit: usize,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!target.is_null(), "hook transaction target is null");
+        anyhow::ensure!(
+            contract.overwrite_len as usize == contract.expected_bytes.len(),
+            "hook transaction contract length mismatch: bytes={} overwrite_len={}",
+            contract.expected_bytes.len(),
+            contract.overwrite_len
+        );
+        let actual = unsafe {
+            std::slice::from_raw_parts(target.cast::<u8>(), contract.expected_bytes.len())
+        };
+        anyhow::ensure!(
+            actual == contract.expected_bytes,
+            "hook transaction byte mismatch at {target:p}: expected {}, got {}",
+            hex::encode_upper(&contract.expected_bytes),
+            hex::encode_upper(actual)
+        );
+        let hook = unsafe {
+            InstalledJumpHook::install_verified_crash_guard(
+                target,
+                contract.overwrite_len,
+                installer,
+            )
+        }?;
+        self.add(hook, bit);
+        Ok(())
+    }
+
+    fn add(&mut self, hook: InstalledJumpHook, bit: usize) {
+        self.hooks.push(hook);
+        if !self.bits.contains(&bit) {
+            self.bits.push(bit);
+        }
+    }
+
+    fn commit(mut self) -> InstalledHookGroup {
+        for &bit in &self.bits {
+            crash_report::set_hook_active(bit, true);
+        }
+        InstalledHookGroup {
+            hooks: std::mem::take(&mut self.hooks),
+            bits: std::mem::take(&mut self.bits),
+        }
+    }
+}
+
+impl Drop for HookInstallTransaction {
+    fn drop(&mut self) {
+        while let Some(hook) = self.hooks.pop() {
+            drop(hook);
+        }
+    }
+}
+
+#[derive(Default)]
+struct InstalledHookGroup {
+    hooks: Vec<InstalledJumpHook>,
+    bits: Vec<usize>,
+}
+
+impl Drop for InstalledHookGroup {
+    fn drop(&mut self) {
+        while let Some(hook) = self.hooks.pop() {
+            drop(hook);
+        }
+        for &bit in &self.bits {
+            crash_report::set_hook_active(bit, false);
+        }
+    }
+}
+
+#[derive(Default)]
+struct InstalledTrampolineGroup {
+    hooks: Vec<InstalledTrampoline>,
+    bits: Vec<usize>,
+}
+
+impl InstalledTrampolineGroup {
+    fn activate(hooks: Vec<InstalledTrampoline>, bits: impl IntoIterator<Item = usize>) -> Self {
+        let mut unique = Vec::new();
+        for bit in bits {
+            if !unique.contains(&bit) {
+                crash_report::set_hook_active(bit, true);
+                unique.push(bit);
+            }
+        }
+        Self {
+            hooks,
+            bits: unique,
+        }
+    }
+}
+
+impl Drop for InstalledTrampolineGroup {
+    fn drop(&mut self) {
+        while let Some(hook) = self.hooks.pop() {
+            drop(hook);
+        }
+        for &bit in &self.bits {
+            crash_report::set_hook_active(bit, false);
+        }
+    }
+}
+
 fn player_reputation_icon_draw_setup_hooks() -> [(&'static str, *const c_void, u32); 3] {
     [
         (
@@ -3537,38 +3679,32 @@ struct NativeHooks {
     _packet_send: Option<InstalledTrampoline>,
     _packet_recv: Option<InstalledTrampoline>,
     _battle_pass_render: Option<InstalledJumpHook>,
-    _role_name_draw: Option<InstalledTrampoline>,
-    _role_reputation_icon_draw: Vec<InstalledTrampoline>,
-    _role_icon_draw: Option<InstalledTrampoline>,
+    _role_rendering_hooks: InstalledTrampolineGroup,
     _nscli_capture: Option<InstalledJumpHook>,
     _key_bind: Option<InstalledJumpHook>,
     _key_bind_release: Option<InstalledJumpHook>,
     _space_target_candidate_filter: Option<InstalledJumpHook>,
     _target_apply_block: Option<InstalledJumpHook>,
     _hit_visual_update_guard: Option<InstalledJumpHook>,
-    _crash_guards: Vec<InstalledJumpHook>,
-    _stock_null_guards: Vec<InstalledJumpHook>,
+    _crash_guards: InstalledHookGroup,
+    _stock_null_guards: InstalledHookGroup,
     _fairy_visual_setup: Option<InstalledJumpHook>,
     _dragon_fairy_solid_render: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
     _standard_info_ctor: Option<InstalledJumpHook>,
-    _title_window_ctor: Option<InstalledJumpHook>,
-    _title_window_refresh: Vec<InstalledJumpHook>,
+    _title_favorite_hooks: InstalledHookGroup,
     _sl_info_update: Option<InstalledJumpHook>,
     _sl_info_visibility: Option<InstalledJumpHook>,
     _motion_skill_event: Option<InstalledJumpHook>,
-    _quickslot_mount_inventory_early_gate: Option<InstalledJumpHook>,
-    _quickslot_mount_inventory_gate: Option<InstalledJumpHook>,
-    _quickslot_mount_inventory_qset_guard: Option<InstalledJumpHook>,
+    _quickslot_inventory_hooks: InstalledHookGroup,
     _sp_perfection_limited_card_accept: Option<InstalledJumpHook>,
     _sp_perfection_limited_stone_resolver: Option<InstalledJumpHook>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
-    _wing_pre_resolve: Option<InstalledJumpHook>,
-    _wing_display: Option<InstalledJumpHook>,
+    _wing_hooks: InstalledHookGroup,
     _window_message_filter: Option<WindowMessageFilter>,
     _community_quest_button: Option<InstalledJumpHook>,
     _minimap_selector_layout: Option<InstalledJumpHook>,
-    _companion_skill_bar_layout: Vec<InstalledJumpHook>,
+    _companion_skill_bar_layout: InstalledHookGroup,
     _gold_eater_npc_interaction_gate: Option<InstalledJumpHook>,
     _family_reward_fxp_active_state: Option<InstalledJumpHook>,
 }
@@ -4234,7 +4370,7 @@ impl ArcaneHost {
         NATIVE_SCREEN_GENERATION.store(0, Ordering::Release);
         NATIVE_WORLD_GENERATION.store(0, Ordering::Release);
         crash_report::set_generations(0, 0);
-        crash_report::set_hook_active(0, false);
+        crash_report::clear_hook_activity();
         let executable_hash =
             decode_sha256(&verified_client.executable().sha256).unwrap_or([0; 32]);
         let sdk_hash = module_file_path(module_handle)
@@ -5270,7 +5406,7 @@ fn install_community_quest_button_hook(
 
 fn install_companion_skill_bar_layout_hooks(
     client: &VerifiedClient,
-) -> anyhow::Result<Vec<InstalledJumpHook>> {
+) -> anyhow::Result<InstalledHookGroup> {
     const PARTNER_POSITION_CALLSITES: &[&str] = &[
         "PartnerSkillBarPositionCallsiteCreate",
         "PartnerSkillBarPositionCallsiteMainLayout",
@@ -5284,38 +5420,34 @@ fn install_companion_skill_bar_layout_hooks(
         "PetSkillBarPositionCallsiteFallback",
     ];
 
-    let mut hooks = Vec::new();
+    let mut transaction = HookInstallTransaction::new();
     for symbol in PARTNER_POSITION_CALLSITES {
         let target = client
             .resolve_symbol(symbol)
             .with_context(|| format!("manifest is missing {symbol}"))?;
-        hooks.push(
-            unsafe {
-                InstalledJumpHook::install_companion_partner_skill_bar_layout(target as *mut c_void)
-            }
-            .with_context(|| {
-                format!(
-                    "failed installing partner skill-bar layout hook {symbol} at 0x{target:08X}"
-                )
-            })?,
-        );
+        let hook = unsafe {
+            InstalledJumpHook::install_companion_partner_skill_bar_layout(target as *mut c_void)
+        }
+        .with_context(|| {
+            format!("failed installing partner skill-bar layout hook {symbol} at 0x{target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_COMPANION_LAYOUT);
     }
 
     for symbol in PET_POSITION_CALLSITES {
         let target = client
             .resolve_symbol(symbol)
             .with_context(|| format!("manifest is missing {symbol}"))?;
-        hooks.push(
-            unsafe {
-                InstalledJumpHook::install_companion_pet_skill_bar_layout(target as *mut c_void)
-            }
-            .with_context(|| {
-                format!("failed installing pet skill-bar layout hook {symbol} at 0x{target:08X}")
-            })?,
-        );
+        let hook = unsafe {
+            InstalledJumpHook::install_companion_pet_skill_bar_layout(target as *mut c_void)
+        }
+        .with_context(|| {
+            format!("failed installing pet skill-bar layout hook {symbol} at 0x{target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_COMPANION_LAYOUT);
     }
 
-    Ok(hooks)
+    Ok(transaction.commit())
 }
 
 fn nt_data_archive_contains_entry_id(path: &Path, entry_id: u32) -> bool {
@@ -5531,97 +5663,59 @@ fn install_native_hooks(
     };
 
     let crash_guards = {
-        let (hit_aux_target, hit_aux_contract) =
-            client.verify_hook_contract("HitVisualAuxBranch")?;
-        let (hit_kind4_target, hit_kind4_contract) =
-            client.verify_hook_contract("HitVisualCallbackKind4")?;
-        let (hit_default_target, hit_default_contract) =
-            client.verify_hook_contract("HitVisualCallbackDefault")?;
-        let (target_status_target, target_status_contract) =
-            client.verify_hook_contract("StaleTargetStatusEntry")?;
-        let specifications: [(&str, usize, u32, CrashGuardInstaller); 4] = [
-            (
+        let mut transaction = HookInstallTransaction::new();
+        unsafe {
+            transaction.install(
+                client,
                 "HitVisualAuxBranch",
-                hit_aux_target,
-                hit_aux_contract.overwrite_len,
                 arcane_install_hit_visual_aux_guard_hook,
-            ),
-            (
+                HOOK_BIT_HIT_TARGET_GUARDS,
+            )?;
+            transaction.install(
+                client,
                 "HitVisualCallbackKind4",
-                hit_kind4_target,
-                hit_kind4_contract.overwrite_len,
                 arcane_install_hit_visual_callback_kind4_guard_hook,
-            ),
-            (
+                HOOK_BIT_HIT_TARGET_GUARDS,
+            )?;
+            transaction.install(
+                client,
                 "HitVisualCallbackDefault",
-                hit_default_target,
-                hit_default_contract.overwrite_len,
                 arcane_install_hit_visual_callback_default_guard_hook,
-            ),
-            (
+                HOOK_BIT_HIT_TARGET_GUARDS,
+            )?;
+            transaction.install(
+                client,
                 "StaleTargetStatusEntry",
-                target_status_target,
-                target_status_contract.overwrite_len,
                 arcane_install_stale_target_status_guard_hook,
-            ),
-        ];
-        let mut hooks = Vec::with_capacity(specifications.len());
-        for (symbol, target, overwrite_len, installer) in specifications {
-            hooks.push(
-                unsafe {
-                    InstalledJumpHook::install_verified_crash_guard(
-                        target as *mut c_void,
-                        overwrite_len,
-                        installer,
-                    )
-                }
-                .with_context(|| format!("failed installing {symbol}"))?,
-            );
+                HOOK_BIT_HIT_TARGET_GUARDS,
+            )?;
         }
-        hooks
+        transaction.commit()
     };
 
     let stock_null_guards = {
-        let (native_ui_target, native_ui_contract) =
-            client.verify_hook_contract("NativeUiMemberRefreshGuard")?;
-        let (world_player_target, world_player_contract) =
-            client.verify_hook_contract("WorldPlayerUpdateGuard")?;
-        let (missing_glyph_target, missing_glyph_contract) =
-            client.verify_hook_contract("MissingGlyphGuard")?;
-        let specifications: [(&str, usize, u32, CrashGuardInstaller); 3] = [
-            (
+        let mut transaction = HookInstallTransaction::new();
+        unsafe {
+            transaction.install(
+                client,
                 "NativeUiMemberRefreshGuard",
-                native_ui_target,
-                native_ui_contract.overwrite_len,
                 arcane_install_native_ui_member_refresh_guard_hook,
-            ),
-            (
+                HOOK_BIT_STOCK_NULL_GUARDS,
+            )?;
+            transaction.install(
+                client,
                 "WorldPlayerUpdateGuard",
-                world_player_target,
-                world_player_contract.overwrite_len,
                 arcane_install_world_player_update_guard_hook,
-            ),
-            (
+                HOOK_BIT_STOCK_NULL_GUARDS,
+            )?;
+            transaction.install(
+                client,
                 "MissingGlyphGuard",
-                missing_glyph_target,
-                missing_glyph_contract.overwrite_len,
                 arcane_install_missing_glyph_guard_hook,
-            ),
-        ];
-        let mut hooks = Vec::with_capacity(specifications.len());
-        for (symbol, target, overwrite_len, installer) in specifications {
-            hooks.push(
-                unsafe {
-                    InstalledJumpHook::install_verified_crash_guard(
-                        target as *mut c_void,
-                        overwrite_len,
-                        installer,
-                    )
-                }
-                .with_context(|| format!("failed installing {symbol}"))?,
-            );
+                HOOK_BIT_STOCK_NULL_GUARDS,
+            )?;
         }
-        hooks
+        transaction.commit()
     };
 
     let fairy_visual_setup = match client.resolve_symbol("FairyVisualSetupCallsite") {
@@ -5711,88 +5805,55 @@ fn install_native_hooks(
         None
     };
 
-    let (role_name_draw, role_reputation_icon_draw, role_icon_draw) = if install_role_name_draw {
+    let role_rendering_hooks = if install_role_name_draw {
         let player_name_color_draw_setup =
             decode_runtime_symbol_name(SYMBOL_PLAYER_NAME_COLOR_DRAW_SETUP);
-        let role_name_draw = match client.resolve_symbol(&player_name_color_draw_setup) {
-            Some(target) => match unsafe {
-                InstalledTrampoline::install(
-                    target as *mut c_void,
-                    arcane_player_name_draw_hook as *const c_void,
-                    PLAYER_NAME_DRAW_HOOK_LEN,
-                    true,
-                )
-            } {
-                Ok(hook) => Some(hook),
-                Err(error) => {
-                    log::warn!("Role-name draw hook unavailable at 0x{target:08X}: {error:#}");
-                    None
-                }
-            },
-            None => {
-                log::warn!(
-                    "Role-name draw hook unavailable: manifest is missing PlayerNameColorDrawSetup"
-                );
-                None
-            }
-        };
+        let target = client
+            .resolve_symbol(&player_name_color_draw_setup)
+            .context("manifest is missing PlayerNameColorDrawSetup")?;
+        let role_name_draw = unsafe {
+            InstalledTrampoline::install(
+                target as *mut c_void,
+                arcane_player_name_draw_hook as *const c_void,
+                PLAYER_NAME_DRAW_HOOK_LEN,
+                true,
+            )
+        }
+        .with_context(|| format!("failed installing role-name draw hook at 0x{target:08X}"))?;
+
         let mut role_reputation_icon_draw = Vec::new();
         for (symbol, hook_fn, hook_len) in player_reputation_icon_draw_setup_hooks() {
-            match client.resolve_symbol(symbol) {
-                Some(target) => match unsafe {
-                    InstalledTrampoline::install(target as *mut c_void, hook_fn, hook_len, true)
-                } {
-                    Ok(hook) => {
-                        log::warn!(
-                            "Extra reputation icon hook installed symbol={symbol} at 0x{target:08X}"
-                        );
-                        role_reputation_icon_draw.push(hook);
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "Extra reputation icon hook unavailable for {symbol} at 0x{target:08X}: {error:#}"
-                        );
-                    }
-                },
-                None => {
-                    log::warn!(
-                        "Extra reputation icon hook unavailable: manifest is missing {symbol}"
-                    );
-                }
+            let target = client
+                .resolve_symbol(symbol)
+                .with_context(|| format!("manifest is missing {symbol}"))?;
+            let hook = unsafe {
+                InstalledTrampoline::install(target as *mut c_void, hook_fn, hook_len, true)
             }
+            .with_context(|| {
+                format!("failed installing reputation icon hook {symbol} at 0x{target:08X}")
+            })?;
+            role_reputation_icon_draw.push(hook);
         }
-        let role_icon_draw = match client.resolve_symbol("PlayerRoleIconDrawSetup") {
-            Some(target) => match unsafe {
-                InstalledTrampoline::install(
-                    target as *mut c_void,
-                    arcane_player_role_icon_draw_hook as *const c_void,
-                    PLAYER_ROLE_ICON_DRAW_HOOK_LEN,
-                    true,
-                )
-            } {
-                Ok(hook) => {
-                    log::warn!(
-                        "Extra role icon fallback hook installed symbol=PlayerRoleIconDrawSetup at 0x{target:08X}"
-                    );
-                    Some(hook)
-                }
-                Err(error) => {
-                    log::warn!(
-                        "Extra role icon fallback hook unavailable at 0x{target:08X}: {error:#}"
-                    );
-                    None
-                }
-            },
-            None => {
-                log::warn!(
-                    "Extra role icon fallback hook unavailable: manifest is missing PlayerRoleIconDrawSetup"
-                );
-                None
-            }
-        };
-        (role_name_draw, role_reputation_icon_draw, role_icon_draw)
+
+        let target = client
+            .resolve_symbol("PlayerRoleIconDrawSetup")
+            .context("manifest is missing PlayerRoleIconDrawSetup")?;
+        let role_icon_draw = unsafe {
+            InstalledTrampoline::install(
+                target as *mut c_void,
+                arcane_player_role_icon_draw_hook as *const c_void,
+                PLAYER_ROLE_ICON_DRAW_HOOK_LEN,
+                true,
+            )
+        }
+        .with_context(|| format!("failed installing role icon fallback hook at 0x{target:08X}"))?;
+        let mut hooks = Vec::with_capacity(role_reputation_icon_draw.len() + 2);
+        hooks.push(role_name_draw);
+        hooks.extend(role_reputation_icon_draw);
+        hooks.push(role_icon_draw);
+        InstalledTrampolineGroup::activate(hooks, [HOOK_BIT_ROLE_RENDERING])
     } else {
-        (None, Vec::new(), None)
+        InstalledTrampolineGroup::default()
     };
 
     let motion_dispatch = if install_motion_dispatch {
@@ -5861,68 +5922,38 @@ fn install_native_hooks(
         None
     };
 
-    let title_window_ctor = if install_standard_info_ctor {
-        match client.resolve_symbol("TitleWindowCreateCallsite") {
-            Some(target) => {
-                match unsafe { InstalledJumpHook::install_title_window_ctor(target as *mut c_void) }
-                {
-                    Ok(hook) => Some(hook),
-                    Err(error) => {
-                        log::warn!(
-                            "Title-window ctor hook unavailable at 0x{target:08X}: {error:#}"
-                        );
-                        None
-                    }
-                }
-            }
-            None => {
-                log::warn!(
-                    "Title-window ctor hook unavailable: manifest is missing TitleWindowCreateCallsite"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let title_favorite_hooks = if install_standard_info_ctor {
+        let mut transaction = HookInstallTransaction::new();
+        let target = client
+            .resolve_symbol("TitleWindowCreateCallsite")
+            .context("manifest is missing TitleWindowCreateCallsite")?;
+        let hook = unsafe { InstalledJumpHook::install_title_window_ctor(target as *mut c_void) }
+            .with_context(|| {
+            format!("failed installing title-window ctor hook at 0x{target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_TITLE_FAVORITE);
 
-    let title_window_refresh = if install_standard_info_ctor {
-        let mut hooks = Vec::new();
         for symbol in [
             "TitleWindowRefreshCallsiteReset",
             "TitleWindowRefreshCallsitePopulate",
             "TitleWindowRefreshCallsiteScroll",
             "TitleWindowRefreshCallsitePacketUpdate",
         ] {
-            match client.resolve_symbol(symbol) {
-                Some(target) => match unsafe {
-                    InstalledJumpHook::install_title_window_refresh(target as *mut c_void)
-                } {
-                    Ok(hook) => hooks.push(hook),
-                    Err(error) => {
-                        log::warn!(
-                            "Title-window refresh hook unavailable for {symbol} at 0x{target:08X}: {error:#}"
-                        );
-                    }
-                },
-                None => {
-                    log::warn!(
-                        "Title-window refresh hook unavailable: manifest is missing {symbol}"
-                    );
-                }
-            }
+            let target = client
+                .resolve_symbol(symbol)
+                .with_context(|| format!("manifest is missing {symbol}"))?;
+            let hook =
+                unsafe { InstalledJumpHook::install_title_window_refresh(target as *mut c_void) }
+                    .with_context(|| {
+                    format!(
+                        "failed installing title-window refresh hook {symbol} at 0x{target:08X}"
+                    )
+                })?;
+            transaction.add(hook, HOOK_BIT_TITLE_FAVORITE);
         }
-        if hooks.is_empty() {
-            log::warn!("Title-window refresh hooks unavailable: no callsite hook installed");
-        } else {
-            log::info!(
-                "Installed {} title-window refresh hook callsite(s)",
-                hooks.len()
-            );
-        }
-        hooks
+        transaction.commit()
     } else {
-        Vec::new()
+        InstalledHookGroup::default()
     };
 
     let sl_info_update = if install_packet_hooks {
@@ -5984,80 +6015,45 @@ fn install_native_hooks(
         None
     };
 
-    let quickslot_mount_inventory_gate = if install_quickslot_mount_inventory_gate {
-        match client.resolve_symbol("QuickSlotMountInventoryDropGate") {
-            Some(target) => match unsafe {
-                InstalledJumpHook::install_quickslot_mount_inventory_gate(target as *mut c_void)
-            } {
-                Ok(hook) => Some(hook),
-                Err(error) => {
-                    log::warn!(
-                        "Quickslot mount-inventory gate hook unavailable at 0x{target:08X}: {error:#}"
-                    );
-                    None
-                }
-            },
-            None => {
-                log::warn!(
-                    "Quickslot mount-inventory gate hook unavailable: manifest is missing QuickSlotMountInventoryDropGate"
-                );
-                None
-            }
+    let quickslot_inventory_hooks = if install_quickslot_mount_inventory_gate {
+        let drop_target = client
+            .resolve_symbol("QuickSlotMountInventoryDropGate")
+            .context("manifest is missing QuickSlotMountInventoryDropGate")?;
+        let early_target = client
+            .resolve_symbol("QuickSlotMountInventoryEarlyDropGate")
+            .context("manifest is missing QuickSlotMountInventoryEarlyDropGate")?;
+        let qset_target = client
+            .resolve_symbol("QuickSlotMountInventoryQsetItemGuard")
+            .context("manifest is missing QuickSlotMountInventoryQsetItemGuard")?;
+        let mut transaction = HookInstallTransaction::new();
+        let hook = unsafe {
+            InstalledJumpHook::install_quickslot_mount_inventory_gate(drop_target as *mut c_void)
         }
-    } else {
-        None
-    };
-
-    let quickslot_mount_inventory_early_gate = if install_quickslot_mount_inventory_gate {
-        match client.resolve_symbol("QuickSlotMountInventoryEarlyDropGate") {
-            Some(target) => match unsafe {
-                InstalledJumpHook::install_quickslot_mount_inventory_early_gate(
-                    target as *mut c_void,
-                )
-            } {
-                Ok(hook) => Some(hook),
-                Err(error) => {
-                    log::warn!(
-                        "Quickslot mount-inventory early gate hook unavailable at 0x{target:08X}: {error:#}"
-                    );
-                    None
-                }
-            },
-            None => {
-                log::warn!(
-                    "Quickslot mount-inventory early gate hook unavailable: manifest is missing QuickSlotMountInventoryEarlyDropGate"
-                );
-                None
-            }
+        .with_context(|| {
+            format!("failed installing quickslot inventory gate at 0x{drop_target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_QUICKSLOT_INVENTORY);
+        let hook = unsafe {
+            InstalledJumpHook::install_quickslot_mount_inventory_early_gate(
+                early_target as *mut c_void,
+            )
         }
-    } else {
-        None
-    };
-
-    let quickslot_mount_inventory_qset_guard = if install_quickslot_mount_inventory_gate {
-        match client.resolve_symbol("QuickSlotMountInventoryQsetItemGuard") {
-            Some(target) => match unsafe {
-                InstalledJumpHook::install_quickslot_mount_inventory_qset_guard(
-                    target as *mut c_void,
-                )
-            } {
-                Ok(hook) => Some(hook),
-                Err(error) => {
-                    log::warn!(
-                        "Quickslot mount-inventory qset guard hook unavailable at 0x{target:08X}: {error:#}"
-                    );
-                    None
-                }
-            },
-            None => {
-                log::warn!(
-                    "Quickslot mount-inventory qset guard hook unavailable: manifest is missing QuickSlotMountInventoryQsetItemGuard"
-                );
-                None
-            }
+        .with_context(|| {
+            format!("failed installing quickslot early gate at 0x{early_target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_QUICKSLOT_INVENTORY);
+        let hook = unsafe {
+            InstalledJumpHook::install_quickslot_mount_inventory_qset_guard(
+                qset_target as *mut c_void,
+            )
         }
+        .with_context(|| {
+            format!("failed installing quickslot qset guard at 0x{qset_target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_QUICKSLOT_INVENTORY);
+        transaction.commit()
     } else {
-        None
+        InstalledHookGroup::default()
     };
 
     let sp_perfection_limited_card_accept = match client
@@ -6117,51 +6113,35 @@ fn install_native_hooks(
         None
     };
 
-    let (wing_pre_resolve, wing_display) = if install_wing_display {
+    let wing_hooks = if install_wing_display {
         let wing_display_symbol = decode_runtime_symbol_name(SYMBOL_WING_DISPLAY);
-        if let Some(wing_display_target) = client.resolve_symbol(&wing_display_symbol) {
-            match unsafe {
-                InstalledJumpHook::install_wing_display(wing_display_target as *mut c_void)
-            } {
-                Ok(wing_display) => {
-                    let wing_pre_resolve_symbol =
-                        decode_runtime_symbol_name(SYMBOL_WING_PRE_RESOLVE);
-                    let wing_pre_resolve = if let Some(wing_pre_resolve_target) =
-                        client.resolve_symbol(&wing_pre_resolve_symbol)
-                    {
-                        match unsafe {
-                            InstalledJumpHook::install_wing_pre_resolve(
-                                wing_pre_resolve_target as *mut c_void,
-                                wing_display_target as *mut c_void,
-                            )
-                        } {
-                            Ok(hook) => Some(hook),
-                            Err(error) => {
-                                log::warn!(
-                                    "Wing pre-resolve hook unavailable at 0x{wing_pre_resolve_target:08X}: {error:#}"
-                                );
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-
-                    (wing_pre_resolve, Some(wing_display))
-                }
-                Err(error) => {
-                    log::warn!(
-                        "Wing display hook unavailable at 0x{wing_display_target:08X}: {error:#}"
-                    );
-                    (None, None)
-                }
-            }
-        } else {
-            log::warn!("Wing display hook unavailable: manifest is missing WingDisplay");
-            (None, None)
+        let wing_display_target = client
+            .resolve_symbol(&wing_display_symbol)
+            .context("manifest is missing WingDisplay")?;
+        let wing_pre_resolve_symbol = decode_runtime_symbol_name(SYMBOL_WING_PRE_RESOLVE);
+        let wing_pre_resolve_target = client
+            .resolve_symbol(&wing_pre_resolve_symbol)
+            .context("manifest is missing WingPreResolve")?;
+        let mut transaction = HookInstallTransaction::new();
+        let hook =
+            unsafe { InstalledJumpHook::install_wing_display(wing_display_target as *mut c_void) }
+                .with_context(|| {
+                    format!("failed installing wing display hook at 0x{wing_display_target:08X}")
+                })?;
+        transaction.add(hook, HOOK_BIT_WING_OVERRIDE);
+        let hook = unsafe {
+            InstalledJumpHook::install_wing_pre_resolve(
+                wing_pre_resolve_target as *mut c_void,
+                wing_display_target as *mut c_void,
+            )
         }
+        .with_context(|| {
+            format!("failed installing wing pre-resolve hook at 0x{wing_pre_resolve_target:08X}")
+        })?;
+        transaction.add(hook, HOOK_BIT_WING_OVERRIDE);
+        transaction.commit()
     } else {
-        (None, None)
+        InstalledHookGroup::default()
     };
 
     let community_quest_button = if install_community_quest_button {
@@ -6191,7 +6171,7 @@ fn install_native_hooks(
         install_companion_skill_bar_layout_hooks(client)
             .context("failed installing companion skill-bar layout hooks")?
     } else {
-        Vec::new()
+        InstalledHookGroup::default()
     };
 
     let gold_eater_npc_interaction_gate = if install_gold_eater_npc_interaction_gate {
@@ -6244,9 +6224,7 @@ fn install_native_hooks(
         _packet_send: packet_send,
         _packet_recv: packet_recv,
         _battle_pass_render: battle_pass_render,
-        _role_name_draw: role_name_draw,
-        _role_reputation_icon_draw: role_reputation_icon_draw,
-        _role_icon_draw: role_icon_draw,
+        _role_rendering_hooks: role_rendering_hooks,
         _nscli_capture: nscli_capture,
         _key_bind: key_bind,
         _key_bind_release: key_bind_release,
@@ -6259,19 +6237,15 @@ fn install_native_hooks(
         _dragon_fairy_solid_render: dragon_fairy_solid_render,
         _motion_dispatch: motion_dispatch,
         _standard_info_ctor: standard_info_ctor,
-        _title_window_ctor: title_window_ctor,
-        _title_window_refresh: title_window_refresh,
+        _title_favorite_hooks: title_favorite_hooks,
         _sl_info_update: sl_info_update,
         _sl_info_visibility: sl_info_visibility,
         _motion_skill_event: motion_skill_event,
-        _quickslot_mount_inventory_early_gate: quickslot_mount_inventory_early_gate,
-        _quickslot_mount_inventory_gate: quickslot_mount_inventory_gate,
-        _quickslot_mount_inventory_qset_guard: quickslot_mount_inventory_qset_guard,
+        _quickslot_inventory_hooks: quickslot_inventory_hooks,
         _sp_perfection_limited_card_accept: sp_perfection_limited_card_accept,
         _sp_perfection_limited_stone_resolver: sp_perfection_limited_stone_resolver,
         _custom_emote_dispatch: custom_emote_dispatch,
-        _wing_pre_resolve: wing_pre_resolve,
-        _wing_display: wing_display,
+        _wing_hooks: wing_hooks,
         _window_message_filter: None,
         _community_quest_button: community_quest_button,
         _minimap_selector_layout: minimap_selector_layout,
@@ -7446,6 +7420,10 @@ mod tests {
             out_glyph: *mut usize,
             out_font: *mut usize,
         ) -> i32;
+        fn arcane_install_hook_transaction_test_hook(
+            target: *mut c_void,
+            overwrite_len: u32,
+        ) -> *mut ArcaneJumpHookHandle;
     }
 
     extern "C" fn native_lease_test_vtable_marker() {}
@@ -8339,7 +8317,8 @@ mod tests {
             "StaleTargetStatusEntry",
         ] {
             assert!(
-                production.contains(&format!("verify_hook_contract(\"{symbol}\")")),
+                production.contains(&format!("\"{symbol}\""))
+                    && production.contains("client.verify_hook_contract(symbol)?;"),
                 "{symbol} must be verified immediately before hook installation"
             );
         }
@@ -8480,7 +8459,8 @@ mod tests {
             "MissingGlyphGuard",
         ] {
             assert!(
-                production.contains(&format!("verify_hook_contract(\"{symbol}\")")),
+                production.contains(&format!("\"{symbol}\""))
+                    && production.contains("client.verify_hook_contract(symbol)?;"),
                 "{symbol} must be verified immediately before hook installation"
             );
         }
@@ -8490,6 +8470,111 @@ mod tests {
             "arcane_missing_glyph_guard_hook",
         ] {
             assert!(bridge.contains(hook), "missing stock null guard {hook}");
+        }
+    }
+
+    fn hook_transaction_contract(bytes: &[u8]) -> HookContract {
+        HookContract {
+            expected_bytes: bytes.to_vec(),
+            overwrite_len: bytes.len() as u32,
+            abi: "synthetic hook transaction test".to_string(),
+        }
+    }
+
+    static HOOK_TRANSACTION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn hook_transaction_rolls_back_prior_targets_when_a_later_contract_fails() {
+        let _guard = HOOK_TRANSACTION_TEST_LOCK.lock().unwrap();
+        crash_report::clear_hook_activity();
+        let mut buffer = vec![0x90u8; 24];
+        let original_buffer = buffer.clone();
+        let mut transaction = HookInstallTransaction::new();
+        unsafe {
+            transaction
+                .install_at(
+                    buffer.as_mut_ptr().cast(),
+                    &hook_transaction_contract(&original_buffer[0..8]),
+                    arcane_install_hook_transaction_test_hook,
+                    3,
+                )
+                .unwrap();
+        }
+
+        let mut mismatched = original_buffer[8..16].to_vec();
+        mismatched[2] ^= 0x01;
+        let result = unsafe {
+            transaction.install_at(
+                buffer.as_mut_ptr().add(8).cast(),
+                &hook_transaction_contract(&mismatched),
+                arcane_install_hook_transaction_test_hook,
+                35,
+            )
+        };
+        assert!(result.is_err());
+        drop(transaction);
+
+        assert_eq!(buffer, original_buffer);
+        assert_eq!(crash_report::active_hook_words(), [0; 4]);
+    }
+
+    #[test]
+    fn hook_transaction_sets_assigned_bits_and_restores_before_clearing_them() {
+        let _guard = HOOK_TRANSACTION_TEST_LOCK.lock().unwrap();
+        crash_report::clear_hook_activity();
+        let mut buffer = vec![0xCCu8; 16];
+        let original_buffer = buffer.clone();
+        let mut transaction = HookInstallTransaction::new();
+        unsafe {
+            transaction
+                .install_at(
+                    buffer.as_mut_ptr().cast(),
+                    &hook_transaction_contract(&original_buffer[0..8]),
+                    arcane_install_hook_transaction_test_hook,
+                    3,
+                )
+                .unwrap();
+            transaction
+                .install_at(
+                    buffer.as_mut_ptr().add(8).cast(),
+                    &hook_transaction_contract(&original_buffer[8..16]),
+                    arcane_install_hook_transaction_test_hook,
+                    35,
+                )
+                .unwrap();
+        }
+
+        let group = transaction.commit();
+        assert_ne!(buffer, original_buffer);
+        assert_eq!(crash_report::active_hook_words(), [1 << 3, 1 << 3, 0, 0]);
+        drop(group);
+        assert_eq!(buffer, original_buffer);
+        assert_eq!(crash_report::active_hook_words(), [0; 4]);
+    }
+
+    #[test]
+    fn hook_transaction_owns_every_multi_hook_feature_group() {
+        let production = production_lib_source();
+        for token in [
+            "_crash_guards: InstalledHookGroup",
+            "_stock_null_guards: InstalledHookGroup",
+            "_title_favorite_hooks: InstalledHookGroup",
+            "_quickslot_inventory_hooks: InstalledHookGroup",
+            "_wing_hooks: InstalledHookGroup",
+            "_companion_skill_bar_layout: InstalledHookGroup",
+            "_role_rendering_hooks: InstalledTrampolineGroup",
+            "HOOK_BIT_HIT_TARGET_GUARDS",
+            "HOOK_BIT_STOCK_NULL_GUARDS",
+            "HOOK_BIT_TITLE_FAVORITE",
+            "HOOK_BIT_COMPANION_LAYOUT",
+            "HOOK_BIT_WING_OVERRIDE",
+            "HOOK_BIT_QUICKSLOT_INVENTORY",
+            "HOOK_BIT_ROLE_RENDERING",
+        ] {
+            assert!(
+                production.contains(token),
+                "multi-hook transaction wiring is missing {token}"
+            );
         }
     }
 
@@ -8858,7 +8943,7 @@ mod tests {
             "each first stock reputation star callsite must install the slot+8 rank icon hook"
         );
         assert!(
-            source.contains("_role_reputation_icon_draw: Vec<InstalledTrampoline>"),
+            source.contains("_role_rendering_hooks: InstalledTrampolineGroup"),
             "all branch-specific rank icon trampolines must be owned until unload"
         );
     }
@@ -8881,7 +8966,7 @@ mod tests {
         assert!(
             source.contains("PlayerRoleIconDrawSetup")
                 && source.contains("arcane_player_role_icon_draw_hook as *const c_void")
-                && source.contains("_role_icon_draw: Option<InstalledTrampoline>"),
+                && source.contains("_role_rendering_hooks: InstalledTrampolineGroup"),
             "rank icons need a role/admin icon fallback hook for players with no stock reputation flags"
         );
     }
@@ -9323,7 +9408,8 @@ mod tests {
             "TitleWindowRefreshCallsitePopulate",
             "TitleWindowRefreshCallsiteScroll",
             "TitleWindowRefreshCallsitePacketUpdate",
-            "_title_window_refresh: Vec<InstalledJumpHook>",
+            "_title_favorite_hooks: InstalledHookGroup",
+            "HOOK_BIT_TITLE_FAVORITE",
         ] {
             assert!(
                 production.contains(token),

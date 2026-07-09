@@ -12950,6 +12950,24 @@ static ArcaneJumpHookHandle* arcane_install_jump_hook(void* target, const void* 
     return handle;
 }
 
+__declspec(naked) void arcane_hook_transaction_test_target(void)
+{
+    __asm
+    {
+        ret
+    }
+}
+
+ArcaneJumpHookHandle* arcane_install_hook_transaction_test_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    return arcane_install_jump_hook(
+        target,
+        arcane_hook_transaction_test_target,
+        overwrite_len);
+}
+
 static ArcaneJumpHookHandle* arcane_install_call_hook(void* target, const void* hook, uint32_t len)
 {
     ArcaneJumpHookHandle* handle;
