@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/arcane-crash-protocol",
     "crates/arcane-sdk-bindings",
     "crates/arcane-sdk-runtime",
     "crates/arcane-sdk-features",
