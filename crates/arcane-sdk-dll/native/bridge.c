@@ -455,6 +455,13 @@ static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
 static uintptr_t g_target_apply_continue = 0;
 static uintptr_t g_hit_visual_update_continue = 0;
+static uintptr_t g_hit_visual_aux_positive_continue = 0;
+static uintptr_t g_hit_visual_aux_nonpositive_continue = 0;
+static uintptr_t g_hit_visual_aux_invalid_continue = 0;
+static uintptr_t g_hit_visual_callback_kind4_valid_continue = 0;
+static uintptr_t g_hit_visual_callback_kind4_invalid_continue = 0;
+static uintptr_t g_hit_visual_callback_default_continue = 0;
+static uintptr_t g_stale_target_status_valid_continue = 0;
 static uintptr_t g_fairy_visual_setup_original = 0;
 static uintptr_t g_dragon_fairy_solid_render_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
@@ -1824,14 +1831,9 @@ static void arcane_hit_visual_update_mark_dropped(uintptr_t visual)
 
 static int arcane_hit_visual_update_should_drop(uintptr_t visual)
 {
-    uintptr_t exe_base;
     uintptr_t entity;
-    uintptr_t vtable;
-    uintptr_t callback;
-    uintptr_t aux;
     uint32_t cached_id;
     uint32_t current_id;
-    uint8_t visual_kind;
     uint8_t entity_type;
 
     if (visual < 0x10000u || !arcane_native_pointer_is_writable_object(visual, 0x14))
@@ -1842,7 +1844,6 @@ static int arcane_hit_visual_update_should_drop(uintptr_t visual)
     __try
     {
         entity = *(uintptr_t*)(visual + 0x08);
-        visual_kind = *(uint8_t*)(visual + 0x0C);
         cached_id = *(uint32_t*)(visual + 0x10);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -1861,16 +1862,8 @@ static int arcane_hit_visual_update_should_drop(uintptr_t visual)
         return 1;
     }
 
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0)
-    {
-        arcane_hit_visual_update_mark_dropped(visual);
-        return 1;
-    }
-
     __try
     {
-        vtable = *(uintptr_t*)entity;
         entity_type = *(uint8_t*)(entity + 0x04);
         current_id = *(uint32_t*)(entity + 0x08);
 
@@ -1885,31 +1878,6 @@ static int arcane_hit_visual_update_should_drop(uintptr_t visual)
             arcane_hit_visual_update_mark_dropped(visual);
             return 1;
         }
-
-        if (vtable < exe_base || vtable > exe_base + 0x00600000u ||
-            !arcane_native_pointer_is_readable_object(vtable, 0x4C))
-        {
-            arcane_hit_visual_update_mark_dropped(visual);
-            return 1;
-        }
-
-        callback = *(uintptr_t*)(vtable + 0x48);
-        if (!arcane_native_pointer_is_executable(callback))
-        {
-            arcane_hit_visual_update_mark_dropped(visual);
-            return 1;
-        }
-
-        if (visual_kind == 2)
-        {
-            aux = *(uintptr_t*)(entity + 0xBC);
-            if (aux < 0x10000u || !arcane_native_pointer_is_readable_object(aux, 0x08))
-            {
-                arcane_hit_visual_update_mark_dropped(visual);
-                return 1;
-            }
-            (void)*(uint32_t*)(aux + 0x04);
-        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1918,6 +1886,286 @@ static int arcane_hit_visual_update_should_drop(uintptr_t visual)
     }
 
     return 0;
+}
+
+#define ARCANE_HIT_AUX_INVALID 0
+#define ARCANE_HIT_AUX_NONPOSITIVE 1
+#define ARCANE_HIT_AUX_POSITIVE 2
+#define ARCANE_OBJECT_MANAGER_ROOT_RVA 0x0038C484u
+
+static int arcane_hit_visual_aux_branch_decision(uintptr_t entity, uint32_t* read_count)
+{
+    uintptr_t aux;
+    int32_t value;
+
+    if (entity < 0x10000u || !arcane_native_pointer_is_readable_object(entity, 0xC0))
+    {
+        return ARCANE_HIT_AUX_INVALID;
+    }
+
+    __try
+    {
+        aux = *(uintptr_t*)(entity + 0xBC);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return ARCANE_HIT_AUX_INVALID;
+    }
+    if (aux < 0x10000u || !arcane_native_pointer_is_readable_object(aux, 0x08))
+    {
+        return ARCANE_HIT_AUX_INVALID;
+    }
+
+    __try
+    {
+        value = *(int32_t*)(aux + 0x04);
+        if (read_count != NULL)
+        {
+            ++*read_count;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return ARCANE_HIT_AUX_INVALID;
+    }
+    return value > 0 ? ARCANE_HIT_AUX_POSITIVE : ARCANE_HIT_AUX_NONPOSITIVE;
+}
+
+static int arcane_hit_visual_call_entity_callback_guarded(
+    uintptr_t visual,
+    uintptr_t entity,
+    uint32_t visual_kind,
+    uint32_t* callback_count)
+{
+    uintptr_t exe_base;
+    uintptr_t vtable;
+    uintptr_t callback;
+    uint32_t entity_id;
+    uint8_t entity_type;
+    uint32_t generation;
+
+    generation = arcane_native_world_generation();
+    if (entity < 0x10000u ||
+        !arcane_native_pointer_is_readable_object(entity, 0x0C))
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    __try
+    {
+        vtable = *(uintptr_t*)entity;
+        entity_type = *(uint8_t*)(entity + 0x04);
+        entity_id = *(uint32_t*)(entity + 0x08);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+    if (exe_base == 0 ||
+        entity_type < 1 || entity_type > 4 || entity_id == 0xFFFFFFFFu ||
+        vtable < exe_base || vtable >= exe_base + 0x00600000u ||
+        !arcane_native_pointer_is_readable_object(vtable, 0x4C))
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+
+    __try
+    {
+        callback = *(uintptr_t*)(vtable + 0x48);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+    if (!arcane_native_pointer_is_executable(callback) ||
+        generation != arcane_native_world_generation())
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+
+    __try
+    {
+        if (callback_count != NULL)
+        {
+            ++*callback_count;
+        }
+        __asm
+        {
+            mov edx, visual_kind
+            mov eax, entity
+            mov cl, 1
+            call callback
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_hit_visual_update_mark_dropped(visual);
+        return 0;
+    }
+    return 1;
+}
+
+static int arcane_stale_target_entity_is_live(uintptr_t entity, int require_object_manager)
+{
+    uintptr_t exe_base;
+    uintptr_t vtable;
+    uintptr_t manager_wrapper;
+    uintptr_t manager;
+    uintptr_t current_player;
+    uintptr_t type_state;
+    uint32_t entity_id;
+    uint32_t generation;
+    uint8_t entity_type;
+
+    generation = arcane_native_world_generation();
+    if (entity < 0x10000u ||
+        !arcane_native_pointer_is_readable_object(entity, 0x1C8))
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    __try
+    {
+        vtable = *(uintptr_t*)entity;
+        entity_type = *(uint8_t*)(entity + 0x04);
+        entity_id = *(uint32_t*)(entity + 0x08);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    if (entity_type < 1 || entity_type > 4 || entity_id == 0xFFFFFFFFu ||
+        vtable == 0 || !arcane_native_pointer_is_readable_object(vtable, sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+    if (entity_type == 3)
+    {
+        __try
+        {
+            type_state = *(uintptr_t*)(entity + 0x1C4);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        if (type_state == 0 || !arcane_native_pointer_is_readable_object(type_state, 0x10))
+        {
+            return 0;
+        }
+    }
+
+    if (require_object_manager)
+    {
+        if (exe_base == 0 || vtable < exe_base || vtable >= exe_base + 0x00600000u ||
+            !arcane_native_pointer_is_readable_object(
+                exe_base + ARCANE_OBJECT_MANAGER_ROOT_RVA,
+                sizeof(uintptr_t)))
+        {
+            return 0;
+        }
+        __try
+        {
+            manager_wrapper = *(uintptr_t*)(exe_base + ARCANE_OBJECT_MANAGER_ROOT_RVA);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        if (manager_wrapper == 0 ||
+            !arcane_native_pointer_is_readable_object(manager_wrapper, sizeof(uintptr_t)))
+        {
+            return 0;
+        }
+        __try
+        {
+            manager = *(uintptr_t*)manager_wrapper;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        if (manager == 0 || !arcane_native_pointer_is_readable_object(manager, 0x24))
+        {
+            return 0;
+        }
+        __try
+        {
+            current_player = *(uintptr_t*)(manager + 0x20);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        if (current_player == 0 ||
+            !arcane_native_pointer_is_readable_object(current_player, 0x154))
+        {
+            return 0;
+        }
+    }
+
+    if (generation != arcane_native_world_generation())
+    {
+        return 0;
+    }
+    __try
+    {
+        return *(uintptr_t*)entity == vtable &&
+            *(uint8_t*)(entity + 0x04) == entity_type &&
+            *(uint32_t*)(entity + 0x08) == entity_id;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+__declspec(dllexport) int arcane_crash_guard_test_hit_aux_branch(
+    uintptr_t entity,
+    uint32_t* read_count)
+{
+    return arcane_hit_visual_aux_branch_decision(entity, read_count);
+}
+
+__declspec(dllexport) int arcane_crash_guard_test_hit_callback(
+    uintptr_t visual,
+    uintptr_t entity,
+    uint32_t visual_kind,
+    uint32_t* callback_count)
+{
+    return arcane_hit_visual_call_entity_callback_guarded(
+        visual,
+        entity,
+        visual_kind,
+        callback_count);
+}
+
+__declspec(dllexport) int arcane_crash_guard_test_target_entry(
+    uintptr_t context,
+    uintptr_t entity,
+    uintptr_t* out_context,
+    uintptr_t* out_entity)
+{
+    if (!arcane_stale_target_entity_is_live(entity, 0))
+    {
+        return 0;
+    }
+    if (out_context != NULL)
+    {
+        *out_context = context;
+    }
+    if (out_entity != NULL)
+    {
+        *out_entity = entity;
+    }
+    return 1;
 }
 
 static void arcane_native_set_widget_visible(uintptr_t set_visible_fn, uintptr_t widget, uint8_t visible)
@@ -11858,6 +12106,104 @@ __declspec(naked) void arcane_hit_visual_update_guard_hook(void)
     }
 }
 
+__declspec(naked) void arcane_hit_visual_aux_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        push 0
+        push esi
+        call arcane_hit_visual_aux_branch_decision
+        add esp, 8
+        mov dword ptr [esp + 20], eax
+        popad
+
+        cmp edx, ARCANE_HIT_AUX_POSITIVE
+        je arcane_hit_visual_aux_positive
+        cmp edx, ARCANE_HIT_AUX_NONPOSITIVE
+        je arcane_hit_visual_aux_nonpositive
+
+        pushad
+        push ebx
+        call arcane_hit_visual_update_mark_dropped
+        add esp, 4
+        popad
+        jmp dword ptr [g_hit_visual_aux_invalid_continue]
+
+    arcane_hit_visual_aux_positive:
+        jmp dword ptr [g_hit_visual_aux_positive_continue]
+
+    arcane_hit_visual_aux_nonpositive:
+        jmp dword ptr [g_hit_visual_aux_nonpositive_continue]
+    }
+}
+
+__declspec(naked) void arcane_hit_visual_callback_kind4_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        push 0
+        push eax
+        push esi
+        push ebx
+        call arcane_hit_visual_call_entity_callback_guarded
+        add esp, 16
+        mov dword ptr [esp + 20], eax
+        popad
+        test edx, edx
+        jz arcane_hit_visual_callback_kind4_invalid
+        jmp dword ptr [g_hit_visual_callback_kind4_valid_continue]
+
+    arcane_hit_visual_callback_kind4_invalid:
+        jmp dword ptr [g_hit_visual_callback_kind4_invalid_continue]
+    }
+}
+
+__declspec(naked) void arcane_hit_visual_callback_default_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        push 0
+        push eax
+        push esi
+        push ebx
+        call arcane_hit_visual_call_entity_callback_guarded
+        add esp, 16
+        popad
+        jmp dword ptr [g_hit_visual_callback_default_continue]
+    }
+}
+
+__declspec(naked) void arcane_stale_target_status_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        push 1
+        push edx
+        call arcane_stale_target_entity_is_live
+        add esp, 8
+        mov dword ptr [esp + 24], eax
+        popad
+        test ecx, ecx
+        jz arcane_stale_target_status_invalid
+
+        push ebx
+        push esi
+        push edi
+        mov edi, edx
+        mov esi, eax
+        xor ebx, ebx
+        jmp dword ptr [g_stale_target_status_valid_continue]
+
+    arcane_stale_target_status_invalid:
+        xor eax, eax
+        ret
+    }
+}
+
 static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual)
 {
     uint32_t* visual_id;
@@ -12727,6 +13073,70 @@ ArcaneJumpHookHandle* arcane_install_hit_visual_update_guard_hook(void* target)
 
     g_hit_visual_update_continue = (uintptr_t)target + 6;
     return arcane_install_jump_hook(target, arcane_hit_visual_update_guard_hook, 6);
+}
+
+ArcaneJumpHookHandle* arcane_install_hit_visual_aux_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 16u)
+    {
+        return NULL;
+    }
+
+    g_hit_visual_aux_nonpositive_continue = (uintptr_t)target + 0x10u;
+    g_hit_visual_aux_invalid_continue = (uintptr_t)target + 0x411u;
+    g_hit_visual_aux_positive_continue = (uintptr_t)target + 0x415u;
+    return arcane_install_jump_hook(target, arcane_hit_visual_aux_guard_hook, overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_hit_visual_callback_kind4_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 11u)
+    {
+        return NULL;
+    }
+
+    g_hit_visual_callback_kind4_valid_continue = (uintptr_t)target + 0x0Bu;
+    g_hit_visual_callback_kind4_invalid_continue = (uintptr_t)target + 0x26Eu;
+    return arcane_install_jump_hook(
+        target,
+        arcane_hit_visual_callback_kind4_guard_hook,
+        overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_hit_visual_callback_default_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 11u)
+    {
+        return NULL;
+    }
+
+    g_hit_visual_callback_default_continue = (uintptr_t)target + 0x0Bu;
+    return arcane_install_jump_hook(
+        target,
+        arcane_hit_visual_callback_default_guard_hook,
+        overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_stale_target_status_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 9u)
+    {
+        return NULL;
+    }
+
+    g_stale_target_status_valid_continue = (uintptr_t)target + 0x09u;
+    return arcane_install_jump_hook(
+        target,
+        arcane_stale_target_status_guard_hook,
+        overwrite_len);
 }
 
 ArcaneJumpHookHandle* arcane_install_fairy_visual_setup_hook(void* target)

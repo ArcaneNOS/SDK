@@ -333,6 +333,8 @@ struct ArcaneJumpHookHandle {
     _private: [u8; 0],
 }
 
+type CrashGuardInstaller = unsafe extern "C" fn(*mut c_void, u32) -> *mut ArcaneJumpHookHandle;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct NameplateLayout {
     width: u16,
@@ -3139,6 +3141,22 @@ unsafe extern "C" {
     fn arcane_install_hit_visual_update_guard_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_hit_visual_aux_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_hit_visual_callback_kind4_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_hit_visual_callback_default_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_stale_target_status_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_fairy_visual_setup_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_dragon_fairy_solid_render_hook(
         target: *mut c_void,
@@ -3324,6 +3342,18 @@ impl InstalledJumpHook {
         Ok(Self { handle })
     }
 
+    unsafe fn install_verified_crash_guard(
+        target: *mut c_void,
+        overwrite_len: u32,
+        installer: CrashGuardInstaller,
+    ) -> anyhow::Result<Self> {
+        let handle = unsafe { installer(target, overwrite_len) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing verified crash guard at {target:p} length={overwrite_len}")
+        })?;
+        Ok(Self { handle })
+    }
+
     unsafe fn install_fairy_visual_setup(target: *mut c_void) -> anyhow::Result<Self> {
         let handle = unsafe { arcane_install_fairy_visual_setup_hook(target) };
         let handle = NonNull::new(handle)
@@ -3504,6 +3534,7 @@ struct NativeHooks {
     _space_target_candidate_filter: Option<InstalledJumpHook>,
     _target_apply_block: Option<InstalledJumpHook>,
     _hit_visual_update_guard: Option<InstalledJumpHook>,
+    _crash_guards: Vec<InstalledJumpHook>,
     _fairy_visual_setup: Option<InstalledJumpHook>,
     _dragon_fairy_solid_render: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
@@ -5486,6 +5517,57 @@ fn install_native_hooks(
         }
     };
 
+    let crash_guards = {
+        let (hit_aux_target, hit_aux_contract) =
+            client.verify_hook_contract("HitVisualAuxBranch")?;
+        let (hit_kind4_target, hit_kind4_contract) =
+            client.verify_hook_contract("HitVisualCallbackKind4")?;
+        let (hit_default_target, hit_default_contract) =
+            client.verify_hook_contract("HitVisualCallbackDefault")?;
+        let (target_status_target, target_status_contract) =
+            client.verify_hook_contract("StaleTargetStatusEntry")?;
+        let specifications: [(&str, usize, u32, CrashGuardInstaller); 4] = [
+            (
+                "HitVisualAuxBranch",
+                hit_aux_target,
+                hit_aux_contract.overwrite_len,
+                arcane_install_hit_visual_aux_guard_hook,
+            ),
+            (
+                "HitVisualCallbackKind4",
+                hit_kind4_target,
+                hit_kind4_contract.overwrite_len,
+                arcane_install_hit_visual_callback_kind4_guard_hook,
+            ),
+            (
+                "HitVisualCallbackDefault",
+                hit_default_target,
+                hit_default_contract.overwrite_len,
+                arcane_install_hit_visual_callback_default_guard_hook,
+            ),
+            (
+                "StaleTargetStatusEntry",
+                target_status_target,
+                target_status_contract.overwrite_len,
+                arcane_install_stale_target_status_guard_hook,
+            ),
+        ];
+        let mut hooks = Vec::with_capacity(specifications.len());
+        for (symbol, target, overwrite_len, installer) in specifications {
+            hooks.push(
+                unsafe {
+                    InstalledJumpHook::install_verified_crash_guard(
+                        target as *mut c_void,
+                        overwrite_len,
+                        installer,
+                    )
+                }
+                .with_context(|| format!("failed installing {symbol}"))?,
+            );
+        }
+        hooks
+    };
+
     let fairy_visual_setup = match client.resolve_symbol("FairyVisualSetupCallsite") {
         Some(target) => {
             let missing_assets = client
@@ -6115,6 +6197,7 @@ fn install_native_hooks(
         _space_target_candidate_filter: space_target_candidate_filter,
         _target_apply_block: target_apply_block,
         _hit_visual_update_guard: hit_visual_update_guard,
+        _crash_guards: crash_guards,
         _fairy_visual_setup: fairy_visual_setup,
         _dragon_fairy_solid_render: dragon_fairy_solid_render,
         _motion_dispatch: motion_dispatch,
@@ -7284,6 +7367,19 @@ mod tests {
             screen_generation: u32,
             world_generation: u32,
         );
+        fn arcane_crash_guard_test_hit_aux_branch(entity: usize, read_count: *mut u32) -> i32;
+        fn arcane_crash_guard_test_hit_callback(
+            visual: usize,
+            entity: usize,
+            visual_kind: u32,
+            callback_count: *mut u32,
+        ) -> i32;
+        fn arcane_crash_guard_test_target_entry(
+            context: usize,
+            entity: usize,
+            out_context: *mut usize,
+            out_entity: *mut usize,
+        ) -> i32;
     }
 
     extern "C" fn native_lease_test_vtable_marker() {}
@@ -8028,6 +8124,171 @@ mod tests {
         assert!(
             bridge.contains("visual + 0x0C) = 0xFF"),
             "stale visuals should be marked complete so the queue does not retry the bad pointer"
+        );
+    }
+
+    #[test]
+    fn crash_guard_hit_aux_branch_rejects_stale_and_preserves_stock_decisions() {
+        let mut read_count = 0u32;
+        assert_eq!(
+            unsafe { arcane_crash_guard_test_hit_aux_branch(1, &mut read_count) },
+            0
+        );
+        assert_eq!(
+            read_count, 0,
+            "stale aux pointers must never be dereferenced"
+        );
+
+        let mut entity = vec![0u8; 0xC0];
+        let mut aux = vec![0u8; 8];
+        unsafe {
+            std::ptr::write_unaligned(
+                entity.as_mut_ptr().add(0xBC).cast::<usize>(),
+                aux.as_mut_ptr() as usize,
+            );
+            std::ptr::write_unaligned(aux.as_mut_ptr().add(4).cast::<i32>(), 7);
+        }
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_hit_aux_branch(
+                    entity.as_mut_ptr() as usize,
+                    &mut read_count,
+                )
+            },
+            2,
+            "positive aux state must select the stock 0x005A0D50 branch"
+        );
+
+        unsafe {
+            std::ptr::write_unaligned(aux.as_mut_ptr().add(4).cast::<i32>(), 0);
+        }
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_hit_aux_branch(
+                    entity.as_mut_ptr() as usize,
+                    &mut read_count,
+                )
+            },
+            1,
+            "non-positive aux state must select the stock 0x005A094B branch"
+        );
+    }
+
+    #[test]
+    fn crash_guard_invalid_hit_callback_completes_without_virtual_dispatch() {
+        let mut visual = vec![0u8; 0x14];
+        let mut callback_count = 0u32;
+        unsafe {
+            std::ptr::write_unaligned(visual.as_mut_ptr().add(8).cast::<usize>(), 1);
+            *visual.as_mut_ptr().add(0x0C) = 4;
+        }
+
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_hit_callback(
+                    visual.as_mut_ptr() as usize,
+                    1,
+                    4,
+                    &mut callback_count,
+                )
+            },
+            0,
+            "invalid callback state must select 0x005A0D4C"
+        );
+        assert_eq!(callback_count, 0);
+        assert_eq!(unsafe { *visual.as_ptr().add(0x0C) }, 0xFF);
+        assert_eq!(
+            unsafe { std::ptr::read_unaligned(visual.as_ptr().add(8).cast::<usize>()) },
+            0
+        );
+    }
+
+    #[test]
+    fn crash_guard_target_entry_rejects_stale_and_preserves_valid_register_contract() {
+        let mut out_context = usize::MAX;
+        let mut out_entity = usize::MAX;
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_target_entry(0x1234, 1, &mut out_context, &mut out_entity)
+            },
+            0,
+            "stale target entities must return the stock zero result"
+        );
+
+        let mut entity = vec![0u8; 0x1D0];
+        unsafe {
+            std::ptr::write_unaligned(
+                entity.as_mut_ptr().cast::<usize>(),
+                arcane_crash_guard_test_target_entry as usize,
+            );
+            *entity.as_mut_ptr().add(4) = 1;
+            std::ptr::write_unaligned(entity.as_mut_ptr().add(8).cast::<u32>(), 42);
+        }
+        let context = 0x1234usize;
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_target_entry(
+                    context,
+                    entity.as_mut_ptr() as usize,
+                    &mut out_context,
+                    &mut out_entity,
+                )
+            },
+            1,
+            "valid targets must enter the stock 0x007331F5 body"
+        );
+        assert_eq!(out_context, context, "EAX context must be preserved");
+        assert_eq!(
+            out_entity,
+            entity.as_mut_ptr() as usize,
+            "EDX entity must be preserved"
+        );
+
+        unsafe {
+            *entity.as_mut_ptr().add(4) = 3;
+            std::ptr::write_unaligned(entity.as_mut_ptr().add(0x1C4).cast::<usize>(), 0);
+        }
+        assert_eq!(
+            unsafe {
+                arcane_crash_guard_test_target_entry(
+                    context,
+                    entity.as_mut_ptr() as usize,
+                    &mut out_context,
+                    &mut out_entity,
+                )
+            },
+            0,
+            "type-3 targets need the nested +0x1C4 state used later by stock code"
+        );
+    }
+
+    #[test]
+    fn crash_guard_hooks_use_verified_manifest_contracts() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+        for symbol in [
+            "HitVisualAuxBranch",
+            "HitVisualCallbackKind4",
+            "HitVisualCallbackDefault",
+            "StaleTargetStatusEntry",
+        ] {
+            assert!(
+                production.contains(&format!("verify_hook_contract(\"{symbol}\")")),
+                "{symbol} must be verified immediately before hook installation"
+            );
+        }
+        for hook in [
+            "arcane_hit_visual_aux_guard_hook",
+            "arcane_hit_visual_callback_kind4_guard_hook",
+            "arcane_hit_visual_callback_default_guard_hook",
+            "arcane_stale_target_status_guard_hook",
+        ] {
+            assert!(bridge.contains(hook), "missing crash guard hook {hook}");
+        }
+        assert!(
+            bridge.contains("ARCANE_OBJECT_MANAGER_ROOT_RVA 0x0038C484u")
+                && bridge.contains("arcane_native_world_generation()"),
+            "target guards must bind entity identity to the live object manager and world generation"
         );
     }
 
