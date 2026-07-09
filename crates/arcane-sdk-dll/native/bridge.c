@@ -466,7 +466,7 @@ static uintptr_t g_native_ui_member_refresh_valid_continue = 0;
 static uintptr_t g_native_ui_member_refresh_skip_continue = 0;
 static uintptr_t g_world_player_update_valid_continue = 0;
 static uintptr_t g_world_player_update_skip_continue = 0;
-static uintptr_t g_world_player_manager_root_address = 0;
+static uintptr_t g_world_player_manager_global_address = 0;
 static uintptr_t g_missing_glyph_valid_continue = 0;
 static uintptr_t g_missing_glyph_skip_continue = 0;
 static uintptr_t g_missing_glyph_font_global_address = 0;
@@ -12382,7 +12382,7 @@ __declspec(naked) void arcane_world_player_update_guard_hook(void)
     __asm
     {
         pushad
-        mov eax, dword ptr [g_world_player_manager_root_address]
+        mov eax, dword ptr [g_world_player_manager_global_address]
         push eax
         call arcane_world_player_is_live
         add esp, 4
@@ -13409,7 +13409,7 @@ ArcaneJumpHookHandle* arcane_install_world_player_update_guard_hook(
 
     g_world_player_update_valid_continue = (uintptr_t)target + 0x15u;
     g_world_player_update_skip_continue = (uintptr_t)target + 0x9Eu;
-    g_world_player_manager_root_address = (uintptr_t)target + 0x003ADD06u;
+    g_world_player_manager_global_address = (uintptr_t)target + 0x003ADD06u;
     return arcane_install_jump_hook(
         target,
         arcane_world_player_update_guard_hook,
