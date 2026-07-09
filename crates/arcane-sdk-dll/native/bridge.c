@@ -4,7 +4,21 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "native_safety.h"
+
 typedef struct ArcaneSpecialistBuildSetSelector ArcaneSpecialistBuildSetSelector;
+
+static uintptr_t* arcane_native_lease_slot(ArcaneNativeLease* lease, size_t required_size);
+static uintptr_t* arcane_native_lease_array_objects(
+    uintptr_t* objects,
+    ArcaneNativeLease* leases,
+    size_t count,
+    size_t required_size);
+static void arcane_native_lease_array_clear(
+    uintptr_t* objects,
+    ArcaneNativeLease* leases,
+    size_t count);
+#define ARCANE_LEASE_OBJECT(lease) (*arcane_native_lease_slot(&(lease), 0x400u))
 
 extern void arcane_capture_sent_packet(const char* packet);
 extern void arcane_capture_recv_packet(const char* packet);
@@ -473,7 +487,8 @@ static uintptr_t g_community_quest_button_visible_call = 0;
 static uintptr_t g_gold_eater_npc_interaction_continue = 0;
 static uintptr_t g_family_reward_fxp_status_continue = 0;
 static uintptr_t g_minimap_selector_refresh_original = 0;
-static uintptr_t g_minimap_selector_refresh_widget = 0;
+static ArcaneNativeLease g_minimap_selector_refresh_widget_lease = {0};
+#define g_minimap_selector_refresh_widget ARCANE_LEASE_OBJECT(g_minimap_selector_refresh_widget_lease)
 static uintptr_t g_companion_partner_position_original = 0;
 static uintptr_t g_companion_pet_position_original = 0;
 static uintptr_t g_key_bind_game_address = 0;
@@ -488,21 +503,34 @@ static uint8_t g_motion_dispatch_handled = 0;
 static uint8_t g_gold_eater_npc_interaction_blocked = 0;
 static int32_t g_wing_pre_override_result = (int32_t)0x80000000u;
 static int32_t g_wing_override_result = (int32_t)0x80000000u;
-static uintptr_t g_community_quest_button = 0;
-static uintptr_t g_community_quest_button_root = 0;
-static uintptr_t g_community_quest_battle_pass_button = 0;
+static ArcaneNativeLease g_community_quest_button_lease = {0};
+static ArcaneNativeLease g_community_quest_button_root_lease = {0};
+static ArcaneNativeLease g_community_quest_battle_pass_button_lease = {0};
+#define g_community_quest_button ARCANE_LEASE_OBJECT(g_community_quest_button_lease)
+#define g_community_quest_button_root ARCANE_LEASE_OBJECT(g_community_quest_button_root_lease)
+#define g_community_quest_battle_pass_button ARCANE_LEASE_OBJECT(g_community_quest_battle_pass_button_lease)
 static uintptr_t g_community_quest_shortcut_draw_original = 0;
 static uint8_t g_community_quest_shortcut_draw_hook_installed = 0;
-static uintptr_t g_community_quest_window = 0;
-static uintptr_t g_community_quest_window_root = 0;
-static uintptr_t g_community_quest_window_title = 0;
-static uintptr_t g_community_quest_window_header = 0;
-static uintptr_t g_community_quest_window_task_tab_panel = 0;
-static uintptr_t g_community_quest_window_personal_tab_panel = 0;
-static uintptr_t g_community_quest_window_header_label = 0;
-static uintptr_t g_community_quest_window_personal_tab_label = 0;
-static uintptr_t g_community_quest_window_body = 0;
-static uintptr_t g_community_quest_window_close_button = 0;
+static ArcaneNativeLease g_community_quest_window_lease = {0};
+static ArcaneNativeLease g_community_quest_window_root_lease = {0};
+static ArcaneNativeLease g_community_quest_window_title_lease = {0};
+static ArcaneNativeLease g_community_quest_window_header_lease = {0};
+static ArcaneNativeLease g_community_quest_window_task_tab_panel_lease = {0};
+static ArcaneNativeLease g_community_quest_window_personal_tab_panel_lease = {0};
+static ArcaneNativeLease g_community_quest_window_header_label_lease = {0};
+static ArcaneNativeLease g_community_quest_window_personal_tab_label_lease = {0};
+static ArcaneNativeLease g_community_quest_window_body_lease = {0};
+static ArcaneNativeLease g_community_quest_window_close_button_lease = {0};
+#define g_community_quest_window ARCANE_LEASE_OBJECT(g_community_quest_window_lease)
+#define g_community_quest_window_root ARCANE_LEASE_OBJECT(g_community_quest_window_root_lease)
+#define g_community_quest_window_title ARCANE_LEASE_OBJECT(g_community_quest_window_title_lease)
+#define g_community_quest_window_header ARCANE_LEASE_OBJECT(g_community_quest_window_header_lease)
+#define g_community_quest_window_task_tab_panel ARCANE_LEASE_OBJECT(g_community_quest_window_task_tab_panel_lease)
+#define g_community_quest_window_personal_tab_panel ARCANE_LEASE_OBJECT(g_community_quest_window_personal_tab_panel_lease)
+#define g_community_quest_window_header_label ARCANE_LEASE_OBJECT(g_community_quest_window_header_label_lease)
+#define g_community_quest_window_personal_tab_label ARCANE_LEASE_OBJECT(g_community_quest_window_personal_tab_label_lease)
+#define g_community_quest_window_body ARCANE_LEASE_OBJECT(g_community_quest_window_body_lease)
+#define g_community_quest_window_close_button ARCANE_LEASE_OBJECT(g_community_quest_window_close_button_lease)
 static uint8_t g_community_quest_button_creation_enabled = 0;
 static uint8_t g_community_quest_window_dragging = 0;
 static int16_t g_community_quest_window_drag_offset_x = 0;
@@ -523,12 +551,12 @@ static const uint16_t g_status_timer_button_descriptors[3][4] = {
 static const uint16_t g_title_favorite_header_star_descriptor[4] = {490, 454, 15, 15};
 typedef struct ArcaneCommunityQuestRowWidgets
 {
-    uintptr_t panel;
-    uintptr_t title_label;
-    uintptr_t category_label;
-    uintptr_t progress_label;
-    uintptr_t reward_slot;
-    uintptr_t reward_slot_data;
+    ArcaneNativeLease panel;
+    ArcaneNativeLease title_label;
+    ArcaneNativeLease category_label;
+    ArcaneNativeLease progress_label;
+    ArcaneNativeLease reward_slot;
+    ArcaneNativeLease reward_slot_data;
     uint32_t reward_buff_card_id;
     uint8_t visible;
 } ArcaneCommunityQuestRowWidgets;
@@ -547,17 +575,17 @@ static uintptr_t arcane_community_quest_create_label(
 
 typedef struct ArcaneStatusTimerRowWidgets
 {
-    uintptr_t panel;
-    uintptr_t title_label;
-    uintptr_t value_label;
+    ArcaneNativeLease panel;
+    ArcaneNativeLease title_label;
+    ArcaneNativeLease value_label;
     uint8_t visible;
 } ArcaneStatusTimerRowWidgets;
 
 typedef struct ArcaneSpecialistBuildSetSelector
 {
-    uintptr_t window;
-    uintptr_t parent;
-    uintptr_t buttons[2];
+    ArcaneNativeLease window;
+    ArcaneNativeLease parent;
+    ArcaneNativeLease buttons[2];
     uintptr_t click_context_token;
     uint64_t transport_id;
     uint32_t active;
@@ -573,19 +601,28 @@ typedef struct ArcaneSlInfoPageChildState
     uint8_t interactive;
 } ArcaneSlInfoPageChildState;
 
-static uintptr_t g_status_timer_button = 0;
-static uintptr_t g_status_timer_button_root = 0;
-static uintptr_t g_status_timer_battle_pass_button = 0;
+static ArcaneNativeLease g_status_timer_button_lease = {0};
+static ArcaneNativeLease g_status_timer_button_root_lease = {0};
+static ArcaneNativeLease g_status_timer_battle_pass_button_lease = {0};
+#define g_status_timer_button ARCANE_LEASE_OBJECT(g_status_timer_button_lease)
+#define g_status_timer_button_root ARCANE_LEASE_OBJECT(g_status_timer_button_root_lease)
+#define g_status_timer_battle_pass_button ARCANE_LEASE_OBJECT(g_status_timer_battle_pass_button_lease)
 static uint8_t g_status_timer_button_creation_enabled = 0;
-static uintptr_t g_status_timer_window = 0;
-static uintptr_t g_status_timer_window_root = 0;
-static uintptr_t g_status_timer_window_title = 0;
-static uintptr_t g_status_timer_window_body = 0;
-static uintptr_t g_status_timer_window_close_button = 0;
+static ArcaneNativeLease g_status_timer_window_lease = {0};
+static ArcaneNativeLease g_status_timer_window_root_lease = {0};
+static ArcaneNativeLease g_status_timer_window_title_lease = {0};
+static ArcaneNativeLease g_status_timer_window_body_lease = {0};
+static ArcaneNativeLease g_status_timer_window_close_button_lease = {0};
+#define g_status_timer_window ARCANE_LEASE_OBJECT(g_status_timer_window_lease)
+#define g_status_timer_window_root ARCANE_LEASE_OBJECT(g_status_timer_window_root_lease)
+#define g_status_timer_window_title ARCANE_LEASE_OBJECT(g_status_timer_window_title_lease)
+#define g_status_timer_window_body ARCANE_LEASE_OBJECT(g_status_timer_window_body_lease)
+#define g_status_timer_window_close_button ARCANE_LEASE_OBJECT(g_status_timer_window_close_button_lease)
 static ArcaneStatusTimerRowWidgets g_status_timer_rows[ARCANE_STATUS_TIMER_ROW_COUNT];
 
 static uintptr_t g_sl_info_update_original = 0;
-static uintptr_t g_sl_info_update_widget = 0;
+static ArcaneNativeLease g_sl_info_update_widget_lease = {0};
+#define g_sl_info_update_widget ARCANE_LEASE_OBJECT(g_sl_info_update_widget_lease)
 static uintptr_t g_sl_info_update_widget_vtable = 0;
 static uint8_t g_sl_info_update_identity_valid = 0;
 static uintptr_t g_sl_info_visibility_set_visible_fn = 0;
@@ -617,20 +654,39 @@ static uint64_t g_sl_info_update_stock_page_transport_id = 0;
 static ArcaneSlInfoPageChildState
     g_sl_info_update_stock_page_children[ARCANE_SLINFO_POINT_PAGE_CHILD_COUNT];
 
-static uintptr_t g_map_boss_widget = 0;
-static uintptr_t g_map_boss_widget_root = 0;
-static uintptr_t g_map_boss_widget_label = 0;
+static ArcaneNativeLease g_map_boss_widget_lease = {0};
+static ArcaneNativeLease g_map_boss_widget_root_lease = {0};
+static ArcaneNativeLease g_map_boss_widget_label_lease = {0};
+#define g_map_boss_widget ARCANE_LEASE_OBJECT(g_map_boss_widget_lease)
+#define g_map_boss_widget_root ARCANE_LEASE_OBJECT(g_map_boss_widget_root_lease)
+#define g_map_boss_widget_label ARCANE_LEASE_OBJECT(g_map_boss_widget_label_lease)
 
-static uintptr_t g_title_favorite_owner = 0;
-static uintptr_t g_title_favorite_buttons[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+static ArcaneNativeLease g_title_favorite_owner_lease = {0};
+#define g_title_favorite_owner ARCANE_LEASE_OBJECT(g_title_favorite_owner_lease)
+typedef struct ArcaneTitleFavoriteButtonLeases
+{
+    uintptr_t objects[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+    ArcaneNativeLease leases[ARCANE_TITLE_FAVORITE_ROW_COUNT];
+} ArcaneTitleFavoriteButtonLeases;
+static ArcaneTitleFavoriteButtonLeases g_title_favorite_button_leases = {0};
+#define g_title_favorite_buttons arcane_native_lease_array_objects( \
+    g_title_favorite_button_leases.objects, \
+    g_title_favorite_button_leases.leases, \
+    ARCANE_TITLE_FAVORITE_ROW_COUNT, \
+    0x400u)
 static uint8_t g_title_favorite_button_active_skin[ARCANE_TITLE_FAVORITE_ROW_COUNT];
 static uint8_t g_title_favorite_button_checked_state[ARCANE_TITLE_FAVORITE_ROW_COUNT];
 static volatile LONG g_title_favorite_sync_running = 0;
-static uintptr_t g_title_favorite_header_icon = 0;
-static uintptr_t g_title_favorite_name_separator = 0;
-static uintptr_t g_title_favorite_click_parent = 0;
-static uintptr_t g_title_favorite_click_button = 0;
-static uintptr_t g_title_favorite_pending_window = 0;
+static ArcaneNativeLease g_title_favorite_header_icon_lease = {0};
+#define g_title_favorite_header_icon ARCANE_LEASE_OBJECT(g_title_favorite_header_icon_lease)
+static ArcaneNativeLease g_title_favorite_name_separator_lease = {0};
+#define g_title_favorite_name_separator ARCANE_LEASE_OBJECT(g_title_favorite_name_separator_lease)
+static ArcaneNativeLease g_title_favorite_click_parent_lease = {0};
+static ArcaneNativeLease g_title_favorite_click_button_lease = {0};
+static ArcaneNativeLease g_title_favorite_pending_window_lease = {0};
+#define g_title_favorite_click_parent ARCANE_LEASE_OBJECT(g_title_favorite_click_parent_lease)
+#define g_title_favorite_click_button ARCANE_LEASE_OBJECT(g_title_favorite_click_button_lease)
+#define g_title_favorite_pending_window ARCANE_LEASE_OBJECT(g_title_favorite_pending_window_lease)
 static uint32_t g_title_favorite_pending_attempts = 0;
 static volatile LONG g_title_favorite_pending_click_ready = 0;
 static int32_t g_title_favorite_pending_click_title_id = -1;
@@ -640,16 +696,17 @@ static uint8_t g_title_favorite_state_values[ARCANE_TITLE_FAVORITE_STATE_CACHE_C
 static uint32_t g_title_favorite_state_count = 0;
 static int32_t g_title_favorite_character_id = 0;
 static int32_t g_title_favorite_state_character_id = 0;
-static uintptr_t g_title_favorite_order_owner = 0;
+static ArcaneNativeLease g_title_favorite_order_owner_lease = {0};
+#define g_title_favorite_order_owner ARCANE_LEASE_OBJECT(g_title_favorite_order_owner_lease)
 static uint32_t g_title_favorite_order_signature = 0;
 static uint32_t g_title_favorite_order_count = 0;
 static uint8_t g_title_favorite_order_dirty = 1;
 
 typedef struct ArcaneGoldEaterRewardSlot
 {
-    uintptr_t slice_panel;
-    uintptr_t slot;
-    uintptr_t slot_data;
+    ArcaneNativeLease slice_panel;
+    ArcaneNativeLease slot;
+    ArcaneNativeLease slot_data;
     uint32_t item_vnum;
     uint32_t amount;
     uint32_t tier;
@@ -657,16 +714,35 @@ typedef struct ArcaneGoldEaterRewardSlot
     uint8_t selected;
 } ArcaneGoldEaterRewardSlot;
 
-static uintptr_t g_gold_eater_window = 0;
-static uintptr_t g_gold_eater_window_root = 0;
-static uintptr_t g_gold_eater_window_title = 0;
-static uintptr_t g_gold_eater_window_body = 0;
-static uintptr_t g_gold_eater_window_close_button = 0;
-static uintptr_t g_gold_eater_wheel_base_panel = 0;
-static uintptr_t g_gold_eater_wheel_highlight_panels[ARCANE_GOLD_EATER_REWARD_COUNT];
-static uintptr_t g_gold_eater_spin_button = 0;
-static uintptr_t g_gold_eater_status_label = 0;
-static uintptr_t g_gold_eater_cost_label = 0;
+static ArcaneNativeLease g_gold_eater_window_lease = {0};
+static ArcaneNativeLease g_gold_eater_window_root_lease = {0};
+static ArcaneNativeLease g_gold_eater_window_title_lease = {0};
+static ArcaneNativeLease g_gold_eater_window_body_lease = {0};
+static ArcaneNativeLease g_gold_eater_window_close_button_lease = {0};
+static ArcaneNativeLease g_gold_eater_wheel_base_panel_lease = {0};
+#define g_gold_eater_window ARCANE_LEASE_OBJECT(g_gold_eater_window_lease)
+#define g_gold_eater_window_root ARCANE_LEASE_OBJECT(g_gold_eater_window_root_lease)
+#define g_gold_eater_window_title ARCANE_LEASE_OBJECT(g_gold_eater_window_title_lease)
+#define g_gold_eater_window_body ARCANE_LEASE_OBJECT(g_gold_eater_window_body_lease)
+#define g_gold_eater_window_close_button ARCANE_LEASE_OBJECT(g_gold_eater_window_close_button_lease)
+#define g_gold_eater_wheel_base_panel ARCANE_LEASE_OBJECT(g_gold_eater_wheel_base_panel_lease)
+typedef struct ArcaneGoldEaterHighlightPanelLeases
+{
+    uintptr_t objects[ARCANE_GOLD_EATER_REWARD_COUNT];
+    ArcaneNativeLease leases[ARCANE_GOLD_EATER_REWARD_COUNT];
+} ArcaneGoldEaterHighlightPanelLeases;
+static ArcaneGoldEaterHighlightPanelLeases g_gold_eater_highlight_panel_leases = {0};
+#define g_gold_eater_wheel_highlight_panels arcane_native_lease_array_objects( \
+    g_gold_eater_highlight_panel_leases.objects, \
+    g_gold_eater_highlight_panel_leases.leases, \
+    ARCANE_GOLD_EATER_REWARD_COUNT, \
+    0x400u)
+static ArcaneNativeLease g_gold_eater_spin_button_lease = {0};
+static ArcaneNativeLease g_gold_eater_status_label_lease = {0};
+static ArcaneNativeLease g_gold_eater_cost_label_lease = {0};
+#define g_gold_eater_spin_button ARCANE_LEASE_OBJECT(g_gold_eater_spin_button_lease)
+#define g_gold_eater_status_label ARCANE_LEASE_OBJECT(g_gold_eater_status_label_lease)
+#define g_gold_eater_cost_label ARCANE_LEASE_OBJECT(g_gold_eater_cost_label_lease)
 static uint32_t g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
 static ArcaneGoldEaterRewardSlot g_gold_eater_rewards[ARCANE_GOLD_EATER_REWARD_COUNT];
 static const int16_t g_gold_eater_reward_positions[ARCANE_GOLD_EATER_REWARD_COUNT][2] = {
@@ -1591,92 +1667,142 @@ static void __stdcall arcane_dispatch_battle_pass_row(
     }
 }
 
-static uint8_t arcane_native_memory_range_has_access(uintptr_t address, size_t size, uint8_t require_write, uint8_t require_execute)
-{
-    uintptr_t current;
-    uintptr_t end;
-
-    if (address == 0 || size == 0)
-    {
-        return 0;
-    }
-
-    end = address + size;
-    if (end < address)
-    {
-        return 0;
-    }
-
-    current = address;
-    while (current < end)
-    {
-        MEMORY_BASIC_INFORMATION info;
-        DWORD protect;
-        uintptr_t region_end;
-        uint8_t allowed;
-
-        if (VirtualQuery((const void*)current, &info, sizeof(info)) == 0)
-        {
-            return 0;
-        }
-        if (info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
-        {
-            return 0;
-        }
-
-        protect = info.Protect & 0xFFu;
-        if (require_execute)
-        {
-            allowed = protect == PAGE_EXECUTE ||
-                protect == PAGE_EXECUTE_READ ||
-                protect == PAGE_EXECUTE_READWRITE ||
-                protect == PAGE_EXECUTE_WRITECOPY;
-        }
-        else if (require_write)
-        {
-            allowed = protect == PAGE_READWRITE ||
-                protect == PAGE_WRITECOPY ||
-                protect == PAGE_EXECUTE_READWRITE ||
-                protect == PAGE_EXECUTE_WRITECOPY;
-        }
-        else
-        {
-            allowed = protect == PAGE_READONLY ||
-                protect == PAGE_READWRITE ||
-                protect == PAGE_WRITECOPY ||
-                protect == PAGE_EXECUTE_READ ||
-                protect == PAGE_EXECUTE_READWRITE ||
-                protect == PAGE_EXECUTE_WRITECOPY;
-        }
-        if (!allowed)
-        {
-            return 0;
-        }
-
-        region_end = (uintptr_t)info.BaseAddress + info.RegionSize;
-        if (region_end <= current)
-        {
-            return 0;
-        }
-        current = region_end;
-    }
-
-    return 1;
-}
-
 static uint8_t arcane_native_pointer_is_writable_object(uintptr_t pointer, size_t required_size)
 {
-    return arcane_native_memory_range_has_access(pointer, required_size, 1, 0);
+    return (uint8_t)arcane_native_memory_range_has_access(pointer, required_size, 1, 1);
 }
 
 static uint8_t arcane_native_pointer_is_readable_object(uintptr_t pointer, size_t required_size)
 {
-    return arcane_native_memory_range_has_access(pointer, required_size, 0, 0);
+    return (uint8_t)arcane_native_memory_range_has_access(pointer, required_size, 1, 0);
 }
 
 static uint8_t arcane_native_pointer_is_executable(uintptr_t pointer)
 {
-    return arcane_native_memory_range_has_access(pointer, 1, 0, 1);
+    return (uint8_t)arcane_native_memory_range_has_execute_access(pointer, 1);
+}
+
+static int arcane_native_lease_capture(
+    ArcaneNativeLease* lease,
+    uintptr_t object,
+    uintptr_t owner,
+    uintptr_t identity_address,
+    uintptr_t identity_value,
+    uint32_t generation,
+    uint32_t ui_thread_id,
+    size_t required_size)
+{
+    arcane_native_lease_clear(lease);
+    if (object == 0 ||
+        !arcane_native_memory_range_has_access(object, required_size, 1, 0) ||
+        (owner != 0 &&
+         !arcane_native_memory_range_has_access(owner, sizeof(uintptr_t), 1, 0)))
+    {
+        return 0;
+    }
+    __try
+    {
+        lease->object = object;
+        lease->expected_vtable = *(uintptr_t*)object;
+        lease->owner = owner;
+        lease->expected_owner_vtable = owner == 0 ? 0 : *(uintptr_t*)owner;
+        lease->identity_address = identity_address;
+        lease->identity_value = identity_address == 0 ? object : identity_value;
+        lease->generation = generation;
+        lease->ui_thread_id = ui_thread_id;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_native_lease_clear(lease);
+        return 0;
+    }
+    return arcane_native_lease_validate(
+        lease,
+        generation,
+        ui_thread_id,
+        required_size,
+        1);
+}
+
+static uintptr_t* arcane_native_lease_slot(ArcaneNativeLease* lease, size_t required_size)
+{
+    uint32_t configured_thread;
+    uint32_t current_thread;
+    uint32_t generation;
+
+    configured_thread = arcane_native_ui_thread_id();
+    current_thread = GetCurrentThreadId();
+    generation = arcane_native_screen_generation();
+    if (configured_thread != 0 && configured_thread != current_thread)
+    {
+        arcane_native_lease_clear(lease);
+        return &lease->object;
+    }
+    if (lease->object == 0)
+    {
+        arcane_native_lease_clear(lease);
+        return &lease->object;
+    }
+    if (lease->expected_vtable == 0 ||
+        (lease->identity_address == 0 && lease->identity_value != lease->object))
+    {
+        uintptr_t object = lease->object;
+        if (!arcane_native_lease_capture(
+                lease,
+                object,
+                0,
+                0,
+                object,
+                generation,
+                current_thread,
+                required_size))
+        {
+            arcane_native_lease_clear(lease);
+        }
+        return &lease->object;
+    }
+    if (!arcane_native_lease_validate(
+            lease,
+            generation,
+            current_thread,
+            required_size,
+            1))
+    {
+        arcane_native_lease_clear(lease);
+    }
+    return &lease->object;
+}
+
+static uintptr_t* arcane_native_lease_array_objects(
+    uintptr_t* objects,
+    ArcaneNativeLease* leases,
+    size_t count,
+    size_t required_size)
+{
+    size_t index;
+    for (index = 0; index < count; index++)
+    {
+        if (leases[index].object != objects[index])
+        {
+            leases[index].object = objects[index];
+        }
+        arcane_native_lease_slot(&leases[index], required_size);
+        objects[index] = leases[index].object;
+    }
+    return objects;
+}
+
+static void arcane_native_lease_array_clear(
+    uintptr_t* objects,
+    ArcaneNativeLease* leases,
+    size_t count)
+{
+    size_t index;
+    for (index = 0; index < count; index++)
+    {
+        objects[index] = 0;
+        arcane_native_lease_clear(&leases[index]);
+    }
 }
 
 static void arcane_hit_visual_update_mark_dropped(uintptr_t visual)
@@ -2632,7 +2758,10 @@ static void arcane_title_favorite_set_button_checked_if_changed(
 
 static void arcane_title_favorite_clear_controls(void)
 {
-    memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
+    arcane_native_lease_array_clear(
+        g_title_favorite_button_leases.objects,
+        g_title_favorite_button_leases.leases,
+        ARCANE_TITLE_FAVORITE_ROW_COUNT);
     memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
     memset(g_title_favorite_button_checked_state, 0xFF, sizeof(g_title_favorite_button_checked_state));
     g_title_favorite_header_icon = 0;
@@ -2929,7 +3058,10 @@ static int arcane_title_favorite_attach_controls(uintptr_t title_window)
 
     if (g_title_favorite_owner != title_window)
     {
-        memset(g_title_favorite_buttons, 0, sizeof(g_title_favorite_buttons));
+        arcane_native_lease_array_clear(
+            g_title_favorite_button_leases.objects,
+            g_title_favorite_button_leases.leases,
+            ARCANE_TITLE_FAVORITE_ROW_COUNT);
         memset(g_title_favorite_button_active_skin, 0, sizeof(g_title_favorite_button_active_skin));
         memset(g_title_favorite_button_checked_state, 0xFF, sizeof(g_title_favorite_button_checked_state));
         g_title_favorite_header_icon = 0;
@@ -5158,19 +5290,19 @@ static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBu
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     for (index = 0; index < 2; ++index)
     {
-        if (selector->buttons[index] == 0)
+        if (ARCANE_LEASE_OBJECT(selector->buttons[index]) == 0)
         {
             continue;
         }
 
-        if (!arcane_specialist_build_set_button_is_live(selector, selector->buttons[index]))
+        if (!arcane_specialist_build_set_button_is_live(selector, ARCANE_LEASE_OBJECT(selector->buttons[index])))
         {
-            selector->buttons[index] = 0;
+            ARCANE_LEASE_OBJECT(selector->buttons[index]) = 0;
             continue;
         }
 
-        arcane_native_set_widget_visible(set_visible_fn, selector->buttons[index], 0);
-        arcane_native_set_widget_interactive(selector->buttons[index], 0);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(selector->buttons[index]), 0);
+        arcane_native_set_widget_interactive(ARCANE_LEASE_OBJECT(selector->buttons[index]), 0);
     }
 }
 
@@ -5253,13 +5385,13 @@ static uint8_t arcane_specialist_build_set_button_is_live(
 {
     uintptr_t handler;
 
-    if (selector == NULL || selector->parent == 0 || selector->click_context_token == 0 ||
+    if (selector == NULL || ARCANE_LEASE_OBJECT(selector->parent) == 0 || selector->click_context_token == 0 ||
         button == 0 || !arcane_native_pointer_is_writable_object(button, 0x104))
     {
         return 0;
     }
 
-    if (*(uintptr_t*)(button + 0x08) != selector->parent ||
+    if (*(uintptr_t*)(button + 0x08) != ARCANE_LEASE_OBJECT(selector->parent) ||
         *(uintptr_t*)(button + 0xBC) != selector->click_context_token)
     {
         return 0;
@@ -5274,12 +5406,12 @@ static uint8_t arcane_specialist_build_set_button_is_live(
 
 static uint8_t arcane_specialist_build_set_window_is_visible(ArcaneSpecialistBuildSetSelector* selector)
 {
-    if (selector == NULL || !arcane_specialist_build_set_window_is_live(selector->window))
+    if (selector == NULL || !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)))
     {
         return 0;
     }
 
-    return *(uint8_t*)(selector->window + 0x18) != 0 ? 1 : 0;
+    return *(uint8_t*)(ARCANE_LEASE_OBJECT(selector->window) + 0x18) != 0 ? 1 : 0;
 }
 
 static void arcane_specialist_build_set_mark_window_drawn(ArcaneSpecialistBuildSetSelector* selector)
@@ -5378,18 +5510,18 @@ static void arcane_specialist_build_set_move_widget_after(uintptr_t parent, uint
 
 static void arcane_specialist_build_set_sync_button_z_order(ArcaneSpecialistBuildSetSelector* selector)
 {
-    if (selector == NULL || selector->parent == 0 || selector->window == 0)
+    if (selector == NULL || ARCANE_LEASE_OBJECT(selector->parent) == 0 || ARCANE_LEASE_OBJECT(selector->window) == 0)
     {
         return;
     }
 
-    if (selector->buttons[0] != 0)
+    if (ARCANE_LEASE_OBJECT(selector->buttons[0]) != 0)
     {
-        arcane_specialist_build_set_move_widget_after(selector->parent, selector->buttons[0], selector->window);
+        arcane_specialist_build_set_move_widget_after(ARCANE_LEASE_OBJECT(selector->parent), ARCANE_LEASE_OBJECT(selector->buttons[0]), ARCANE_LEASE_OBJECT(selector->window));
     }
-    if (selector->buttons[1] != 0)
+    if (ARCANE_LEASE_OBJECT(selector->buttons[1]) != 0)
     {
-        arcane_specialist_build_set_move_widget_after(selector->parent, selector->buttons[1], selector->buttons[0]);
+        arcane_specialist_build_set_move_widget_after(ARCANE_LEASE_OBJECT(selector->parent), ARCANE_LEASE_OBJECT(selector->buttons[1]), ARCANE_LEASE_OBJECT(selector->buttons[0]));
     }
 }
 
@@ -5444,7 +5576,7 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fo
 
     for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
     {
-        if (g_specialist_build_set_selectors[index].window == window)
+        if (ARCANE_LEASE_OBJECT(g_specialist_build_set_selectors[index].window) == window)
         {
             return &g_specialist_build_set_selectors[index];
         }
@@ -5468,18 +5600,18 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fo
     for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
     {
         selector = &g_specialist_build_set_selectors[index];
-        if (selector->window == window)
+        if (ARCANE_LEASE_OBJECT(selector->window) == window)
         {
             return selector;
         }
 
-        if (selector->window != 0 && !arcane_specialist_build_set_window_is_live(selector->window))
+        if (ARCANE_LEASE_OBJECT(selector->window) != 0 && !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)))
         {
             arcane_specialist_build_set_hide_selector_buttons(selector);
             arcane_specialist_build_set_reset_selector(selector);
         }
 
-        if (selector->window == 0 && empty_selector == NULL)
+        if (ARCANE_LEASE_OBJECT(selector->window) == 0 && empty_selector == NULL)
         {
             empty_selector = selector;
         }
@@ -5505,7 +5637,7 @@ static ArcaneSpecialistBuildSetSelector* arcane_specialist_build_set_selector_fo
     }
 
     arcane_specialist_build_set_reset_selector(empty_selector);
-    empty_selector->window = window;
+    ARCANE_LEASE_OBJECT(empty_selector->window) = window;
     empty_selector->click_context_token = arcane_specialist_build_set_allocate_click_context_token();
     return empty_selector;
 }
@@ -5531,14 +5663,14 @@ static uint8_t arcane_specialist_build_set_get_tab_bounds(
     int16_t size;
 
     if (selector == NULL || left == NULL || top == NULL || right == NULL || bottom == NULL ||
-        set_index == 0 || set_index > 2 || !arcane_specialist_build_set_window_is_live(selector->window) ||
-        selector->parent == 0)
+        set_index == 0 || set_index > 2 || !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)) ||
+        ARCANE_LEASE_OBJECT(selector->parent) == 0)
     {
         return 0;
     }
 
     if (!arcane_community_quest_read_widget_absolute_rect(
-            selector->window,
+            ARCANE_LEASE_OBJECT(selector->window),
             &form_left,
             &form_top,
             &form_right,
@@ -5548,7 +5680,7 @@ static uint8_t arcane_specialist_build_set_get_tab_bounds(
     }
 
     if (!arcane_community_quest_read_widget_absolute_rect(
-            selector->parent,
+            ARCANE_LEASE_OBJECT(selector->parent),
             &parent_left,
             &parent_top,
             &parent_right,
@@ -5601,9 +5733,9 @@ static void arcane_specialist_build_set_update_tab_bounds(
         return;
     }
 
-    if (selector->buttons[index] != 0)
+    if (ARCANE_LEASE_OBJECT(selector->buttons[index]) != 0)
     {
-        arcane_community_quest_set_bounds(selector->buttons[index], left, top, right, bottom);
+        arcane_community_quest_set_bounds(ARCANE_LEASE_OBJECT(selector->buttons[index]), left, top, right, bottom);
     }
 }
 
@@ -5710,7 +5842,7 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         return;
     }
 
-    if (selector->window != 0 && !arcane_specialist_build_set_window_is_live(selector->window))
+    if (ARCANE_LEASE_OBJECT(selector->window) != 0 && !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)))
     {
         // The slinfo window was freed (screen teardown on map change / act4 relog) while the
         // selector cache kept the pointer. Drop the cache entry instead of styling through
@@ -5739,10 +5871,10 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         uintptr_t button;
         uint8_t interactive;
 
-        button = selector->buttons[index];
+        button = ARCANE_LEASE_OBJECT(selector->buttons[index]);
         if (button != 0 && !arcane_specialist_build_set_button_is_live(selector, button))
         {
-            selector->buttons[index] = 0;
+            ARCANE_LEASE_OBJECT(selector->buttons[index]) = 0;
             button = 0;
         }
 
@@ -5771,12 +5903,12 @@ static void arcane_specialist_build_set_sync_overlay_from_draw(void)
     {
         for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
         {
-            if (g_specialist_build_set_selectors[index].window != 0)
+            if (ARCANE_LEASE_OBJECT(g_specialist_build_set_selectors[index].window) != 0)
             {
                 ArcaneSpecialistBuildSetSelector* selector;
 
                 selector = &g_specialist_build_set_selectors[index];
-                if (!arcane_specialist_build_set_window_is_live(selector->window) ||
+                if (!arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)) ||
                     (selector->last_draw_tick_ms != 0 &&
                         !arcane_specialist_build_set_window_is_recently_drawn(selector)))
                 {
@@ -5906,7 +6038,7 @@ static uintptr_t arcane_specialist_build_set_create_button(
     int16_t bottom;
     uint8_t active;
 
-    if (selector == NULL || selector->parent == 0)
+    if (selector == NULL || ARCANE_LEASE_OBJECT(selector->parent) == 0)
     {
         return 0;
     }
@@ -5914,7 +6046,7 @@ static uintptr_t arcane_specialist_build_set_create_button(
     button = arcane_community_quest_construct_widget(
         ARCANE_TEW_TEXT_BUTTON_CLASS_RVA,
         ARCANE_TEW_TEXT_BUTTON_CTOR_RVA,
-        selector->parent);
+        ARCANE_LEASE_OBJECT(selector->parent));
     if (button == 0)
     {
         return 0;
@@ -5977,17 +6109,17 @@ static void arcane_sync_specialist_build_set_selector(uintptr_t widget)
 
     (void)arcane_install_community_quest_shortcut_draw_hook(exe_base);
     (void)arcane_install_sl_info_draw_hook(widget);
-    previous_parent = selector->parent;
-    selector->parent = arcane_specialist_build_set_root_parent_for_window(widget);
-    if (selector->parent == 0)
+    previous_parent = ARCANE_LEASE_OBJECT(selector->parent);
+    ARCANE_LEASE_OBJECT(selector->parent) = arcane_specialist_build_set_root_parent_for_window(widget);
+    if (ARCANE_LEASE_OBJECT(selector->parent) == 0)
     {
         return;
     }
-    if (previous_parent != 0 && previous_parent != selector->parent)
+    if (previous_parent != 0 && previous_parent != ARCANE_LEASE_OBJECT(selector->parent))
     {
         arcane_specialist_build_set_hide_selector_buttons(selector);
-        selector->buttons[0] = 0;
-        selector->buttons[1] = 0;
+        ARCANE_LEASE_OBJECT(selector->buttons[0]) = 0;
+        ARCANE_LEASE_OBJECT(selector->buttons[1]) = 0;
     }
 
     if (selector->transport_id != transport_id)
@@ -6000,13 +6132,13 @@ static void arcane_sync_specialist_build_set_selector(uintptr_t widget)
         }
     }
 
-    if (selector->buttons[0] == 0)
+    if (ARCANE_LEASE_OBJECT(selector->buttons[0]) == 0)
     {
-        selector->buttons[0] = arcane_specialist_build_set_create_button(selector, 1);
+        ARCANE_LEASE_OBJECT(selector->buttons[0]) = arcane_specialist_build_set_create_button(selector, 1);
     }
-    if (selector->buttons[1] == 0)
+    if (ARCANE_LEASE_OBJECT(selector->buttons[1]) == 0)
     {
-        selector->buttons[1] = arcane_specialist_build_set_create_button(selector, 2);
+        ARCANE_LEASE_OBJECT(selector->buttons[1]) = arcane_specialist_build_set_create_button(selector, 2);
     }
 
     arcane_specialist_build_set_update_visual_state(selector);
@@ -6077,7 +6209,7 @@ __declspec(dllexport) void arcane_set_specialist_build_set_selector_state(
         ArcaneSpecialistBuildSetSelector* selector;
 
         selector = &g_specialist_build_set_selectors[index];
-        if (selector->window == 0)
+        if (ARCANE_LEASE_OBJECT(selector->window) == 0)
         {
             continue;
         }
@@ -6594,12 +6726,12 @@ static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRo
     uintptr_t slot_data;
     uint8_t* slot;
 
-    if (row == NULL || row->reward_slot == 0)
+    if (row == NULL || ARCANE_LEASE_OBJECT(row->reward_slot) == 0)
     {
         return;
     }
 
-    reward_slot = row->reward_slot;
+    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     slot_data = *(uintptr_t*)slot;
     if (slot_data != 0)
@@ -6608,7 +6740,7 @@ static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRo
     }
 
     memset(slot, 0, 0x20);
-    row->reward_slot_data = 0;
+    ARCANE_LEASE_OBJECT(row->reward_slot_data) = 0;
     row->reward_buff_card_id = 0;
 
     exe_base = arcane_main_module_base();
@@ -6644,7 +6776,7 @@ static int arcane_community_quest_configure_reward_buff_slot(
     uint32_t slot_aux;
     uint32_t fallback_buff_card_id;
 
-    if (row == NULL || row->reward_slot == 0 || reward_buff_card_id == 0)
+    if (row == NULL || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || reward_buff_card_id == 0)
     {
         arcane_community_quest_clear_reward_buff_slot(row);
         return 0;
@@ -6683,7 +6815,7 @@ static int arcane_community_quest_configure_reward_buff_slot(
         return 0;
     }
 
-    reward_slot = row->reward_slot;
+    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     *(uint32_t*)(reward_slot + 0x60) = 0;
     *(uint8_t*)(reward_slot + 0xB4) = 9;
@@ -6720,7 +6852,7 @@ static int arcane_community_quest_configure_reward_buff_slot(
         call set_interactive_fn
     }
 
-    row->reward_slot_data = slot_data;
+    ARCANE_LEASE_OBJECT(row->reward_slot_data) = slot_data;
     row->reward_buff_card_id = reward_buff_card_id;
     *(uint8_t*)(reward_slot + 0x8C) = 1;
     *(uint8_t*)(reward_slot + 0xD0) = 0;
@@ -6922,7 +7054,7 @@ static uintptr_t arcane_create_community_quest_window(uintptr_t root_widget)
         row = &g_community_quest_rows[row_index];
         row->visible = 0;
         row->reward_buff_card_id = 0;
-        row->panel = arcane_community_quest_create_panel(
+        ARCANE_LEASE_OBJECT(row->panel) = arcane_community_quest_create_panel(
             g_community_quest_window_body != 0 ? g_community_quest_window_body : g_community_quest_window,
             8,
             row_top,
@@ -6930,32 +7062,32 @@ static uintptr_t arcane_create_community_quest_window(uintptr_t root_widget)
             (int16_t)(row_top + 50),
             ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
             ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
-        row->title_label = arcane_community_quest_create_label(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->title_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             12,
             5,
             390,
             22,
             0xFFFFFFFFu,
             "");
-        row->category_label = arcane_community_quest_create_label(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->category_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             12,
             21,
             240,
             37,
             0xFFA28A84u,
             "Daily Tasks");
-        row->progress_label = arcane_community_quest_create_label(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->progress_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             12,
             35,
             410,
             49,
             0xFF84A2FFu,
             "");
-        row->reward_slot = arcane_community_quest_create_reward_slot(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->reward_slot) = arcane_community_quest_create_reward_slot(
+            ARCANE_LEASE_OBJECT(row->panel),
             ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 82,
             10,
             ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 52,
@@ -7047,12 +7179,12 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
     uintptr_t slice_panel;
     uint8_t* slot;
 
-    if (reward == NULL || reward->slot == 0)
+    if (reward == NULL || ARCANE_LEASE_OBJECT(reward->slot) == 0)
     {
         return;
     }
 
-    slot_widget = reward->slot;
+    slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
     slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     slot_data = *(uintptr_t*)slot;
     if (slot_data != 0)
@@ -7065,7 +7197,7 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
     *(uint16_t*)(slot_widget + 0xB6) = 0;
     *(uint16_t*)(slot_widget + 0xB8) = 0;
     *(uint32_t*)(slot_widget + 0xC0) = 0;
-    reward->slot_data = 0;
+    ARCANE_LEASE_OBJECT(reward->slot_data) = 0;
     reward->item_vnum = 0;
     reward->amount = 0;
     reward->tier = 0;
@@ -7086,7 +7218,7 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
 
-        slice_panel = reward->slice_panel;
+        slice_panel = ARCANE_LEASE_OBJECT(reward->slice_panel);
         if (slice_panel != 0)
         {
             *(uint32_t*)(slice_panel + 0x41) = 0xFFE5D7B7u;
@@ -7127,7 +7259,7 @@ static int arcane_gold_eater_configure_reward_slot(
     }
 
     reward = &g_gold_eater_rewards[reward_index];
-    if (reward->slot == 0)
+    if (ARCANE_LEASE_OBJECT(reward->slot) == 0)
     {
         return 0;
     }
@@ -7151,7 +7283,7 @@ static int arcane_gold_eater_configure_reward_slot(
         return 0;
     }
 
-    slot_widget = reward->slot;
+    slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
     slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     *(uint32_t*)(slot_widget + 0x60) = 0;
     *(uint8_t*)(slot_widget + 0xB4) = ARCANE_GOLD_EATER_REWARD_SLOT_KIND;
@@ -7192,7 +7324,7 @@ static int arcane_gold_eater_configure_reward_slot(
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     arcane_native_set_widget_visible(set_visible_fn, slot_widget, 1);
 
-    reward->slot_data = slot_data;
+    ARCANE_LEASE_OBJECT(reward->slot_data) = slot_data;
     reward->item_vnum = item_vnum;
     reward->amount = amount;
     reward->tier = tier;
@@ -7243,9 +7375,9 @@ static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
         uint32_t color = reward_index == selected_index ? 0xFFFFC95Au : 0xFFFFFFFFu;
 
         reward->selected = reward_index == selected_index ? 1 : 0;
-        if (reward->slot != 0)
+        if (ARCANE_LEASE_OBJECT(reward->slot) != 0)
         {
-            *(uint32_t*)(reward->slot + 0x41) = color;
+            *(uint32_t*)(ARCANE_LEASE_OBJECT(reward->slot) + 0x41) = color;
         }
     }
     g_gold_eater_selected_index = selected_index;
@@ -7262,7 +7394,7 @@ static void arcane_gold_eater_position_reward_slot(uint32_t reward_index, uint32
         return;
     }
 
-    slot_widget = g_gold_eater_rewards[reward_index].slot;
+    slot_widget = ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slot);
     if (slot_widget == 0)
     {
         return;
@@ -7432,8 +7564,8 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
     {
         int16_t left = g_gold_eater_reward_positions[reward_index][0];
         int16_t top = g_gold_eater_reward_positions[reward_index][1];
-        g_gold_eater_rewards[reward_index].slice_panel = 0;
-        g_gold_eater_rewards[reward_index].slot = arcane_community_quest_create_reward_slot(
+        ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slice_panel) = 0;
+        ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slot) = arcane_community_quest_create_reward_slot(
             g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
             left,
             top,
@@ -7584,7 +7716,7 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
         int16_t row_top = (int16_t)(12 + row_index * (ARCANE_STATUS_TIMER_ROW_HEIGHT + ARCANE_STATUS_TIMER_ROW_GAP));
         ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
         row->visible = 0;
-        row->panel = arcane_community_quest_create_panel(
+        ARCANE_LEASE_OBJECT(row->panel) = arcane_community_quest_create_panel(
             g_status_timer_window_body != 0 ? g_status_timer_window_body : g_status_timer_window,
             11,
             row_top,
@@ -7592,25 +7724,25 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
             (int16_t)(row_top + ARCANE_STATUS_TIMER_ROW_HEIGHT),
             ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
             ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
-        arcane_status_timer_style_row_panel(row->panel);
-        row->title_label = arcane_community_quest_create_label(
-            row->panel,
+        arcane_status_timer_style_row_panel(ARCANE_LEASE_OBJECT(row->panel));
+        ARCANE_LEASE_OBJECT(row->title_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             14,
             6,
             ARCANE_STATUS_TIMER_WINDOW_WIDTH - 60,
             28,
             ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR,
             "");
-        arcane_status_timer_style_large_label_text(row->title_label);
-        row->value_label = arcane_community_quest_create_label(
-            row->panel,
+        arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->title_label));
+        ARCANE_LEASE_OBJECT(row->value_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             14,
             31,
             ARCANE_STATUS_TIMER_WINDOW_WIDTH - 60,
             55,
             ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR,
             "");
-        arcane_status_timer_style_large_label_text(row->value_label);
+        arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->value_label));
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
@@ -7692,9 +7824,9 @@ __declspec(dllexport) int arcane_clear_status_timer_window_rows(void)
         for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_COUNT; ++row_index)
         {
             ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->value_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 0);
             row->visible = 0;
         }
         return 1;
@@ -7738,18 +7870,18 @@ __declspec(dllexport) int arcane_update_status_timer_window_row(
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         if (visible == 0)
         {
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->value_label, 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 0);
             row->visible = 0;
             return 1;
         }
 
-        arcane_community_quest_assign_label_text(row->title_label, title);
-        arcane_community_quest_assign_label_text(row->value_label, value);
-        arcane_native_set_widget_visible(set_visible_fn, row->panel, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->title_label, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->value_label, 1);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->title_label), title);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->value_label), value);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 1);
         row->visible = 1;
         return 1;
     }
@@ -7798,19 +7930,24 @@ __declspec(dllexport) int arcane_handle_status_timer_window_key_message(
 
 typedef struct ArcaneRaidBoxDropRowWidgets
 {
-    uintptr_t panel;
-    uintptr_t icon_slot;
-    uintptr_t name_label;
-    uintptr_t chance_label;
+    ArcaneNativeLease panel;
+    ArcaneNativeLease icon_slot;
+    ArcaneNativeLease name_label;
+    ArcaneNativeLease chance_label;
     uint32_t item_vnum;
     uint8_t visible;
 } ArcaneRaidBoxDropRowWidgets;
 
-static uintptr_t g_raid_box_drop_window = 0;
-static uintptr_t g_raid_box_drop_window_root = 0;
-static uintptr_t g_raid_box_drop_window_title = 0;
-static uintptr_t g_raid_box_drop_window_body = 0;
-static uintptr_t g_raid_box_drop_window_close_button = 0;
+static ArcaneNativeLease g_raid_box_drop_window_lease = {0};
+static ArcaneNativeLease g_raid_box_drop_window_root_lease = {0};
+static ArcaneNativeLease g_raid_box_drop_window_title_lease = {0};
+static ArcaneNativeLease g_raid_box_drop_window_body_lease = {0};
+static ArcaneNativeLease g_raid_box_drop_window_close_button_lease = {0};
+#define g_raid_box_drop_window ARCANE_LEASE_OBJECT(g_raid_box_drop_window_lease)
+#define g_raid_box_drop_window_root ARCANE_LEASE_OBJECT(g_raid_box_drop_window_root_lease)
+#define g_raid_box_drop_window_title ARCANE_LEASE_OBJECT(g_raid_box_drop_window_title_lease)
+#define g_raid_box_drop_window_body ARCANE_LEASE_OBJECT(g_raid_box_drop_window_body_lease)
+#define g_raid_box_drop_window_close_button ARCANE_LEASE_OBJECT(g_raid_box_drop_window_close_button_lease)
 static ArcaneRaidBoxDropRowWidgets g_raid_box_drop_rows[ARCANE_RAID_BOX_DROP_ROW_COUNT];
 
 static int __cdecl arcane_raid_box_drop_native_window_is_visible(void)
@@ -8110,7 +8247,7 @@ static uintptr_t arcane_create_raid_box_drop_window(uintptr_t root_widget)
 
         row->visible = 0;
         row->item_vnum = 0;
-        row->panel = arcane_community_quest_create_panel(
+        ARCANE_LEASE_OBJECT(row->panel) = arcane_community_quest_create_panel(
             row_parent,
             11,
             row_top,
@@ -8118,42 +8255,42 @@ static uintptr_t arcane_create_raid_box_drop_window(uintptr_t root_widget)
             (int16_t)(row_top + ARCANE_RAID_BOX_DROP_ROW_HEIGHT),
             ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
             ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
-        if (row->panel == 0)
+        if (ARCANE_LEASE_OBJECT(row->panel) == 0)
         {
             continue;
         }
-        arcane_native_set_widget_interactive(row->panel, 0);
+        arcane_native_set_widget_interactive(ARCANE_LEASE_OBJECT(row->panel), 0);
 
-        row->icon_slot = arcane_community_quest_create_reward_slot(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->icon_slot) = arcane_community_quest_create_reward_slot(
+            ARCANE_LEASE_OBJECT(row->panel),
             4,
             3,
             38,
             37);
-        arcane_raid_box_drop_clear_row_icon(row->icon_slot);
+        arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
 
-        row->name_label = arcane_community_quest_create_label(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->name_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             46,
             3,
             ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 36,
             21,
             0xFFFFFFFFu,
             "");
-        arcane_native_set_widget_interactive(row->name_label, 0);
+        arcane_native_set_widget_interactive(ARCANE_LEASE_OBJECT(row->name_label), 0);
 
-        row->chance_label = arcane_community_quest_create_label(
-            row->panel,
+        ARCANE_LEASE_OBJECT(row->chance_label) = arcane_community_quest_create_label(
+            ARCANE_LEASE_OBJECT(row->panel),
             46,
             21,
             ARCANE_RAID_BOX_DROP_WINDOW_WIDTH - 36,
             38,
             0xFFFFD46Au,
             "");
-        arcane_native_set_widget_interactive(row->chance_label, 0);
+        arcane_native_set_widget_interactive(ARCANE_LEASE_OBJECT(row->chance_label), 0);
 
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
     }
 
     arcane_gold_eater_set_native_form_visible(g_raid_box_drop_window, 0);
@@ -8227,10 +8364,10 @@ __declspec(dllexport) int arcane_clear_raid_box_drop_window_rows(void)
         for (row_index = 0; row_index < ARCANE_RAID_BOX_DROP_ROW_COUNT; ++row_index)
         {
             ArcaneRaidBoxDropRowWidgets* row = &g_raid_box_drop_rows[row_index];
-            arcane_raid_box_drop_clear_row_icon(row->icon_slot);
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->name_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 0);
+            arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->name_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->chance_label), 0);
             row->visible = 0;
             row->item_vnum = 0;
         }
@@ -8277,21 +8414,21 @@ __declspec(dllexport) int arcane_update_raid_box_drop_window_row(
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         if (visible == 0)
         {
-            arcane_raid_box_drop_clear_row_icon(row->icon_slot);
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->name_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 0);
+            arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->name_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->chance_label), 0);
             row->visible = 0;
             row->item_vnum = 0;
             return 1;
         }
 
-        arcane_raid_box_drop_set_row_icon(row->icon_slot, item_vnum, amount);
-        arcane_community_quest_assign_label_text(row->name_label, name);
-        arcane_community_quest_assign_label_text(row->chance_label, chance);
-        arcane_native_set_widget_visible(set_visible_fn, row->panel, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->name_label, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->chance_label, 1);
+        arcane_raid_box_drop_set_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot), item_vnum, amount);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->name_label), name);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->chance_label), chance);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->name_label), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->chance_label), 1);
         row->visible = 1;
         row->item_vnum = item_vnum;
         return 1;
@@ -8747,11 +8884,11 @@ __declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
         for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
         {
             row = &g_community_quest_rows[row_index];
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->category_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), 0);
             row->visible = 0;
             arcane_community_quest_clear_reward_buff_slot(row);
         }
@@ -8799,28 +8936,28 @@ __declspec(dllexport) int arcane_update_community_quest_window_row(
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         if (visible == 0)
         {
-            arcane_native_set_widget_visible(set_visible_fn, row->panel, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->title_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->category_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 0);
-            arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), 0);
             row->visible = 0;
             arcane_community_quest_clear_reward_buff_slot(row);
             return 1;
         }
 
-        arcane_community_quest_assign_label_text(row->title_label, title);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->title_label), title);
         arcane_community_quest_assign_label_text(
-            row->category_label,
+            ARCANE_LEASE_OBJECT(row->category_label),
             g_community_quest_active_tab == 1 ? "Your Contribution" : "Daily Tasks");
-        arcane_community_quest_assign_label_text(row->progress_label, progress);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->progress_label), progress);
         has_reward_slot = arcane_community_quest_configure_reward_buff_slot(row, reward_buff_card_id);
 
-        arcane_native_set_widget_visible(set_visible_fn, row->panel, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->title_label, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->category_label, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->progress_label, 1);
-        arcane_native_set_widget_visible(set_visible_fn, row->reward_slot, has_reward_slot != 0 ? 1 : 0);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 1);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), has_reward_slot != 0 ? 1 : 0);
         row->visible = 1;
         return 1;
     }
@@ -8846,13 +8983,13 @@ static uint32_t arcane_community_quest_hit_test_reward_slot(
     for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
     {
         row = &g_community_quest_rows[row_index];
-        if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+        if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
         {
             continue;
         }
 
         if (!arcane_community_quest_read_widget_absolute_rect(
-            row->reward_slot,
+            ARCANE_LEASE_OBJECT(row->reward_slot),
             &reward_left,
             &reward_top,
             &reward_right,
@@ -8894,7 +9031,7 @@ static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
     }
 
     row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
     {
         return;
     }
@@ -8905,7 +9042,7 @@ static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
         return;
     }
 
-    reward_slot = row->reward_slot;
+    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
     __asm
     {
@@ -8931,7 +9068,7 @@ static void arcane_community_quest_release_reward_buff_mouse(uint32_t row_index)
     }
 
     row = &g_community_quest_rows[row_index];
-    if (row->reward_slot == 0)
+    if (ARCANE_LEASE_OBJECT(row->reward_slot) == 0)
     {
         return;
     }
@@ -8942,7 +9079,7 @@ static void arcane_community_quest_release_reward_buff_mouse(uint32_t row_index)
         return;
     }
 
-    reward_slot = row->reward_slot;
+    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot_mouse_release_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RELEASE_RVA;
     __asm
     {
@@ -8967,7 +9104,7 @@ static void arcane_community_quest_show_reward_buff_hover_info(uint32_t row_inde
     }
 
     row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
     {
         return;
     }
@@ -8988,7 +9125,7 @@ static void arcane_community_quest_show_reward_buff_hover_info(uint32_t row_inde
         return;
     }
 
-    reward_slot = row->reward_slot;
+    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     show_hover_info_fn = exe_base + ARCANE_COMMUNITY_QUEST_SHOW_HOVER_INFO_RVA;
     if (!arcane_native_pointer_is_executable(show_hover_info_fn))
     {
@@ -9072,7 +9209,7 @@ static void arcane_community_quest_update_reward_slot_hover(
     }
 
     row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || row->reward_slot == 0 || row->reward_slot_data == 0)
+    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
     {
         return;
     }
@@ -9080,7 +9217,7 @@ static void arcane_community_quest_update_reward_slot_hover(
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
     {
-        reward_slot = row->reward_slot;
+        reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
         slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
         mouse_flags = hovered != 0 ? 0x08u : 0x48u;
         __asm
@@ -9541,7 +9678,7 @@ __declspec(dllexport) int arcane_set_community_quest_button_creation_enabled(int
         __asm
         {
             xor dl, dl
-            mov eax, g_community_quest_button
+            mov eax, dword ptr [g_community_quest_button_lease]
             call set_visible_fn
         }
         return 1;
@@ -9568,7 +9705,7 @@ __declspec(dllexport) int arcane_set_community_quest_button_visible(int visible)
         __asm
         {
             mov dl, byte ptr visible
-            mov eax, g_community_quest_button
+            mov eax, dword ptr [g_community_quest_button_lease]
             call set_visible_fn
         }
         return 1;
@@ -9699,7 +9836,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             __asm
             {
                 xor dl, dl
-                mov eax, g_community_quest_button
+                mov eax, dword ptr [g_community_quest_button_lease]
                 call set_visible_fn
             }
             return 0;
@@ -9715,7 +9852,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             __asm
             {
                 xor dl, dl
-                mov eax, g_community_quest_button
+                mov eax, dword ptr [g_community_quest_button_lease]
                 call set_visible_fn
             }
             g_community_quest_button = 0;
@@ -9729,7 +9866,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             __asm
             {
                 xor dl, dl
-                mov eax, g_community_quest_button
+                mov eax, dword ptr [g_community_quest_button_lease]
                 call set_visible_fn
             }
             return 1;
@@ -9748,7 +9885,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             __asm
             {
                 xor dl, dl
-                mov eax, g_community_quest_button
+                mov eax, dword ptr [g_community_quest_button_lease]
                 call set_visible_fn
             }
             return 0;
@@ -9761,7 +9898,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
             __asm
             {
                 mov dl, byte ptr button_visible
-                mov eax, g_community_quest_button
+                mov eax, dword ptr [g_community_quest_button_lease]
                 call set_visible_fn
             }
             return 1;
@@ -9777,7 +9914,7 @@ __declspec(dllexport) int arcane_try_sync_community_quest_button_bounds(void)
         __asm
         {
             mov dl, byte ptr button_visible
-            mov eax, g_community_quest_button
+            mov eax, dword ptr [g_community_quest_button_lease]
             call set_visible_fn
         }
 
@@ -10375,7 +10512,7 @@ static void __stdcall arcane_dispatch_specialist_build_set_button_clicked(
     {
         selector = arcane_specialist_build_set_selector_from_context(selector_context);
         if (selector == NULL || selector->transport_id == 0 ||
-            !arcane_specialist_build_set_window_is_live(selector->window) ||
+            !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)) ||
             !arcane_specialist_build_set_window_is_recently_drawn(selector))
         {
             return;
@@ -11356,8 +11493,8 @@ __declspec(naked) void arcane_title_favorite_button_click_handler(void)
 {
     __asm
     {
-        mov g_title_favorite_click_parent, eax
-        mov g_title_favorite_click_button, edx
+        mov dword ptr [g_title_favorite_click_parent_lease], eax
+        mov dword ptr [g_title_favorite_click_button_lease], edx
 
         pushad
         pushfd
@@ -11373,13 +11510,13 @@ __declspec(naked) void arcane_minimap_selector_refresh_call_hook(void)
 {
     __asm
     {
-        mov g_minimap_selector_refresh_widget, eax
+        mov dword ptr [g_minimap_selector_refresh_widget_lease], eax
         call dword ptr [g_minimap_selector_refresh_original]
 
         pushad
         pushfd
 
-        mov eax, dword ptr [g_minimap_selector_refresh_widget]
+        mov eax, dword ptr [g_minimap_selector_refresh_widget_lease]
         push eax
         call arcane_sync_minimap_selector_layout
         add esp, 4
@@ -12032,17 +12169,17 @@ __declspec(naked) void arcane_sl_info_update_call_hook(void)
 {
     __asm
     {
-        mov g_sl_info_update_widget, eax
+        mov dword ptr [g_sl_info_update_widget_lease], eax
 
         pushad
         pushfd
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_capture_sl_info_update_identity
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_capture_sl_info_update_rect
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_capture_sl_info_update_page_state
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_capture_sl_info_update_stock_page_state
         popfd
         popad
@@ -12051,13 +12188,13 @@ __declspec(naked) void arcane_sl_info_update_call_hook(void)
 
         pushad
         pushfd
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_restore_sl_info_update_rect
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_restore_sl_info_update_stock_page_state
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_dispatch_sl_info_updated
-        push dword ptr [g_sl_info_update_widget]
+        push dword ptr [g_sl_info_update_widget_lease]
         call arcane_restore_sl_info_update_page_state
         call arcane_clear_sl_info_update_identity
         popfd

@@ -3052,6 +3052,11 @@ impl PacketCaptureRuntimeState {
 }
 
 unsafe extern "C" {
+    fn arcane_native_safety_set_context(
+        ui_thread_id: u32,
+        screen_generation: u32,
+        world_generation: u32,
+    );
     fn arcane_packet_send_hook();
     fn arcane_packet_recv_hook();
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
@@ -3823,6 +3828,9 @@ fn install_window_message_filter(
         "failed resolving current UI thread for alt-hotkey filter"
     );
     crash_report::set_ui_thread_id(thread_id);
+    unsafe {
+        arcane_native_safety_set_context(thread_id, 0, 0);
+    }
     let hook_handle = unsafe {
         SetWindowsHookExW(
             WH_GETMESSAGE,
@@ -7184,6 +7192,107 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
 mod tests {
     use super::*;
 
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct ArcaneNativeLease {
+        object: usize,
+        expected_vtable: usize,
+        owner: usize,
+        expected_owner_vtable: usize,
+        identity_address: usize,
+        identity_value: usize,
+        generation: u32,
+        ui_thread_id: u32,
+    }
+
+    unsafe extern "C" {
+        fn arcane_native_lease_validate(
+            lease: *const ArcaneNativeLease,
+            current_generation: u32,
+            current_thread_id: u32,
+            required_size: usize,
+            require_write: i32,
+        ) -> i32;
+        fn arcane_native_lease_clear(lease: *mut ArcaneNativeLease);
+        fn arcane_native_safety_set_context(
+            ui_thread_id: u32,
+            screen_generation: u32,
+            world_generation: u32,
+        );
+    }
+
+    extern "C" fn native_lease_test_vtable_marker() {}
+
+    #[test]
+    fn native_lease_rejects_generation_vtable_and_thread_changes() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+
+        let page = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!page.is_null(), "VirtualAlloc failed");
+        let object = page as usize;
+        let vtable = native_lease_test_vtable_marker as usize;
+        unsafe {
+            std::ptr::write(object as *mut usize, vtable);
+        }
+        let thread_id = unsafe { GetCurrentThreadId() };
+        unsafe {
+            arcane_native_safety_set_context(thread_id, 7, 9);
+        }
+        let mut lease = ArcaneNativeLease {
+            object,
+            expected_vtable: vtable,
+            generation: 7,
+            ui_thread_id: thread_id,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            unsafe { arcane_native_lease_validate(&lease, 7, thread_id, 16, 1) },
+            1
+        );
+        assert_eq!(
+            unsafe { arcane_native_lease_validate(&lease, 8, thread_id, 16, 1) },
+            0
+        );
+        unsafe {
+            std::ptr::write(object as *mut usize, vtable.wrapping_add(1));
+        }
+        assert_eq!(
+            unsafe { arcane_native_lease_validate(&lease, 7, thread_id, 16, 1) },
+            0
+        );
+        unsafe {
+            std::ptr::write(object as *mut usize, vtable);
+        }
+        let thread_lease = lease;
+        assert_eq!(
+            std::thread::spawn(move || unsafe {
+                arcane_native_lease_validate(&thread_lease, 7, GetCurrentThreadId(), 16, 1)
+            })
+            .join()
+            .unwrap(),
+            0
+        );
+
+        unsafe {
+            arcane_native_lease_clear(&mut lease);
+        }
+        assert_eq!(lease.object, 0);
+        assert_eq!(lease.expected_vtable, 0);
+        unsafe {
+            VirtualFree(page, 0, MEM_RELEASE);
+        }
+    }
+
     fn production_lib_source() -> &'static str {
         let source = include_str!("lib.rs");
         source
@@ -7433,7 +7542,9 @@ mod tests {
                 && bridge.contains("arcane_install_sl_info_visibility_hook")
                 && bridge.contains("arcane_specialist_build_set_hide_selector_buttons(selector)")
                 && bridge.contains("selector->last_draw_tick_ms = 0")
-                && bridge.contains("arcane_specialist_build_set_move_widget_after(selector->parent")
+                && bridge.contains(
+                    "arcane_specialist_build_set_move_widget_after(ARCANE_LEASE_OBJECT(selector->parent)"
+                )
                 && bridge.contains("arcane_specialist_build_set_sync_button_z_order(selector)")
                 && bridge.contains("arcane_capture_sl_info_update_stock_page_state")
                 && bridge.contains("arcane_restore_sl_info_update_stock_page_state")
@@ -7661,7 +7772,9 @@ mod tests {
         );
         assert!(
             button_live.contains("ArcaneSpecialistBuildSetSelector* selector")
-                && button_live.contains("*(uintptr_t*)(button + 0x08) != selector->parent")
+                && button_live.contains(
+                    "*(uintptr_t*)(button + 0x08) != ARCANE_LEASE_OBJECT(selector->parent)"
+                )
                 && button_live.contains("selector->click_context_token == 0")
                 && button_live
                     .contains("*(uintptr_t*)(button + 0xBC) != selector->click_context_token"),
@@ -7753,8 +7866,9 @@ mod tests {
         );
         assert!(
             dispatch_click.contains("selector->transport_id == 0")
-                && dispatch_click
-                    .contains("!arcane_specialist_build_set_window_is_live(selector->window)")
+                && dispatch_click.contains(
+                    "!arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window))"
+                )
                 && dispatch_click
                     .contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)"),
             "native selector clicks must reject stale, hidden, or no-longer-drawn slinfo windows before sending"
@@ -9777,9 +9891,9 @@ preferred_base_address = 0x00400000
             "ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFFFFFu",
             "ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR 0xFFE5D7B7u",
             "ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFF4EBD2u",
-            "arcane_status_timer_style_row_panel(row->panel);",
-            "arcane_status_timer_style_large_label_text(row->title_label);",
-            "arcane_status_timer_style_large_label_text(row->value_label);",
+            "arcane_status_timer_style_row_panel(ARCANE_LEASE_OBJECT(row->panel));",
+            "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->title_label));",
+            "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->value_label));",
         ] {
             assert!(
                 bridge.contains(expected),

@@ -136,6 +136,7 @@ fn main() {
 
     cc::Build::new()
         .file("native/bridge.c")
+        .file("native/native_safety.c")
         .file("native/trampoline.c")
         .file("native/loader_shim.c")
         .compile("arcane_sdk_native");
@@ -146,6 +147,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=native/bridge.c");
+    println!("cargo:rerun-if-changed=native/native_safety.c");
+    println!("cargo:rerun-if-changed=native/native_safety.h");
     println!("cargo:rerun-if-changed=native/trampoline.c");
     println!("cargo:rerun-if-changed=native/loader_shim.c");
     println!("cargo:rerun-if-changed={}", embedded_sdk_config.display());
