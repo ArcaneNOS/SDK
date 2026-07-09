@@ -65,7 +65,14 @@ use windows_sys::core::BSTR;
 use zeroize::Zeroize;
 
 mod crash_report;
+mod native_ui_commit;
 mod stock_splash;
+
+use native_ui_commit::{
+    NativeUiCommitQueue, UI_COMMIT_CLOSE_TRANSITIONS, UI_COMMIT_COMMUNITY, UI_COMMIT_COMPANION,
+    UI_COMMIT_GOLD_EATER, UI_COMMIT_MAP_BOSS, UI_COMMIT_MINIMAP, UI_COMMIT_RAID_BOX,
+    UI_COMMIT_SPECIALIST, UI_COMMIT_STATUS_TIMER, UI_COMMIT_TITLE_FAVORITE,
+};
 
 const EMBEDDED_SDK_CONFIG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_sdk_config.bin"));
@@ -123,7 +130,6 @@ const PARTNER_AUTO_SKILL_CONFIG_FLUSH_MIN_INTERVAL_MS: u64 = 250;
 const CONFIG_DAT_FILE_NAME: &str = "Config.dat";
 // Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
-const PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS: u64 = 250;
 const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const GUARD_TALKABLE_PACKET_HEADER: &str = "arc_gtalk";
@@ -249,8 +255,9 @@ static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
     Lazy::new(GoldEaterNativeRuntimeState::default);
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
-static PACKET_HOT_PATH_UI_SYNC_RUNTIME: Lazy<PacketHotPathUiSyncRuntimeState> =
-    Lazy::new(PacketHotPathUiSyncRuntimeState::default);
+static NATIVE_UI_COMMITS: Lazy<NativeUiCommitQueue> = Lazy::new(NativeUiCommitQueue::default);
+static NATIVE_SCREEN_GENERATION: AtomicU32 = AtomicU32::new(0);
+static NATIVE_WORLD_GENERATION: AtomicU32 = AtomicU32::new(0);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
 static PARTNER_AUTO_SKILL_CONFIG_RUNTIME: Lazy<PartnerAutoSkillConfigRuntimeState> =
@@ -646,6 +653,7 @@ impl BattlePassRuntimeState {
 #[derive(Default)]
 struct CommunityQuestNativeRuntimeState {
     state: RuntimeSnapshotCell<CommunityQuestState>,
+    pending_snapshot: RuntimeSnapshotCell<CommunityQuestSnapshot>,
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     active: AtomicBool,
@@ -661,6 +669,7 @@ impl CommunityQuestNativeRuntimeState {
         player_state: Option<PlayerCharacterState>,
     ) {
         self.state.replace(state);
+        self.pending_snapshot.clear();
         self.gateway.replace(gateway);
         if let Some(player_state) = player_state {
             self.player_state.replace(player_state);
@@ -671,24 +680,19 @@ impl CommunityQuestNativeRuntimeState {
         self.active_tab.store(0, Ordering::Release);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
-        unsafe {
-            let _ = arcane_set_community_quest_button_creation_enabled(0);
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMMUNITY);
     }
 
     fn clear(&self) {
         self.state.clear();
+        self.pending_snapshot.clear();
         self.gateway.clear();
         self.player_state.clear();
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
-        unsafe {
-            let _ = arcane_set_community_quest_button_creation_enabled(0);
-            let _ = arcane_hide_existing_community_quest_window();
-            let _ = arcane_set_community_quest_button_visible(0);
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_COMMUNITY);
     }
 
     fn active(&self) -> bool {
@@ -696,14 +700,9 @@ impl CommunityQuestNativeRuntimeState {
     }
 
     fn close_for_screen_exit(&self) {
-        let was_active = self.active.swap(false, Ordering::AcqRel);
-        unsafe {
-            let _ = arcane_set_community_quest_button_creation_enabled(0);
-            if was_active {
-                let _ = arcane_hide_existing_community_quest_window();
-            }
-            let _ = arcane_set_community_quest_button_visible(0);
-        }
+        self.active.store(false, Ordering::Release);
+        self.pending_snapshot.clear();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_COMMUNITY);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -862,8 +861,28 @@ impl CommunityQuestNativeRuntimeState {
         let Ok(snapshot) = CommunityQuestSnapshot::decode(&envelope) else {
             return;
         };
-        if self.active() {
+        self.pending_snapshot.replace(snapshot);
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMMUNITY);
+    }
+
+    fn commit_ui(&self) {
+        self.sync_button_visibility();
+        if !self.active() {
+            return;
+        }
+        if let Some(snapshot) = self.pending_snapshot.get() {
+            let _ = self.render_snapshot(snapshot);
+        } else if let Some(state) = self.state.get() {
+            let snapshot = state.snapshot();
             let _ = self.render_snapshot(&snapshot);
+        }
+    }
+
+    fn commit_close(&self) {
+        unsafe {
+            let _ = arcane_set_community_quest_button_creation_enabled(0);
+            let _ = arcane_hide_existing_community_quest_window();
+            let _ = arcane_set_community_quest_button_visible(0);
         }
     }
 
@@ -964,9 +983,7 @@ impl StatusTimerNativeRuntimeState {
         self.tick_sequence.fetch_add(1, Ordering::AcqRel);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         STATUS_TIMER_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
-        unsafe {
-            let _ = arcane_set_status_timer_button_creation_enabled(0);
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_STATUS_TIMER);
     }
 
     fn clear(&self) {
@@ -977,23 +994,13 @@ impl StatusTimerNativeRuntimeState {
         self.tick_sequence.fetch_add(1, Ordering::AcqRel);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         STATUS_TIMER_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
-        unsafe {
-            let _ = arcane_set_status_timer_button_creation_enabled(0);
-            let _ = arcane_hide_existing_status_timer_window();
-            let _ = arcane_set_status_timer_button_visible(0);
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_STATUS_TIMER);
     }
 
     fn close_for_screen_exit(&self) {
-        let was_active = self.active.swap(false, Ordering::AcqRel);
+        self.active.store(false, Ordering::Release);
         self.tick_sequence.fetch_add(1, Ordering::AcqRel);
-        unsafe {
-            let _ = arcane_set_status_timer_button_creation_enabled(0);
-            if was_active {
-                let _ = arcane_hide_existing_status_timer_window();
-            }
-            let _ = arcane_set_status_timer_button_visible(0);
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_STATUS_TIMER);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -1122,9 +1129,21 @@ impl StatusTimerNativeRuntimeState {
         };
         self.snapshot.replace(snapshot);
         if self.active.load(Ordering::Acquire) {
-            self.last_render_ms
-                .store(sdk_monotonic_millis(), Ordering::Release);
-            let _ = self.render_current_snapshot();
+            self.last_render_ms.store(0, Ordering::Release);
+        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_STATUS_TIMER);
+    }
+
+    fn commit_ui(&self) {
+        self.sync_button_visibility();
+        self.poll_render_tick();
+    }
+
+    fn commit_close(&self) {
+        unsafe {
+            let _ = arcane_set_status_timer_button_creation_enabled(0);
+            let _ = arcane_hide_existing_status_timer_window();
+            let _ = arcane_set_status_timer_button_visible(0);
         }
     }
 
@@ -1406,6 +1425,13 @@ impl SpecialistBuildSetNativeRuntimeState {
         };
 
         self.status.replace(status);
+        NATIVE_UI_COMMITS.request(UI_COMMIT_SPECIALIST);
+    }
+
+    fn commit_ui(&self) {
+        let Some(status) = self.status.get().copied() else {
+            return;
+        };
         unsafe {
             arcane_set_specialist_build_set_selector_state(
                 status.active_set,
@@ -1509,7 +1535,7 @@ impl TitleFavoriteNativeRuntimeState {
         }
         self.last_sync_ms.store(0, Ordering::Release);
         self.last_character_id.store(i32::MIN, Ordering::Release);
-        let _ = self.sync_character_scope();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_TITLE_FAVORITE);
     }
 
     fn clear(&self) {
@@ -1517,6 +1543,10 @@ impl TitleFavoriteNativeRuntimeState {
         self.player_state.clear();
         self.last_sync_ms.store(0, Ordering::Release);
         self.last_character_id.store(i32::MIN, Ordering::Release);
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_TITLE_FAVORITE);
+    }
+
+    fn commit_close(&self) {
         unsafe {
             arcane_set_title_favorite_character_id(0);
         }
@@ -1680,9 +1710,7 @@ impl GoldEaterNativeRuntimeState {
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
-        unsafe {
-            let _ = arcane_hide_existing_gold_eater_window();
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_GOLD_EATER);
     }
 
     fn close_for_screen_exit(&self) {
@@ -1691,11 +1719,7 @@ impl GoldEaterNativeRuntimeState {
         self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
-        unsafe {
-            let _ = arcane_clear_gold_eater_rewards();
-            let _ = arcane_set_gold_eater_action_mode(0);
-            let _ = arcane_hide_existing_gold_eater_window();
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_GOLD_EATER);
     }
 
     fn clear_active(&self) {
@@ -1766,8 +1790,8 @@ impl GoldEaterNativeRuntimeState {
                 *self.spin_animation.lock() = None;
                 self.spin_animation_active.store(false, Ordering::Release);
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
-                self.render_snapshot(&snapshot);
                 self.snapshot.replace(snapshot);
+                NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
             }
             return;
         }
@@ -1778,12 +1802,13 @@ impl GoldEaterNativeRuntimeState {
                     let reset_snapshot = Self::empty_snapshot(snapshot.spin_cost);
                     self.active.store(true, Ordering::Release);
                     self.spin_sequence.fetch_add(1, Ordering::AcqRel);
-                    self.render_snapshot(&reset_snapshot);
                     self.snapshot.replace(reset_snapshot);
+                    NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
                     return;
                 }
                 self.active.store(true, Ordering::Release);
                 self.start_spin_animation(snapshot);
+                NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
             } else {
                 self.spinning.store(false, Ordering::Release);
                 *self.spin_animation.lock() = None;
@@ -1799,9 +1824,9 @@ impl GoldEaterNativeRuntimeState {
             self.spin_sequence.fetch_add(1, Ordering::AcqRel);
             if let Some(mut snapshot) = self.snapshot.get().cloned() {
                 snapshot.status = "Reward delivered to your inventory.".to_string();
-                self.render_snapshot(&snapshot);
                 self.snapshot.replace(snapshot);
             }
+            NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
         }
     }
 
@@ -1866,40 +1891,7 @@ impl GoldEaterNativeRuntimeState {
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         self.spinning.store(true, Ordering::Release);
 
-        // Prime all native widgets on the client MAIN THREAD. The actual spin advances from the
-        // packet hot-path poll, also on the client main thread, so VCL widgets are never touched
-        // from a background thread.
-        unsafe {
-            let _ = arcane_set_gold_eater_window_visible(1);
-            let _ = arcane_clear_gold_eater_rewards();
-            let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
-            let _ = arcane_set_gold_eater_action_mode(0);
-            let _ = arcane_set_gold_eater_visual_highlight_index(0);
-        }
-        for (index, reward) in snapshot
-            .rewards
-            .iter()
-            .take(GOLD_EATER_REWARD_COUNT)
-            .enumerate()
-        {
-            unsafe {
-                let _ = arcane_update_gold_eater_reward(
-                    index as u32,
-                    reward.item_vnum,
-                    reward.amount,
-                    reward.tier,
-                    0,
-                    1,
-                );
-            }
-        }
-
         snapshot.status = "Wheel spinning...".to_string();
-        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
-            unsafe {
-                let _ = arcane_set_gold_eater_status(status.as_ptr());
-            }
-        }
         self.snapshot.replace(snapshot.clone());
 
         *self.spin_animation.lock() = Some(GoldEaterSpinAnimation {
@@ -1909,6 +1901,23 @@ impl GoldEaterNativeRuntimeState {
             next_tick_ms: sdk_monotonic_millis(),
         });
         self.spin_animation_active.store(true, Ordering::Release);
+    }
+
+    fn commit_ui(&self) {
+        if self.active.load(Ordering::Acquire) {
+            if let Some(snapshot) = self.snapshot.get() {
+                self.render_snapshot(snapshot);
+            }
+            self.poll_spin_animation();
+        }
+    }
+
+    fn commit_close(&self) {
+        unsafe {
+            let _ = arcane_clear_gold_eater_rewards();
+            let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_hide_existing_gold_eater_window();
+        }
     }
 
     fn poll_spin_animation(&self) {
@@ -2240,6 +2249,7 @@ impl MapBossWidgetNativeRuntimeState {
             Some(state) => self.player_state.replace(state),
             None => self.player_state.clear(),
         }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_MAP_BOSS);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -2277,19 +2287,20 @@ impl MapBossWidgetNativeRuntimeState {
             current.push_str(&text);
         }
         self.active.store(true, Ordering::Release);
-        self.sync();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_MAP_BOSS);
     }
 
     fn clear(&self) {
         self.active.store(false, Ordering::Release);
         self.text.lock().clear();
-        unsafe {
-            let _ = arcane_hide_map_boss_widget();
-        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_MAP_BOSS);
     }
 
-    fn sync(&self) {
+    fn commit_ui(&self) {
         if !self.active.load(Ordering::Acquire) {
+            unsafe {
+                let _ = arcane_hide_map_boss_widget();
+            }
             return;
         }
 
@@ -2297,7 +2308,11 @@ impl MapBossWidgetNativeRuntimeState {
         // world (e.g. back on the channel/character-select screen) drop it instead of
         // re-asserting the stale text on every incoming packet.
         if !self.player_is_in_world() {
-            self.clear();
+            self.active.store(false, Ordering::Release);
+            self.text.lock().clear();
+            unsafe {
+                let _ = arcane_hide_map_boss_widget();
+            }
             return;
         }
 
@@ -2311,45 +2326,6 @@ impl MapBossWidgetNativeRuntimeState {
 
         unsafe {
             let _ = arcane_set_map_boss_widget_text(text.as_ptr(), 1);
-        }
-    }
-}
-
-#[derive(Default)]
-struct PacketHotPathUiSyncRuntimeState {
-    last_sync_ms: AtomicU64,
-}
-
-impl PacketHotPathUiSyncRuntimeState {
-    fn poll(&self) {
-        if !self.should_sync_at(sdk_monotonic_millis()) {
-            return;
-        }
-
-        COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
-        STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
-        MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
-        unsafe {
-            arcane_sync_minimap_selector_layout_now();
-        }
-    }
-
-    fn should_sync_at(&self, now_ms: u64) -> bool {
-        let mut last = self.last_sync_ms.load(Ordering::Acquire);
-        loop {
-            if last != 0 && now_ms.saturating_sub(last) < PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS {
-                return false;
-            }
-
-            match self.last_sync_ms.compare_exchange_weak(
-                last,
-                now_ms,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return true,
-                Err(observed) => last = observed,
-            }
         }
     }
 }
@@ -2377,7 +2353,7 @@ impl CompanionSkillBarLayoutRuntimeState {
         }
         self.pet_slot_mask.store(0, Ordering::Release);
         self.partner_slot_mask.store(0, Ordering::Release);
-        self.sync();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION);
     }
 
     fn clear(&self) {
@@ -2678,7 +2654,7 @@ impl AncelloanSkillBarHideRuntimeState {
             self.player_state.clear();
         }
         self.active.store(true, Ordering::Release);
-        self.sync();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION);
     }
 
     fn clear(&self) {
@@ -3689,21 +3665,70 @@ impl Default for QueuedEvent {
     }
 }
 
+fn apply_native_ui_commits(bits: u64) {
+    if (bits & UI_COMMIT_CLOSE_TRANSITIONS) != 0 {
+        COMMUNITY_QUEST_NATIVE_RUNTIME.commit_close();
+        STATUS_TIMER_NATIVE_RUNTIME.commit_close();
+        TITLE_FAVORITE_NATIVE_RUNTIME.commit_close();
+        GOLD_EATER_NATIVE_RUNTIME.commit_close();
+        MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();
+        RAID_BOX_DROP_NATIVE_RUNTIME.commit_close();
+        return;
+    }
+
+    HOST.apply_deferred_standard_info_patch();
+    if (bits & UI_COMMIT_COMMUNITY) != 0 {
+        COMMUNITY_QUEST_NATIVE_RUNTIME.commit_ui();
+    }
+    if (bits & UI_COMMIT_STATUS_TIMER) != 0 {
+        STATUS_TIMER_NATIVE_RUNTIME.commit_ui();
+    }
+    if (bits & UI_COMMIT_MAP_BOSS) != 0 {
+        MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();
+    }
+    if (bits & UI_COMMIT_MINIMAP) != 0 {
+        unsafe {
+            let _ = arcane_sync_minimap_selector_layout_now();
+        }
+    }
+    if (bits & UI_COMMIT_SPECIALIST) != 0 {
+        SPECIALIST_BUILD_SET_NATIVE_RUNTIME.commit_ui();
+        unsafe {
+            arcane_sync_specialist_build_set_selector_overlays();
+        }
+    }
+    if (bits & UI_COMMIT_TITLE_FAVORITE) != 0 {
+        TITLE_FAVORITE_NATIVE_RUNTIME.poll_sync();
+    }
+    if (bits & UI_COMMIT_COMPANION) != 0 {
+        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
+        ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
+        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
+    }
+    if (bits & UI_COMMIT_GOLD_EATER) != 0 {
+        GOLD_EATER_NATIVE_RUNTIME.commit_ui();
+    }
+    if (bits & UI_COMMIT_RAID_BOX) != 0 {
+        let _ = RAID_BOX_DROP_NATIVE_RUNTIME.render();
+    }
+}
+
 unsafe extern "system" fn arcane_thread_message_filter(
     code: i32,
     w_param: usize,
     l_param: isize,
 ) -> isize {
     if code >= 0 && l_param != 0 {
-        unsafe {
-            arcane_sync_specialist_build_set_selector_overlays();
-        }
-        HOST.apply_deferred_standard_info_patch();
-        COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
-        STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
-        COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
-        TITLE_FAVORITE_NATIVE_RUNTIME.poll_sync();
-        PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
+        NATIVE_UI_COMMITS.request(
+            UI_COMMIT_COMMUNITY
+                | UI_COMMIT_STATUS_TIMER
+                | UI_COMMIT_SPECIALIST
+                | UI_COMMIT_TITLE_FAVORITE
+                | UI_COMMIT_COMPANION
+                | UI_COMMIT_GOLD_EATER,
+        );
+        let thread_id = unsafe { GetCurrentThreadId() };
+        apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -3828,8 +3853,12 @@ fn install_window_message_filter(
         "failed resolving current UI thread for alt-hotkey filter"
     );
     crash_report::set_ui_thread_id(thread_id);
+    NATIVE_UI_COMMITS.capture_ui_thread(thread_id);
+    let screen_generation = NATIVE_SCREEN_GENERATION.load(Ordering::Acquire);
+    let world_generation = NATIVE_WORLD_GENERATION.load(Ordering::Acquire);
+    crash_report::set_generations(screen_generation, world_generation);
     unsafe {
-        arcane_native_safety_set_context(thread_id, 0, 0);
+        arcane_native_safety_set_context(thread_id, screen_generation, world_generation);
     }
     let hook_handle = unsafe {
         SetWindowsHookExW(
@@ -4158,6 +4187,8 @@ impl ArcaneHost {
             verified_client.executable().base_address,
             verified_client.executable().image_size,
         );
+        NATIVE_SCREEN_GENERATION.store(0, Ordering::Release);
+        NATIVE_WORLD_GENERATION.store(0, Ordering::Release);
         crash_report::set_generations(0, 0);
         crash_report::set_hook_active(0, false);
         let executable_hash =
@@ -4542,19 +4573,16 @@ impl ArcaneHost {
                     .companion_skill_bar_merge_enabled,
             packet_gateway.is_some(),
         )?;
-        native_hooks._window_message_filter = match install_window_message_filter(
-            motion_dispatcher.as_ref(),
-            bootstrap.config.features.community_quests.enabled
-                || packet_gateway.is_some()
-                || (bootstrap.config.features.ui.enabled
-                    && bootstrap.config.features.ui.standard_info_resize_enabled),
-        ) {
-            Ok(filter) => filter,
-            Err(error) => {
-                log::warn!("Main window message filter unavailable: {error:#}");
-                None
-            }
-        };
+        let requires_native_ui = bootstrap.config.features.ui.enabled
+            || bootstrap.config.features.community_quests.enabled
+            || bootstrap.config.features.battle_pass.enabled
+            || packet_gateway.is_some();
+        let filter = install_window_message_filter(motion_dispatcher.as_ref(), requires_native_ui)?;
+        anyhow::ensure!(
+            !requires_native_ui || filter.is_some(),
+            "native UI commit plane could not capture the client UI thread"
+        );
+        native_hooks._window_message_filter = filter;
         bootstrap_log!(&bootstrap.bootstrap_log_path, "native hooks installed");
 
         if let Some(catalog) = role_display_catalog.as_ref() {
@@ -6561,6 +6589,43 @@ fn packet_clears_role_rank_icons(direction: PacketDirection, packet: &str) -> bo
     packet_has_header(packet, "mapclear") || packet_has_header(packet, "mapout")
 }
 
+fn advance_native_generation(generation: &AtomicU32) -> u32 {
+    let previous = generation
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            Some(current.wrapping_add(1).max(1))
+        })
+        .unwrap_or_else(|current| current);
+    previous.wrapping_add(1).max(1)
+}
+
+fn invalidate_native_generations_for_packet(direction: PacketDirection, packet: &str) {
+    let screen_transition = packet_closes_native_windows(direction, packet);
+    let world_transition = screen_transition
+        || (matches!(direction, PacketDirection::Received)
+            && (packet_has_header(packet, "at")
+                || packet_has_header(packet, "c_map")
+                || packet_has_header(packet, "mapclear")
+                || packet_has_header(packet, "mapout")));
+    if !screen_transition && !world_transition {
+        return;
+    }
+
+    if screen_transition || world_transition {
+        advance_native_generation(&NATIVE_SCREEN_GENERATION);
+    }
+    if world_transition {
+        advance_native_generation(&NATIVE_WORLD_GENERATION);
+    }
+
+    let screen_generation = NATIVE_SCREEN_GENERATION.load(Ordering::Acquire);
+    let world_generation = NATIVE_WORLD_GENERATION.load(Ordering::Acquire);
+    let ui_thread_id = WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire);
+    crash_report::set_generations(screen_generation, world_generation);
+    unsafe {
+        arcane_native_safety_set_context(ui_thread_id, screen_generation, world_generation);
+    }
+}
+
 fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
     if !packet_closes_native_windows(direction, packet) {
         return;
@@ -6570,6 +6635,7 @@ fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &s
     STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();
     GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+    NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS);
 }
 
 fn community_quest_row_description(row: &CommunityQuestRow) -> &'static str {
@@ -6835,7 +6901,7 @@ impl RaidBoxDropNativeRuntimeState {
             return;
         };
         *self.rows.lock() = rows;
-        let _ = self.render();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_RAID_BOX);
     }
 
     fn render(&self) -> bool {
@@ -6881,6 +6947,13 @@ impl RaidBoxDropNativeRuntimeState {
     }
 
     fn clear_active(&self) {
+        self.visible.store(false, Ordering::Release);
+    }
+
+    fn commit_close(&self) {
+        unsafe {
+            let _ = arcane_hide_existing_raid_box_drop_window();
+        }
         self.visible.store(false, Ordering::Release);
     }
 }
@@ -7066,11 +7139,9 @@ pub extern "C" fn arcane_on_target_apply(visual_type: i32, entity_id: i32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
-    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
-    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
-
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
     if let Some(packet) = c_string(packet) {
+        invalidate_native_generations_for_packet(PacketDirection::Sent, packet.as_str());
         close_native_windows_for_screen_packet(PacketDirection::Sent, packet.as_str());
         if should_capture {
             HOST.forward_packet(PacketDirection::Sent, packet);
@@ -7102,32 +7173,26 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
     let packet_text = c_string(packet);
     if let Some(packet) = packet_text.as_deref() {
+        invalidate_native_generations_for_packet(PacketDirection::Received, packet);
         if packet_clears_map_boss_widget(PacketDirection::Received, packet) {
             MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+            NATIVE_UI_COMMITS.request(UI_COMMIT_MAP_BOSS | UI_COMMIT_MINIMAP);
         }
         if packet_clears_role_rank_icons(PacketDirection::Received, packet) {
             clear_role_rank_icons();
         }
     }
-    GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();
-    PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();
     if is_companion_skill_bar_state {
         if let Some(packet) = packet_text.as_deref() {
             COMPANION_SKILL_BAR_LAYOUT_RUNTIME.update_slot_state_from_packet(packet);
         }
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_state_settle_sync();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION);
     }
     if is_companion_skill_bar_layout_refresh {
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync_burst();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION | UI_COMMIT_MINIMAP);
     }
-    // Drain any open settle window on the client main thread (this recv hook runs on it). These
-    // short-circuit on a single atomic load when nothing is pending, keeping the hot path cheap.
-    COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();
-    ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync();
-    PARTNER_AUTO_SKILL_CONFIG_RUNTIME.poll_flush();
-    // Re-render the status-timer window on the main thread (replaces the old off-thread 1s tick
-    // loop). Cheap: short-circuits on a single atomic load when the timer window isn't open.
-    STATUS_TIMER_NATIVE_RUNTIME.poll_render_tick();
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = packet_text {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
@@ -10483,21 +10548,12 @@ preferred_base_address = 0x00400000
         assert!(
             production_source.contains("fn arcane_sync_minimap_selector_layout_now() -> i32;")
                 && production_source.contains("arcane_sync_minimap_selector_layout_now();"),
-            "packet capture must re-sync minimap layout after the player is in world because the install-time sync can run before the minimap widget exists",
+            "the UI-thread commit plane must re-sync minimap layout after the player is in world because the install-time sync can run before the minimap widget exists",
         );
     }
 
     #[test]
-    fn packet_hot_path_ui_sync_rate_limits_polling() {
-        let runtime = PacketHotPathUiSyncRuntimeState::default();
-
-        assert!(runtime.should_sync_at(1_000));
-        assert!(!runtime.should_sync_at(1_000 + PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS - 1));
-        assert!(runtime.should_sync_at(1_000 + PACKET_HOT_PATH_UI_SYNC_MIN_INTERVAL_MS));
-    }
-
-    #[test]
-    fn packet_capture_hot_path_polls_rate_limited_ui_sync() {
+    fn packet_capture_hot_path_only_requests_ui_thread_commits() {
         let production_source = production_lib_source();
         let sent_capture = production_source
             .split("pub extern \"C\" fn arcane_capture_sent_packet")
@@ -10511,12 +10567,22 @@ preferred_base_address = 0x00400000
             .expect("recv packet capture function should exist");
 
         for capture in [sent_capture, recv_capture] {
-            assert!(capture.contains("PACKET_HOT_PATH_UI_SYNC_RUNTIME.poll();"));
             assert!(!capture.contains("COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();"));
             assert!(!capture.contains("STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();"));
-            assert!(!capture.contains("MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();"));
+            assert!(!capture.contains("MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();"));
             assert!(!capture.contains("arcane_sync_minimap_selector_layout_now();"));
         }
+        assert!(
+            recv_capture.contains("NATIVE_UI_COMMITS.request("),
+            "receive capture should publish pending UI work without mutating native widgets"
+        );
+        assert!(
+            production_source.contains("fn apply_native_ui_commits(bits: u64)")
+                && production_source.contains(
+                    "apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));"
+                ),
+            "native UI work must drain from the captured thread message filter"
+        );
     }
 
     #[test]
@@ -10586,7 +10652,7 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn gold_eater_spin_animation_uses_main_thread_polling_and_selector_only() {
+    fn gold_eater_spin_animation_uses_ui_commit_polling_and_selector_only() {
         let bridge = include_str!("../native/bridge.c");
         let production_source = production_lib_source();
         let recv_capture = production_source
@@ -10610,9 +10676,10 @@ preferred_base_address = 0x00400000
             .expect("gold eater runtime section should exist");
 
         assert!(
-            sent_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();")
-                && recv_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();"),
-            "spin animation must be drained from the client main-thread packet hooks",
+            !sent_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();")
+                && !recv_capture.contains("GOLD_EATER_NATIVE_RUNTIME.poll_spin_animation();")
+                && production_source.contains("GOLD_EATER_NATIVE_RUNTIME.commit_ui();"),
+            "spin animation must drain from the UI commit plane, never packet capture hooks",
         );
         assert!(
             gold_eater_runtime.contains("spin_animation_active.load(Ordering::Acquire)"),
@@ -11077,22 +11144,29 @@ preferred_base_address = 0x00400000
             "companion state packets must schedule the settle sync, not rely on a single delayed pass",
         );
         assert!(
-            recv_capture.contains("poll_settle_sync()"),
-            "the settle window must be drained on the client main thread from the recv hook",
+            recv_capture.contains("NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION)"),
+            "the receive hook must request a UI-thread settle commit",
+        );
+        assert!(
+            !recv_capture.contains("poll_settle_sync()"),
+            "the receive hook must not mutate companion widgets directly",
         );
     }
 
     #[test]
     fn companion_skill_bar_settle_window_drains_from_main_thread_message_filter() {
         let production_source = production_lib_source();
-        let message_filter = production_source
-            .split("unsafe extern \"system\" fn arcane_thread_message_filter")
+        let commit_plane = production_source
+            .split("fn apply_native_ui_commits(bits: u64)")
             .nth(1)
-            .and_then(|tail| tail.split("fn install_window_message_filter").next())
-            .expect("main-thread message filter should exist");
+            .and_then(|tail| {
+                tail.split("unsafe extern \"system\" fn arcane_thread_message_filter")
+                    .next()
+            })
+            .expect("UI commit plane should exist");
 
         assert!(
-            message_filter.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();"),
+            commit_plane.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();"),
             "partner/pet skillbar settle windows must also drain from the UI thread message filter, so a quiet packet stream cannot leave the bars unmerged",
         );
     }
