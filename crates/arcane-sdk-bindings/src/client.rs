@@ -1,4 +1,4 @@
-use crate::manifest::{ClientManifest, ManifestSymbol, SingletonEntry};
+use crate::manifest::{ClientManifest, HookContract, ManifestSymbol, SingletonEntry};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -131,6 +131,30 @@ impl VerifiedClient {
         self.manifest
             .symbol(name)
             .map(|symbol| self.resolve_symbol_entry(symbol))
+    }
+
+    pub fn verify_hook_contract(&self, name: &str) -> anyhow::Result<(usize, HookContract)> {
+        let symbol = self
+            .manifest()
+            .symbol(name)
+            .ok_or_else(|| anyhow::anyhow!("manifest is missing {name}"))?;
+        let contract = symbol
+            .hook_contract()
+            .map_err(|error| anyhow::anyhow!("invalid {name} hook contract: {error}"))?
+            .ok_or_else(|| anyhow::anyhow!("manifest symbol {name} has no hook contract"))?;
+        let target = self
+            .resolve_symbol(name)
+            .ok_or_else(|| anyhow::anyhow!("could not resolve {name}"))?;
+        let actual = unsafe {
+            std::slice::from_raw_parts(target as *const u8, contract.expected_bytes.len())
+        };
+        anyhow::ensure!(
+            actual == contract.expected_bytes.as_slice(),
+            "{name} hook bytes mismatch at 0x{target:08X}: expected {}, got {}",
+            hex::encode_upper(&contract.expected_bytes),
+            hex::encode_upper(actual)
+        );
+        Ok((target, contract))
     }
 
     pub fn resolve_symbol_location_encoded(&self, encoded: &[u8]) -> Option<usize> {

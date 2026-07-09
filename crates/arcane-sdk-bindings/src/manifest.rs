@@ -86,6 +86,59 @@ pub struct ManifestSymbol {
     pub ghidra_func: Option<String>,
     #[serde(default)]
     pub offset_in_func: Option<u32>,
+    #[serde(default)]
+    pub expected_bytes: Option<String>,
+    #[serde(default)]
+    pub overwrite_len: Option<u32>,
+    #[serde(default)]
+    pub abi: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookContract {
+    pub expected_bytes: Vec<u8>,
+    pub overwrite_len: u32,
+    pub abi: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HookContractError {
+    #[error("expected_bytes must contain an even number of hex digits")]
+    OddHexLength,
+    #[error("expected_bytes contains invalid hex")]
+    InvalidHex,
+    #[error("expected byte count {actual} does not match overwrite_len {expected}")]
+    LengthMismatch { actual: usize, expected: u32 },
+    #[error("hook ABI must not be empty")]
+    EmptyAbi,
+}
+
+impl ManifestSymbol {
+    pub fn hook_contract(&self) -> Result<Option<HookContract>, HookContractError> {
+        let Some(encoded) = self.expected_bytes.as_deref() else {
+            return Ok(None);
+        };
+        if encoded.len() % 2 != 0 {
+            return Err(HookContractError::OddHexLength);
+        }
+        let expected_bytes = hex::decode(encoded).map_err(|_| HookContractError::InvalidHex)?;
+        let overwrite_len = self.overwrite_len.unwrap_or(expected_bytes.len() as u32);
+        if expected_bytes.len() != overwrite_len as usize {
+            return Err(HookContractError::LengthMismatch {
+                actual: expected_bytes.len(),
+                expected: overwrite_len,
+            });
+        }
+        let abi = self.abi.clone().unwrap_or_default();
+        if abi.trim().is_empty() {
+            return Err(HookContractError::EmptyAbi);
+        }
+        Ok(Some(HookContract {
+            expected_bytes,
+            overwrite_len,
+            abi,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

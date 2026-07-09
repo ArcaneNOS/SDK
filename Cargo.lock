@@ -42,6 +42,7 @@ dependencies = [
 name = "arcane-sdk-bindings"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "hex",
  "memchr",
  "parking_lot",
