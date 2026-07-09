@@ -462,6 +462,14 @@ static uintptr_t g_hit_visual_callback_kind4_valid_continue = 0;
 static uintptr_t g_hit_visual_callback_kind4_invalid_continue = 0;
 static uintptr_t g_hit_visual_callback_default_continue = 0;
 static uintptr_t g_stale_target_status_valid_continue = 0;
+static uintptr_t g_native_ui_member_refresh_valid_continue = 0;
+static uintptr_t g_native_ui_member_refresh_skip_continue = 0;
+static uintptr_t g_world_player_update_valid_continue = 0;
+static uintptr_t g_world_player_update_skip_continue = 0;
+static uintptr_t g_world_player_manager_root_address = 0;
+static uintptr_t g_missing_glyph_valid_continue = 0;
+static uintptr_t g_missing_glyph_skip_continue = 0;
+static uintptr_t g_missing_glyph_font_global_address = 0;
 static uintptr_t g_fairy_visual_setup_original = 0;
 static uintptr_t g_dragon_fairy_solid_render_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
@@ -2166,6 +2174,144 @@ __declspec(dllexport) int arcane_crash_guard_test_target_entry(
         *out_entity = entity;
     }
     return 1;
+}
+
+static int arcane_native_ui_member_refresh_value(uintptr_t window, int32_t* out_value)
+{
+    uintptr_t member;
+
+    if (window < 0x10000u || out_value == NULL ||
+        !arcane_native_pointer_is_readable_object(window, 0xEC))
+    {
+        return 0;
+    }
+    __try
+    {
+        member = *(uintptr_t*)(window + 0xE8);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    if (member < 0x10000u || !arcane_native_pointer_is_readable_object(member, sizeof(int16_t)))
+    {
+        return 0;
+    }
+    __try
+    {
+        *out_value = (int32_t)*(int16_t*)member;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    return 1;
+}
+
+static int arcane_world_player_is_live(uintptr_t manager_root_address)
+{
+    uintptr_t manager;
+    uintptr_t player;
+    uint32_t generation;
+    uint8_t state;
+
+    generation = arcane_native_world_generation();
+    if (manager_root_address < 0x10000u ||
+        !arcane_native_pointer_is_readable_object(manager_root_address, sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+    __try
+    {
+        manager = *(uintptr_t*)manager_root_address;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    if (manager < 0x10000u || !arcane_native_pointer_is_readable_object(manager, 0x24))
+    {
+        return 0;
+    }
+    __try
+    {
+        player = *(uintptr_t*)(manager + 0x20);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    if (player < 0x10000u || !arcane_native_pointer_is_readable_object(player, 0x1BD))
+    {
+        return 0;
+    }
+    __try
+    {
+        state = *(uint8_t*)(player + 0xA9);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    return state == 8 && generation == arcane_native_world_generation();
+}
+
+static int arcane_missing_glyph_registers(
+    uintptr_t glyph,
+    uintptr_t font_global_address,
+    uintptr_t* out_glyph,
+    uintptr_t* out_font)
+{
+    uintptr_t font;
+
+    if (glyph < 0x10000u || font_global_address < 0x10000u ||
+        out_glyph == NULL || out_font == NULL ||
+        !arcane_native_pointer_is_readable_object(glyph, 0x10) ||
+        !arcane_native_pointer_is_readable_object(font_global_address, sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+    __try
+    {
+        font = *(uintptr_t*)font_global_address;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+    if (font < 0x10000u || !arcane_native_pointer_is_readable_object(font, 0x80))
+    {
+        return 0;
+    }
+    *out_glyph = glyph;
+    *out_font = font;
+    return 1;
+}
+
+__declspec(dllexport) int arcane_stock_null_guard_test_native_ui_member(
+    uintptr_t window,
+    int32_t* out_value)
+{
+    return arcane_native_ui_member_refresh_value(window, out_value);
+}
+
+__declspec(dllexport) int arcane_stock_null_guard_test_world_player(
+    uintptr_t manager_root_address)
+{
+    return arcane_world_player_is_live(manager_root_address);
+}
+
+__declspec(dllexport) int arcane_stock_null_guard_test_glyph(
+    uintptr_t glyph,
+    uintptr_t font_global_address,
+    uintptr_t* out_glyph,
+    uintptr_t* out_font)
+{
+    return arcane_missing_glyph_registers(
+        glyph,
+        font_global_address,
+        out_glyph,
+        out_font);
 }
 
 static void arcane_native_set_widget_visible(uintptr_t set_visible_fn, uintptr_t widget, uint8_t visible)
@@ -12204,6 +12350,84 @@ __declspec(naked) void arcane_stale_target_status_guard_hook(void)
     }
 }
 
+__declspec(naked) void arcane_native_ui_member_refresh_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        sub esp, 4
+        lea eax, [esp]
+        push eax
+        push esi
+        call arcane_native_ui_member_refresh_value
+        add esp, 8
+        mov edx, dword ptr [esp]
+        add esp, 4
+        mov dword ptr [esp + 28], edx
+        mov dword ptr [esp + 24], eax
+        popad
+        test ecx, ecx
+        jz arcane_native_ui_member_refresh_skip
+
+        lea edx, [ebp - 8]
+        jmp dword ptr [g_native_ui_member_refresh_valid_continue]
+
+    arcane_native_ui_member_refresh_skip:
+        jmp dword ptr [g_native_ui_member_refresh_skip_continue]
+    }
+}
+
+__declspec(naked) void arcane_world_player_update_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        mov eax, dword ptr [g_world_player_manager_root_address]
+        push eax
+        call arcane_world_player_is_live
+        add esp, 4
+        mov dword ptr [esp + 24], eax
+        popad
+        test ecx, ecx
+        jz arcane_world_player_update_skip
+        jmp dword ptr [g_world_player_update_valid_continue]
+
+    arcane_world_player_update_skip:
+        jmp dword ptr [g_world_player_update_skip_continue]
+    }
+}
+
+__declspec(naked) void arcane_missing_glyph_guard_hook(void)
+{
+    __asm
+    {
+        pushad
+        sub esp, 8
+        lea ecx, [esp]
+        lea edx, [esp + 4]
+        push edx
+        push ecx
+        mov edx, dword ptr [g_missing_glyph_font_global_address]
+        push edx
+        push eax
+        call arcane_missing_glyph_registers
+        add esp, 16
+        mov edx, dword ptr [esp]
+        mov ebx, dword ptr [esp + 4]
+        add esp, 8
+        mov dword ptr [esp], edx
+        mov dword ptr [esp + 28], ebx
+        mov dword ptr [esp + 24], eax
+        popad
+        test ecx, ecx
+        jz arcane_missing_glyph_skip
+        jmp dword ptr [g_missing_glyph_valid_continue]
+
+    arcane_missing_glyph_skip:
+        jmp dword ptr [g_missing_glyph_skip_continue]
+    }
+}
+
 static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual)
 {
     uint32_t* visual_id;
@@ -13136,6 +13360,59 @@ ArcaneJumpHookHandle* arcane_install_stale_target_status_guard_hook(
     return arcane_install_jump_hook(
         target,
         arcane_stale_target_status_guard_hook,
+        overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_native_ui_member_refresh_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 12u)
+    {
+        return NULL;
+    }
+
+    g_native_ui_member_refresh_valid_continue = (uintptr_t)target + 0x0Cu;
+    g_native_ui_member_refresh_skip_continue = (uintptr_t)target + 0x2Fu;
+    return arcane_install_jump_hook(
+        target,
+        arcane_native_ui_member_refresh_guard_hook,
+        overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_world_player_update_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 21u)
+    {
+        return NULL;
+    }
+
+    g_world_player_update_valid_continue = (uintptr_t)target + 0x15u;
+    g_world_player_update_skip_continue = (uintptr_t)target + 0x9Eu;
+    g_world_player_manager_root_address = (uintptr_t)target + 0x003ADD06u;
+    return arcane_install_jump_hook(
+        target,
+        arcane_world_player_update_guard_hook,
+        overwrite_len);
+}
+
+ArcaneJumpHookHandle* arcane_install_missing_glyph_guard_hook(
+    void* target,
+    uint32_t overwrite_len)
+{
+    if (target == NULL || overwrite_len != 7u)
+    {
+        return NULL;
+    }
+
+    g_missing_glyph_valid_continue = (uintptr_t)target + 0x07u;
+    g_missing_glyph_skip_continue = (uintptr_t)target + 0x2A1u;
+    g_missing_glyph_font_global_address = (uintptr_t)target + 0x00301036u;
+    return arcane_install_jump_hook(
+        target,
+        arcane_missing_glyph_guard_hook,
         overwrite_len);
 }
 

@@ -3157,6 +3157,18 @@ unsafe extern "C" {
         target: *mut c_void,
         overwrite_len: u32,
     ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_native_ui_member_refresh_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_world_player_update_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_missing_glyph_guard_hook(
+        target: *mut c_void,
+        overwrite_len: u32,
+    ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_fairy_visual_setup_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_dragon_fairy_solid_render_hook(
         target: *mut c_void,
@@ -3535,6 +3547,7 @@ struct NativeHooks {
     _target_apply_block: Option<InstalledJumpHook>,
     _hit_visual_update_guard: Option<InstalledJumpHook>,
     _crash_guards: Vec<InstalledJumpHook>,
+    _stock_null_guards: Vec<InstalledJumpHook>,
     _fairy_visual_setup: Option<InstalledJumpHook>,
     _dragon_fairy_solid_render: Option<InstalledJumpHook>,
     _motion_dispatch: Vec<InstalledJumpHook>,
@@ -5568,6 +5581,49 @@ fn install_native_hooks(
         hooks
     };
 
+    let stock_null_guards = {
+        let (native_ui_target, native_ui_contract) =
+            client.verify_hook_contract("NativeUiMemberRefreshGuard")?;
+        let (world_player_target, world_player_contract) =
+            client.verify_hook_contract("WorldPlayerUpdateGuard")?;
+        let (missing_glyph_target, missing_glyph_contract) =
+            client.verify_hook_contract("MissingGlyphGuard")?;
+        let specifications: [(&str, usize, u32, CrashGuardInstaller); 3] = [
+            (
+                "NativeUiMemberRefreshGuard",
+                native_ui_target,
+                native_ui_contract.overwrite_len,
+                arcane_install_native_ui_member_refresh_guard_hook,
+            ),
+            (
+                "WorldPlayerUpdateGuard",
+                world_player_target,
+                world_player_contract.overwrite_len,
+                arcane_install_world_player_update_guard_hook,
+            ),
+            (
+                "MissingGlyphGuard",
+                missing_glyph_target,
+                missing_glyph_contract.overwrite_len,
+                arcane_install_missing_glyph_guard_hook,
+            ),
+        ];
+        let mut hooks = Vec::with_capacity(specifications.len());
+        for (symbol, target, overwrite_len, installer) in specifications {
+            hooks.push(
+                unsafe {
+                    InstalledJumpHook::install_verified_crash_guard(
+                        target as *mut c_void,
+                        overwrite_len,
+                        installer,
+                    )
+                }
+                .with_context(|| format!("failed installing {symbol}"))?,
+            );
+        }
+        hooks
+    };
+
     let fairy_visual_setup = match client.resolve_symbol("FairyVisualSetupCallsite") {
         Some(target) => {
             let missing_assets = client
@@ -6198,6 +6254,7 @@ fn install_native_hooks(
         _target_apply_block: target_apply_block,
         _hit_visual_update_guard: hit_visual_update_guard,
         _crash_guards: crash_guards,
+        _stock_null_guards: stock_null_guards,
         _fairy_visual_setup: fairy_visual_setup,
         _dragon_fairy_solid_render: dragon_fairy_solid_render,
         _motion_dispatch: motion_dispatch,
@@ -7380,6 +7437,15 @@ mod tests {
             out_context: *mut usize,
             out_entity: *mut usize,
         ) -> i32;
+        fn arcane_stock_null_guard_test_native_ui_member(window: usize, out_value: *mut i32)
+        -> i32;
+        fn arcane_stock_null_guard_test_world_player(manager_root_address: usize) -> i32;
+        fn arcane_stock_null_guard_test_glyph(
+            glyph: usize,
+            font_global_address: usize,
+            out_glyph: *mut usize,
+            out_font: *mut usize,
+        ) -> i32;
     }
 
     extern "C" fn native_lease_test_vtable_marker() {}
@@ -8290,6 +8356,141 @@ mod tests {
                 && bridge.contains("arcane_native_world_generation()"),
             "target guards must bind entity identity to the live object manager and world generation"
         );
+    }
+
+    #[test]
+    fn stock_null_guard_native_ui_member_preserves_signed_value_or_skips() {
+        let mut window = vec![0u8; 0xEC];
+        let mut value = -123i16;
+        let mut observed = i32::MAX;
+        assert_eq!(
+            unsafe {
+                arcane_stock_null_guard_test_native_ui_member(
+                    window.as_mut_ptr() as usize,
+                    &mut observed,
+                )
+            },
+            0,
+            "null window+0xE8 must select 0x005800B0"
+        );
+
+        unsafe {
+            std::ptr::write_unaligned(
+                window.as_mut_ptr().add(0xE8).cast::<usize>(),
+                (&mut value as *mut i16) as usize,
+            );
+        }
+        assert_eq!(
+            unsafe {
+                arcane_stock_null_guard_test_native_ui_member(
+                    window.as_mut_ptr() as usize,
+                    &mut observed,
+                )
+            },
+            1,
+            "readable window+0xE8 must select 0x0058008D"
+        );
+        assert_eq!(
+            observed, -123,
+            "valid branch must preserve MOVSX EAX,word ptr [member]"
+        );
+    }
+
+    #[test]
+    fn stock_null_guard_world_player_requires_live_state_eight() {
+        let mut manager = vec![0u8; 0x24];
+        let mut player = vec![0u8; 0x1BD];
+        let mut manager_wrapper = manager.as_mut_ptr() as usize;
+        let manager_root_address = (&mut manager_wrapper as *mut usize) as usize;
+
+        assert_eq!(
+            unsafe { arcane_stock_null_guard_test_world_player(0) },
+            0,
+            "null manager root must select 0x0057013C"
+        );
+        unsafe {
+            std::ptr::write_unaligned(
+                manager.as_mut_ptr().add(0x20).cast::<usize>(),
+                player.as_mut_ptr() as usize,
+            );
+            *player.as_mut_ptr().add(0xA9) = 7;
+        }
+        assert_eq!(
+            unsafe { arcane_stock_null_guard_test_world_player(manager_root_address) },
+            0,
+            "non-world player state must select 0x0057013C"
+        );
+        unsafe {
+            *player.as_mut_ptr().add(0xA9) = 8;
+        }
+        assert_eq!(
+            unsafe { arcane_stock_null_guard_test_world_player(manager_root_address) },
+            1,
+            "live player state eight must select 0x005700B3"
+        );
+    }
+
+    #[test]
+    fn stock_null_guard_missing_glyph_skips_or_preserves_renderer_registers() {
+        let mut glyph = vec![0u8; 0x10];
+        let mut font_object = vec![0u8; 0x80];
+        let mut font = font_object.as_mut_ptr() as usize;
+        let mut out_glyph = usize::MAX;
+        let mut out_font = usize::MAX;
+
+        assert_eq!(
+            unsafe {
+                arcane_stock_null_guard_test_glyph(
+                    0,
+                    (&mut font as *mut usize) as usize,
+                    &mut out_glyph,
+                    &mut out_font,
+                )
+            },
+            0,
+            "missing glyph must select the stock 0x004804C3 loop continuation"
+        );
+        assert_eq!(
+            unsafe {
+                arcane_stock_null_guard_test_glyph(
+                    glyph.as_mut_ptr() as usize,
+                    (&mut font as *mut usize) as usize,
+                    &mut out_glyph,
+                    &mut out_font,
+                )
+            },
+            1,
+            "valid glyph must select 0x00480229"
+        );
+        assert_eq!(
+            out_glyph,
+            glyph.as_mut_ptr() as usize,
+            "EDI must retain the glyph"
+        );
+        assert_eq!(out_font, font, "EAX must reload the font global");
+    }
+
+    #[test]
+    fn stock_null_guard_hooks_use_verified_manifest_contracts() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+        for symbol in [
+            "NativeUiMemberRefreshGuard",
+            "WorldPlayerUpdateGuard",
+            "MissingGlyphGuard",
+        ] {
+            assert!(
+                production.contains(&format!("verify_hook_contract(\"{symbol}\")")),
+                "{symbol} must be verified immediately before hook installation"
+            );
+        }
+        for hook in [
+            "arcane_native_ui_member_refresh_guard_hook",
+            "arcane_world_player_update_guard_hook",
+            "arcane_missing_glyph_guard_hook",
+        ] {
+            assert!(bridge.contains(hook), "missing stock null guard {hook}");
+        }
     }
 
     #[test]
