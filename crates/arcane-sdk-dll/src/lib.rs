@@ -7666,7 +7666,7 @@ mod tests {
     #[test]
     fn specialist_build_set_native_bridge_hooks_slinfo_and_adds_selector_buttons() {
         let production = production_lib_source();
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let manifest = include_str!("../../../manifests/client.toml");
 
         assert!(
@@ -7774,7 +7774,7 @@ mod tests {
                 && bridge.contains("interactive = visible != 0;")
                 && !bridge.contains("!(index == 1 && selector->second_unlocked == 0)")
                 && bridge.contains("selector->parent")
-                && bridge.contains("selector->parent = arcane_specialist_build_set_root_parent_for_window(widget)")
+                && bridge.contains("ARCANE_LEASE_OBJECT(selector->parent) = arcane_specialist_build_set_root_parent_for_window(widget)")
                 && bridge.contains("if (!arcane_specialist_build_set_try_apply_cached_state(selector, transport_id))")
                 && bridge.contains("arcane_specialist_build_set_button_one_click_handler")
                 && bridge.contains("arcane_specialist_build_set_button_two_click_handler")
@@ -7816,9 +7816,22 @@ mod tests {
             .nth(1)
             .and_then(|tail| tail.split("fn install_window_message_filter").next())
             .expect("main-thread message filter should exist");
+        let native_ui_commit_dispatch = production
+            .split("fn apply_native_ui_commits")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("unsafe extern \"system\" fn arcane_thread_message_filter")
+                    .next()
+            })
+            .expect("native UI commit dispatcher should exist");
         assert!(
-            message_filter.contains("arcane_sync_specialist_build_set_selector_overlays();"),
-            "main-thread UI messages must also sweep stale root-parented slinfo selector buttons after close"
+            message_filter.contains("UI_COMMIT_SPECIALIST")
+                && message_filter.contains(
+                    "apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));"
+                )
+                && native_ui_commit_dispatch
+                    .contains("arcane_sync_specialist_build_set_selector_overlays();"),
+            "main-thread UI messages must sweep stale root-parented slinfo selector buttons through the sole native UI commit plane"
         );
         let style_button = bridge
             .split("static void arcane_specialist_build_set_style_button(")
@@ -9432,7 +9445,7 @@ mod tests {
 
     #[test]
     fn title_favorite_refresh_sync_is_reentrant_and_allocation_safe() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let refresh_hook = bridge
             .split("__declspec(naked) void arcane_title_window_refresh_call_hook")
             .nth(1)
@@ -9481,7 +9494,7 @@ mod tests {
 
     #[test]
     fn title_favorite_scroll_sync_reads_visible_list_slots_without_full_scan() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let sync_function = bridge
             .split("__declspec(dllexport) int arcane_sync_title_favorite_controls")
             .nth(1)
@@ -9559,7 +9572,7 @@ mod tests {
 
     #[test]
     fn title_favorite_pre_refresh_dispatch_matches_hook_stack_cleanup() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let refresh_hook = bridge
             .split("__declspec(naked) void arcane_title_window_refresh_call_hook")
             .nth(1)
@@ -9593,7 +9606,7 @@ mod tests {
 
     #[test]
     fn title_favorite_ordering_stays_allocation_free_and_linear() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let order_helper = bridge
             .split("static int arcane_title_favorite_apply_favorite_order")
             .nth(1)
@@ -9707,7 +9720,7 @@ mod tests {
 
     #[test]
     fn title_favorite_sync_repairs_stock_checkbox_display_indices() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let helper = bridge
             .split("static void arcane_title_favorite_sync_stock_button_display_index")
             .nth(1)
@@ -9740,7 +9753,7 @@ mod tests {
 
     #[test]
     fn title_favorite_adds_stock_separator_before_shifted_name_column() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let separator_function = bridge
             .split("static void arcane_title_favorite_configure_separator")
             .nth(1)
@@ -9851,7 +9864,7 @@ mod tests {
 
     #[test]
     fn title_favorite_row_click_updates_clicked_checkbox_without_full_sync() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let click_handler = bridge
             .split("static int arcane_title_favorite_handle_click")
             .nth(1)
@@ -10011,7 +10024,7 @@ mod tests {
                 && !post_create.contains("arcane_title_favorite"),
             "the standard-info hook may queue its verified resize pass but must not attach title favorite controls",
         );
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let standard_info_dispatch = bridge
             .split("static void __cdecl arcane_dispatch_standard_info_created")
             .nth(1)
@@ -10670,7 +10683,7 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn bottom_owner_button_creation_uses_guarded_native_slot_reads() {
-        let bridge_source = include_str!("../native/bridge.c");
+        let bridge_source = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let community_creation = bridge_source
             .split("static uintptr_t arcane_create_community_quest_button")
             .nth(1)
