@@ -3605,6 +3605,20 @@ impl Drop for HookInstallTransaction {
     }
 }
 
+fn install_optional_hook_group<F>(label: &str, install: F) -> InstalledHookGroup
+where
+    F: FnOnce(&mut HookInstallTransaction) -> anyhow::Result<()>,
+{
+    let mut transaction = HookInstallTransaction::new();
+    match install(&mut transaction) {
+        Ok(()) => transaction.commit(),
+        Err(error) => {
+            log::warn!("{label} unavailable; rolled back this group and continuing: {error:#}");
+            InstalledHookGroup::default()
+        }
+    }
+}
+
 #[derive(Default)]
 struct InstalledHookGroup {
     hooks: Vec<InstalledJumpHook>,
@@ -5662,8 +5676,7 @@ fn install_native_hooks(
         }
     };
 
-    let crash_guards = {
-        let mut transaction = HookInstallTransaction::new();
+    let crash_guards = install_optional_hook_group("Crash guard hook group", |transaction| {
         unsafe {
             transaction.install(
                 client,
@@ -5690,33 +5703,33 @@ fn install_native_hooks(
                 HOOK_BIT_HIT_TARGET_GUARDS,
             )?;
         }
-        transaction.commit()
-    };
+        Ok(())
+    });
 
-    let stock_null_guards = {
-        let mut transaction = HookInstallTransaction::new();
-        unsafe {
-            transaction.install(
-                client,
-                "NativeUiMemberRefreshGuard",
-                arcane_install_native_ui_member_refresh_guard_hook,
-                HOOK_BIT_STOCK_NULL_GUARDS,
-            )?;
-            transaction.install(
-                client,
-                "WorldPlayerUpdateGuard",
-                arcane_install_world_player_update_guard_hook,
-                HOOK_BIT_STOCK_NULL_GUARDS,
-            )?;
-            transaction.install(
-                client,
-                "MissingGlyphGuard",
-                arcane_install_missing_glyph_guard_hook,
-                HOOK_BIT_STOCK_NULL_GUARDS,
-            )?;
-        }
-        transaction.commit()
-    };
+    let stock_null_guards =
+        install_optional_hook_group("Stock null guard hook group", |transaction| {
+            unsafe {
+                transaction.install(
+                    client,
+                    "NativeUiMemberRefreshGuard",
+                    arcane_install_native_ui_member_refresh_guard_hook,
+                    HOOK_BIT_STOCK_NULL_GUARDS,
+                )?;
+                transaction.install(
+                    client,
+                    "WorldPlayerUpdateGuard",
+                    arcane_install_world_player_update_guard_hook,
+                    HOOK_BIT_STOCK_NULL_GUARDS,
+                )?;
+                transaction.install(
+                    client,
+                    "MissingGlyphGuard",
+                    arcane_install_missing_glyph_guard_hook,
+                    HOOK_BIT_STOCK_NULL_GUARDS,
+                )?;
+            }
+            Ok(())
+        });
 
     let fairy_visual_setup = match client.resolve_symbol("FairyVisualSetupCallsite") {
         Some(target) => {
@@ -8529,6 +8542,58 @@ mod tests {
 
         assert_eq!(buffer, original_buffer);
         assert_eq!(crash_report::active_hook_words(), [0; 4]);
+    }
+
+    #[test]
+    fn optional_hook_group_failure_rolls_back_and_allows_later_feature_installation() {
+        let _guard = HOOK_TRANSACTION_TEST_LOCK.lock().unwrap();
+        crash_report::clear_hook_activity();
+        let mut buffer = vec![0x90u8; 24];
+        let original_buffer = buffer.clone();
+        let mut mismatched = original_buffer[8..16].to_vec();
+        mismatched[2] ^= 0x01;
+
+        let failed_group = install_optional_hook_group(
+            "synthetic crash guards",
+            |transaction: &mut HookInstallTransaction| {
+                unsafe {
+                    transaction.install_at(
+                        buffer.as_mut_ptr().cast(),
+                        &hook_transaction_contract(&original_buffer[0..8]),
+                        arcane_install_hook_transaction_test_hook,
+                        3,
+                    )?;
+                    transaction.install_at(
+                        buffer.as_mut_ptr().add(8).cast(),
+                        &hook_transaction_contract(&mismatched),
+                        arcane_install_hook_transaction_test_hook,
+                        3,
+                    )?;
+                }
+                Ok(())
+            },
+        );
+
+        assert!(failed_group.hooks.is_empty());
+        assert_eq!(buffer, original_buffer);
+        assert_eq!(crash_report::active_hook_words(), [0; 4]);
+
+        let mut later_transaction = HookInstallTransaction::new();
+        unsafe {
+            later_transaction
+                .install_at(
+                    buffer.as_mut_ptr().add(16).cast(),
+                    &hook_transaction_contract(&original_buffer[16..24]),
+                    arcane_install_hook_transaction_test_hook,
+                    35,
+                )
+                .unwrap();
+        }
+        let later_group = later_transaction.commit();
+        assert_ne!(&buffer[16..24], &original_buffer[16..24]);
+        assert_eq!(crash_report::active_hook_words(), [0, 1 << 3, 0, 0]);
+        drop(later_group);
+        assert_eq!(buffer, original_buffer);
     }
 
     #[test]
