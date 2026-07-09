@@ -29,6 +29,15 @@ name = "arcane-crash-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "arcane-crash-reporter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arcane-crash-protocol",
+ "windows-sys",
+]
+
+[[package]]
 name = "arcane-sdk-addons-example"
 version = "0.1.0"
 dependencies = [

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/arcane-crash-protocol",
+    "crates/arcane-crash-reporter",
     "crates/arcane-sdk-bindings",
     "crates/arcane-sdk-runtime",
     "crates/arcane-sdk-features",
@@ -39,6 +40,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
