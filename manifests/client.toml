@@ -803,6 +803,17 @@ deref_depth = 0
 ghidra_func = "FUN_004dabb8"
 offset_in_func = 0
 
+# Connection shutdown wrapper (FUN_004dad10). Stock logout/channel-selection confirmation reaches
+# this entry before the delayed screen transition, so SDK-owned windows can close immediately.
+[symbols.WinsockClose]
+resolved_va = 0x004DAD10
+deref_depth = 0
+ghidra_func = "FUN_004dad10"
+offset_in_func = 0
+expected_bytes = "538BD8C6833443000000"
+overwrite_len = 10
+abi = "eax=connection; replays push ebx, mov ebx/eax, connected=0; continue->0x004DAD1A"
+
 # Network pump (FUN_004daed0) select() callsite at +0xB6 (VA 0x004DAF86). Patched so the SDK can
 # report sockets readable while it holds buffered/decrypted receive data the kernel no longer has.
 [symbols.WinsockSelect]

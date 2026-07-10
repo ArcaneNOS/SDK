@@ -53,6 +53,7 @@ extern void arcane_status_timer_native_window_closed(void);
 extern void arcane_gold_eater_native_spin_clicked(void);
 extern void arcane_gold_eater_native_window_closed(void);
 extern void arcane_raid_box_drop_native_window_closed(void);
+extern void arcane_on_client_connection_closing(void);
 extern int arcane_sync_companion_skill_bar_layout_now(void);
 
 void arcane_community_quest_button_click_handler(void);
@@ -81,6 +82,7 @@ void arcane_companion_partner_position_call_hook(void);
 void arcane_companion_pet_position_call_hook(void);
 void arcane_fairy_visual_setup_call_hook(void);
 void arcane_dragon_fairy_solid_render_hook(void);
+void arcane_client_connection_close_hook(void);
 __declspec(dllexport) int arcane_set_community_quest_window_tab(uint32_t tab_index);
 static void __stdcall arcane_dispatch_community_quest_button_clicked(void);
 static void __stdcall arcane_dispatch_community_quest_window_closed(void);
@@ -466,24 +468,54 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TITLE_SEPARATOR_DESC_PTR_RVA 0x0038F3D4u
 #define ARCANE_GOLD_EATER_ITEM_DATA_LIST_RVA 0x0038CA64u
 #define ARCANE_GOLD_EATER_ITEM_LOOKUP_RVA 0x000D2838u
-#define ARCANE_GOLD_EATER_WINDOW_LEFT 120
-#define ARCANE_GOLD_EATER_WINDOW_TOP 55
-#define ARCANE_GOLD_EATER_WINDOW_WIDTH 440
-#define ARCANE_GOLD_EATER_WINDOW_HEIGHT 430
+/*
+ * Hallmark component stamp
+ * Component: Fortuna native reward reel
+ * Philosophy: atmospheric dark casino, compact native hierarchy, one restrained gold accent.
+ * State map: default=READY; hover/active/focus=stock TEW text-button behavior;
+ * disabled/loading=SPINNING; success=CLEAR; error=TRY_AGAIN.
+ */
+#define ARCANE_GOLD_EATER_WINDOW_WIDTH 560
+#define ARCANE_GOLD_EATER_WINDOW_HEIGHT 220
 #define ARCANE_GOLD_EATER_WINDOW_DRAG_HEIGHT 28
 #define ARCANE_GOLD_EATER_REWARD_COUNT 10u
 #define ARCANE_GOLD_EATER_NO_REWARD_INDEX 0xFFFFFFFFu
 #define ARCANE_GOLD_EATER_REWARD_SLOT_KIND 0x0Du
-#define ARCANE_GOLD_EATER_WHEEL_SHEET 0x5F00010Cu
-#define ARCANE_GOLD_EATER_WHEEL_CLEAR_SHEET 0x5F000138u
-#define ARCANE_GOLD_EATER_WHEEL_HIGHLIGHT_SHEET_BASE 0x5F000110u
-#define ARCANE_GOLD_EATER_WHEEL_LEFT 52
-#define ARCANE_GOLD_EATER_WHEEL_TOP 50
-#define ARCANE_GOLD_EATER_WHEEL_SIZE 320
-#define ARCANE_GOLD_EATER_SPIN_LEFT 148
-#define ARCANE_GOLD_EATER_SPIN_TOP 146
-#define ARCANE_GOLD_EATER_SPIN_RIGHT 276
-#define ARCANE_GOLD_EATER_SPIN_BOTTOM 274
+#define ARCANE_GOLD_EATER_REEL_LEFT 14
+#define ARCANE_GOLD_EATER_REEL_TOP 41
+#define ARCANE_GOLD_EATER_REEL_RIGHT 530
+#define ARCANE_GOLD_EATER_REEL_BOTTOM 103
+#define ARCANE_GOLD_EATER_REEL_CELL_SIZE 44
+#define ARCANE_GOLD_EATER_REEL_CELL_INSET 5
+#define ARCANE_GOLD_EATER_ACTION_LEFT 194
+#define ARCANE_GOLD_EATER_ACTION_TOP 136
+#define ARCANE_GOLD_EATER_ACTION_RIGHT 350
+#define ARCANE_GOLD_EATER_ACTION_BOTTOM 166
+#define ARCANE_GOLD_EATER_ACTION_MODE_READY 0
+#define ARCANE_GOLD_EATER_ACTION_MODE_SPINNING 1
+#define ARCANE_GOLD_EATER_ACTION_MODE_CLEAR 2
+#define ARCANE_GOLD_EATER_ACTION_MODE_ERROR 3
+#define ARCANE_GOLD_EATER_BODY_TINT 0xFF2C241Bu
+#define ARCANE_GOLD_EATER_REEL_TINT 0xFF40362Au
+#define ARCANE_GOLD_EATER_CELL_TINT 0xFF665A47u
+#define ARCANE_GOLD_EATER_SELECTOR_TINT 0xFFFFC95Au
+#define ARCANE_GOLD_EATER_REWARD_IDLE_TINT 0xFFFFFFFFu
+#define ARCANE_GOLD_EATER_COST_TEXT_COLOR 0xFFFFDDA0u
+#define ARCANE_GOLD_EATER_STATUS_TEXT_COLOR 0xFFD6CDBEu
+#define ARCANE_GOLD_EATER_ACTION_READY_TINT 0xFFC89243u
+#define ARCANE_GOLD_EATER_ACTION_SPINNING_TINT 0xFF6A6258u
+#define ARCANE_GOLD_EATER_ACTION_CLEAR_TINT 0xFF9B7B3Fu
+#define ARCANE_GOLD_EATER_ACTION_ERROR_TINT 0xFF9A5C42u
+#define ARCANE_GOLD_EATER_ACTION_READY_BORDER_DARK 0xFF744719u
+#define ARCANE_GOLD_EATER_ACTION_SPINNING_BORDER_DARK 0xFF3B3834u
+#define ARCANE_GOLD_EATER_ACTION_CLEAR_BORDER_DARK 0xFF5F491Fu
+#define ARCANE_GOLD_EATER_ACTION_ERROR_BORDER_DARK 0xFF5A2F24u
+#define ARCANE_GOLD_EATER_ACTION_READY_BORDER_LIGHT 0xFFFFD77Au
+#define ARCANE_GOLD_EATER_ACTION_SPINNING_BORDER_LIGHT 0xFF8C8478u
+#define ARCANE_GOLD_EATER_ACTION_CLEAR_BORDER_LIGHT 0xFFD9B45Fu
+#define ARCANE_GOLD_EATER_ACTION_ERROR_BORDER_LIGHT 0xFFD98B6Au
+#define ARCANE_GOLD_EATER_ACTION_TEXT_COLOR 0xFFFFFFFFu
+#define ARCANE_GOLD_EATER_ACTION_TEXT_SHADOW_COLOR 0xFF1C1712u
 #define ARCANE_DRAGON_FAIRY_CUSTOM_VISUAL_ID 67
 #define ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID 66
 #define ARCANE_DRAGON_FAIRY_RENDER_KEY 0x4FB09103u
@@ -514,6 +546,7 @@ static uintptr_t g_missing_glyph_skip_continue = 0;
 static uintptr_t g_missing_glyph_font_global_address = 0;
 static uintptr_t g_fairy_visual_setup_original = 0;
 static uintptr_t g_dragon_fairy_solid_render_continue = 0;
+static uintptr_t g_client_connection_close_continue = 0;
 static uintptr_t g_motion_dispatch_original = 0;
 static uintptr_t g_motion_skill_event_jump_back = 0;
 static uintptr_t g_custom_emote_dispatch_jump_back = 0;
@@ -832,7 +865,6 @@ static uint8_t g_title_favorite_order_dirty = 1;
 
 typedef struct ArcaneGoldEaterRewardSlot
 {
-    ArcaneNativeLease slice_panel;
     ArcaneNativeLease slot;
     ArcaneNativeLease slot_data;
     uint32_t item_vnum;
@@ -847,22 +879,24 @@ static ArcaneNativeLease g_gold_eater_window_root_lease = {0};
 static ArcaneNativeLease g_gold_eater_window_title_lease = {0};
 static ArcaneNativeLease g_gold_eater_window_body_lease = {0};
 static ArcaneNativeLease g_gold_eater_window_close_button_lease = {0};
-static ArcaneNativeLease g_gold_eater_wheel_base_panel_lease = {0};
+static ArcaneNativeLease g_gold_eater_reel_panel_lease = {0};
+static ArcaneNativeLease g_gold_eater_selector_panel_lease = {0};
 #define g_gold_eater_window ARCANE_LEASE_OBJECT(g_gold_eater_window_lease)
 #define g_gold_eater_window_root ARCANE_LEASE_OBJECT(g_gold_eater_window_root_lease)
 #define g_gold_eater_window_title ARCANE_LEASE_OBJECT(g_gold_eater_window_title_lease)
 #define g_gold_eater_window_body ARCANE_LEASE_OBJECT(g_gold_eater_window_body_lease)
 #define g_gold_eater_window_close_button ARCANE_LEASE_OBJECT(g_gold_eater_window_close_button_lease)
-#define g_gold_eater_wheel_base_panel ARCANE_LEASE_OBJECT(g_gold_eater_wheel_base_panel_lease)
-typedef struct ArcaneGoldEaterHighlightPanelLeases
+#define g_gold_eater_reel_panel ARCANE_LEASE_OBJECT(g_gold_eater_reel_panel_lease)
+#define g_gold_eater_selector_panel ARCANE_LEASE_OBJECT(g_gold_eater_selector_panel_lease)
+typedef struct ArcaneGoldEaterReelCellPanelLeases
 {
     uintptr_t objects[ARCANE_GOLD_EATER_REWARD_COUNT];
     ArcaneNativeLease leases[ARCANE_GOLD_EATER_REWARD_COUNT];
-} ArcaneGoldEaterHighlightPanelLeases;
-static ArcaneGoldEaterHighlightPanelLeases g_gold_eater_highlight_panel_leases = {0};
-#define g_gold_eater_wheel_highlight_panels arcane_native_lease_array_objects( \
-    g_gold_eater_highlight_panel_leases.objects, \
-    g_gold_eater_highlight_panel_leases.leases, \
+} ArcaneGoldEaterReelCellPanelLeases;
+static ArcaneGoldEaterReelCellPanelLeases g_gold_eater_reel_cell_panel_leases = {0};
+#define g_gold_eater_reel_cell_panels arcane_native_lease_array_objects( \
+    g_gold_eater_reel_cell_panel_leases.objects, \
+    g_gold_eater_reel_cell_panel_leases.leases, \
     ARCANE_GOLD_EATER_REWARD_COUNT, \
     0x400u)
 static ArcaneNativeLease g_gold_eater_spin_button_lease = {0};
@@ -872,16 +906,11 @@ static ArcaneNativeLease g_gold_eater_cost_label_lease = {0};
 #define g_gold_eater_status_label ARCANE_LEASE_OBJECT(g_gold_eater_status_label_lease)
 #define g_gold_eater_cost_label ARCANE_LEASE_OBJECT(g_gold_eater_cost_label_lease)
 static uint32_t g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
+static uint8_t g_gold_eater_action_mode = ARCANE_GOLD_EATER_ACTION_MODE_READY;
 static ArcaneGoldEaterRewardSlot g_gold_eater_rewards[ARCANE_GOLD_EATER_REWARD_COUNT];
 static const int16_t g_gold_eater_reward_positions[ARCANE_GOLD_EATER_REWARD_COUNT][2] = {
-    {195, 90}, {256, 110}, {293, 161}, {293, 225}, {256, 276},
-    {195, 296}, {135, 276}, {97, 225}, {97, 161}, {135, 110}
-};
-static const uint16_t g_gold_eater_wheel_image_descriptor[4] = {
-    0,
-    0,
-    ARCANE_GOLD_EATER_WHEEL_SIZE,
-    ARCANE_GOLD_EATER_WHEEL_SIZE,
+    {30, 55}, {80, 55}, {130, 55}, {180, 55}, {230, 55},
+    {280, 55}, {330, 55}, {380, 55}, {430, 55}, {480, 55}
 };
 
 static void arcane_gold_eater_clear_cached_window(void)
@@ -891,13 +920,18 @@ static void arcane_gold_eater_clear_cached_window(void)
     g_gold_eater_window_title = 0;
     g_gold_eater_window_body = 0;
     g_gold_eater_window_close_button = 0;
-    g_gold_eater_wheel_base_panel = 0;
-    memset(g_gold_eater_wheel_highlight_panels, 0, sizeof(g_gold_eater_wheel_highlight_panels));
+    g_gold_eater_reel_panel = 0;
+    g_gold_eater_selector_panel = 0;
+    arcane_native_lease_array_clear(
+        g_gold_eater_reel_cell_panel_leases.objects,
+        g_gold_eater_reel_cell_panel_leases.leases,
+        ARCANE_GOLD_EATER_REWARD_COUNT);
     g_gold_eater_spin_button = 0;
     g_gold_eater_status_label = 0;
     g_gold_eater_cost_label = 0;
     memset(g_gold_eater_rewards, 0, sizeof(g_gold_eater_rewards));
     g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
+    g_gold_eater_action_mode = ARCANE_GOLD_EATER_ACTION_MODE_READY;
     g_gold_eater_npc_interaction_blocked = 0;
 }
 
@@ -4321,14 +4355,26 @@ static int arcane_gold_eater_cached_window_is_live(uintptr_t exe_base, uintptr_t
             0x20u) ||
         !arcane_gold_eater_cached_widget_is_owned(
             exe_base,
-            g_gold_eater_wheel_base_panel,
+            g_gold_eater_status_label,
+            ARCANE_TEW_LABELS_CLASS_RVA,
+            g_gold_eater_window_body,
+            0x20u) ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_reel_panel,
+            ARCANE_TEW_PANEL_CLASS_RVA,
+            g_gold_eater_window_body,
+            0x20u) ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_selector_panel,
             ARCANE_TEW_PANEL_CLASS_RVA,
             g_gold_eater_window_body,
             0x20u) ||
         !arcane_gold_eater_cached_button_is_owned(
             exe_base,
             g_gold_eater_spin_button,
-            ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA,
+            ARCANE_TEW_TEXT_BUTTON_CLASS_RVA,
             g_gold_eater_window_body,
             (uintptr_t)arcane_gold_eater_spin_button_click_handler))
     {
@@ -5508,97 +5554,6 @@ static void arcane_community_quest_set_progress_percent(uintptr_t gauge, uint32_
         mov edx, percent
         call set_value_fn
     }
-}
-
-static void arcane_gold_eater_apply_image_panel(uintptr_t panel, uint32_t sheet)
-{
-    uintptr_t exe_base;
-    uintptr_t set_mode_fn;
-    uintptr_t set_state_count_fn;
-    uintptr_t set_image_fn;
-    uintptr_t set_image_size_fn;
-    uintptr_t descriptor;
-    uint32_t image_size;
-
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0 || panel == 0)
-    {
-        return;
-    }
-
-    set_mode_fn = exe_base + ARCANE_COMMUNITY_QUEST_PANEL_SET_MODE_RVA;
-    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
-    set_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
-    set_image_size_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_IMAGE_SIZE_RVA;
-    descriptor = (uintptr_t)&g_gold_eater_wheel_image_descriptor[0];
-    image_size = (ARCANE_GOLD_EATER_WHEEL_SIZE << 16) | ARCANE_GOLD_EATER_WHEEL_SIZE;
-
-    *(uint32_t*)(panel + 0x51) = sheet;
-    *(uint32_t*)(panel + 0x41) = 0xFFFFFFFFu;
-
-    __asm
-    {
-        mov edx, image_size
-        mov eax, panel
-        call set_image_size_fn
-    }
-
-    __asm
-    {
-        xor edx, edx
-        mov dx, 1
-        mov eax, panel
-        call set_state_count_fn
-    }
-
-    __asm
-    {
-        xor edx, edx
-        mov eax, panel
-        call set_mode_fn
-    }
-
-    __asm
-    {
-        mov ecx, descriptor
-        xor edx, edx
-        mov eax, panel
-        call set_image_fn
-    }
-}
-
-static uintptr_t arcane_gold_eater_create_image_panel(
-    uintptr_t parent_widget,
-    uint32_t sheet)
-{
-    uintptr_t panel;
-    uintptr_t exe_base;
-    uintptr_t set_visible_fn;
-
-    panel = arcane_community_quest_construct_widget(
-        ARCANE_TEW_PANEL_CLASS_RVA,
-        ARCANE_TEW_PANEL_CTOR_RVA,
-        parent_widget);
-    if (panel == 0)
-    {
-        return 0;
-    }
-
-    arcane_community_quest_set_bounds(
-        panel,
-        ARCANE_GOLD_EATER_WHEEL_LEFT,
-        ARCANE_GOLD_EATER_WHEEL_TOP,
-        ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,
-        ARCANE_GOLD_EATER_WHEEL_TOP + ARCANE_GOLD_EATER_WHEEL_SIZE);
-    arcane_gold_eater_apply_image_panel(panel, sheet);
-
-    exe_base = arcane_main_module_base();
-    if (exe_base != 0)
-    {
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, panel, 1);
-    }
-    return panel;
 }
 
 static void arcane_gold_eater_read_parent_area(
@@ -7941,6 +7896,124 @@ static void arcane_gold_eater_configure_close_button(uintptr_t button)
     *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_gold_eater_window_close_handler;
 }
 
+static void arcane_gold_eater_assign_action_button_text(uintptr_t button, const char* text)
+{
+    uintptr_t exe_base;
+    char* delphi_text;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || button == 0)
+    {
+        return;
+    }
+
+    delphi_text = arcane_make_delphi_string(text != NULL ? text : "");
+    if (delphi_text == NULL)
+    {
+        return;
+    }
+
+    arcane_native_assign_ansi_string(
+        (void*)(exe_base + ARCANE_TEW_ANSI_ASSIGN_RVA),
+        button + 0x100,
+        delphi_text);
+    arcane_free_delphi_string(delphi_text);
+}
+
+static void arcane_gold_eater_style_action_button(uintptr_t button, uint32_t action_mode)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_count_fn;
+    uintptr_t set_state_image_fn;
+    uintptr_t descriptor_base;
+    uintptr_t descriptor;
+    const char* text;
+    uint32_t tint;
+    uint32_t border_dark;
+    uint32_t border_light;
+    uint16_t state_index;
+    uint8_t interactive;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 || button == 0)
+    {
+        return;
+    }
+
+    switch (action_mode)
+    {
+        case ARCANE_GOLD_EATER_ACTION_MODE_SPINNING:
+            text = "SPINNING...";
+            tint = ARCANE_GOLD_EATER_ACTION_SPINNING_TINT;
+            border_dark = ARCANE_GOLD_EATER_ACTION_SPINNING_BORDER_DARK;
+            border_light = ARCANE_GOLD_EATER_ACTION_SPINNING_BORDER_LIGHT;
+            interactive = 0;
+            break;
+        case ARCANE_GOLD_EATER_ACTION_MODE_CLEAR:
+            text = "CLEAR";
+            tint = ARCANE_GOLD_EATER_ACTION_CLEAR_TINT;
+            border_dark = ARCANE_GOLD_EATER_ACTION_CLEAR_BORDER_DARK;
+            border_light = ARCANE_GOLD_EATER_ACTION_CLEAR_BORDER_LIGHT;
+            interactive = 1;
+            break;
+        case ARCANE_GOLD_EATER_ACTION_MODE_ERROR:
+            text = "TRY AGAIN";
+            tint = ARCANE_GOLD_EATER_ACTION_ERROR_TINT;
+            border_dark = ARCANE_GOLD_EATER_ACTION_ERROR_BORDER_DARK;
+            border_light = ARCANE_GOLD_EATER_ACTION_ERROR_BORDER_LIGHT;
+            interactive = 1;
+            break;
+        case ARCANE_GOLD_EATER_ACTION_MODE_READY:
+        default:
+            action_mode = ARCANE_GOLD_EATER_ACTION_MODE_READY;
+            text = "SPIN";
+            tint = ARCANE_GOLD_EATER_ACTION_READY_TINT;
+            border_dark = ARCANE_GOLD_EATER_ACTION_READY_BORDER_DARK;
+            border_light = ARCANE_GOLD_EATER_ACTION_READY_BORDER_LIGHT;
+            interactive = 1;
+            break;
+    }
+
+    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    descriptor_base = *(uintptr_t*)(exe_base + ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA);
+    if (descriptor_base != 0)
+    {
+        *(uint32_t*)(button + 0x51) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_SHEET;
+        __asm
+        {
+            mov dx, 2
+            mov eax, button
+            call set_state_count_fn
+        }
+        for (state_index = 0; state_index < 2; ++state_index)
+        {
+            descriptor = descriptor_base + state_index * 8u;
+            __asm
+            {
+                mov ecx, descriptor
+                mov dx, state_index
+                mov eax, button
+                call set_state_image_fn
+            }
+        }
+    }
+
+    *(uint8_t*)(button + 0xE8) = 0;
+    *(uint32_t*)(button + 0xE0) = border_dark;
+    *(uint32_t*)(button + 0xE4) = border_light;
+    *(uint32_t*)(button + 0xEC) = ARCANE_GOLD_EATER_ACTION_TEXT_COLOR;
+    *(uint32_t*)(button + 0xF0) = ARCANE_GOLD_EATER_ACTION_TEXT_SHADOW_COLOR;
+    *(uint8_t*)(button + 0xEB) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT;
+    *(uint8_t*)(button + 0xF4) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE;
+    *(uint8_t*)(button + 0xC8) = 0;
+    *(uint8_t*)(button + 0x40) = ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA;
+    *(uint32_t*)(button + 0x41) = tint;
+    arcane_gold_eater_assign_action_button_text(button, text);
+    arcane_native_set_widget_interactive(button, interactive);
+    g_gold_eater_action_mode = (uint8_t)action_mode;
+}
+
 static void arcane_gold_eater_configure_spin_button(uintptr_t button)
 {
     if (button == 0)
@@ -7948,9 +8021,25 @@ static void arcane_gold_eater_configure_spin_button(uintptr_t button)
         return;
     }
 
-    *(uint8_t*)(button + 0x7F) = 1;
     *(uintptr_t*)(button + 0xBC) = g_gold_eater_window;
     *(uintptr_t*)(button + 0xB8) = (uintptr_t)arcane_gold_eater_spin_button_click_handler;
+    arcane_gold_eater_style_action_button(button, g_gold_eater_action_mode);
+}
+
+static void arcane_gold_eater_style_info_label(uintptr_t label)
+{
+    uint8_t* style;
+
+    if (label == 0)
+    {
+        return;
+    }
+
+    style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
+    style[0] = 1;
+    style[1] = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT;
+    style[10] = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE;
+    arcane_native_set_widget_interactive(label, 0);
 }
 
 static uintptr_t arcane_gold_eater_lookup_item(uint32_t item_vnum)
@@ -8006,7 +8095,8 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
     uintptr_t set_visible_fn;
     uintptr_t slot_widget;
     uintptr_t slot_data;
-    uintptr_t slice_panel;
+    uintptr_t cell_panel;
+    uint32_t reward_index;
     uint8_t* slot;
 
     if (reward == NULL || ARCANE_LEASE_OBJECT(reward->slot) == 0)
@@ -8033,6 +8123,7 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
     reward->tier = 0;
     reward->visible = 0;
     reward->selected = 0;
+    reward_index = (uint32_t)(reward - &g_gold_eater_rewards[0]);
 
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
@@ -8048,15 +8139,17 @@ static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* rewar
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
 
-        slice_panel = ARCANE_LEASE_OBJECT(reward->slice_panel);
-        if (slice_panel != 0)
+        cell_panel = reward_index < ARCANE_GOLD_EATER_REWARD_COUNT
+            ? g_gold_eater_reel_cell_panels[reward_index]
+            : 0;
+        if (cell_panel != 0)
         {
-            *(uint32_t*)(slice_panel + 0x41) = 0xFFE5D7B7u;
-            arcane_native_set_widget_visible(set_visible_fn, slice_panel, 0);
+            *(uint32_t*)(cell_panel + 0x41) = ARCANE_GOLD_EATER_CELL_TINT;
+            arcane_native_set_widget_visible(set_visible_fn, cell_panel, 1);
         }
     }
 
-    *(uint32_t*)(slot_widget + 0x41) = 0xFFFFFFFFu;
+    *(uint32_t*)(slot_widget + 0x41) = ARCANE_GOLD_EATER_REWARD_IDLE_TINT;
     *(uint8_t*)(slot_widget + 0x8C) = 0;
     *(uint8_t*)(slot_widget + 0xD0) = 0;
     *(uint8_t*)(slot_widget + 0x19) = 0;
@@ -8140,7 +8233,9 @@ static int arcane_gold_eater_configure_reward_slot(
     display_amount = amount > 1u ? (amount > 65535u ? 65535u : (uint16_t)amount) : 0xFFFFu;
     *(uint16_t*)(slot_data + 0x20) = display_amount;
     *(uint8_t*)(slot_widget + 0xB4) = ARCANE_GOLD_EATER_REWARD_SLOT_KIND;
-    *(uint32_t*)(slot_widget + 0x41) = selected != 0 ? 0xFFFFC95Au : 0xFFFFFFFFu;
+    *(uint32_t*)(slot_widget + 0x41) = selected != 0
+        ? ARCANE_GOLD_EATER_SELECTOR_TINT
+        : ARCANE_GOLD_EATER_REWARD_IDLE_TINT;
     *(uint32_t*)(slot_widget + 0xC0) = *(uint32_t*)(slot_widget + 0xBC);
 
     set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
@@ -8170,28 +8265,31 @@ static void arcane_gold_eater_set_wheel_highlight(uint32_t selected_index)
 {
     uintptr_t exe_base;
     uintptr_t set_visible_fn;
-    uint32_t reward_index;
+    int16_t slot_left;
+    int16_t slot_top;
 
     exe_base = arcane_main_module_base();
-    if (exe_base == 0)
+    if (exe_base == 0 || g_gold_eater_selector_panel == 0)
     {
         return;
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-    for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
+    if (selected_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
     {
-        uintptr_t panel = g_gold_eater_wheel_highlight_panels[reward_index];
-        if (panel == 0)
-        {
-            continue;
-        }
-
-        arcane_native_set_widget_visible(
-            set_visible_fn,
-            panel,
-            reward_index == selected_index ? 1 : 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_selector_panel, 0);
+        return;
     }
+
+    slot_left = g_gold_eater_reward_positions[selected_index][0];
+    slot_top = g_gold_eater_reward_positions[selected_index][1];
+    arcane_community_quest_set_bounds(
+        g_gold_eater_selector_panel,
+        (int16_t)(slot_left - ARCANE_GOLD_EATER_REEL_CELL_INSET),
+        (int16_t)(slot_top - ARCANE_GOLD_EATER_REEL_CELL_INSET),
+        (int16_t)(slot_left - ARCANE_GOLD_EATER_REEL_CELL_INSET + ARCANE_GOLD_EATER_REEL_CELL_SIZE),
+        (int16_t)(slot_top - ARCANE_GOLD_EATER_REEL_CELL_INSET + ARCANE_GOLD_EATER_REEL_CELL_SIZE));
+    arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_selector_panel, 1);
 }
 
 static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
@@ -8202,7 +8300,9 @@ static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
     for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
     {
         ArcaneGoldEaterRewardSlot* reward = &g_gold_eater_rewards[reward_index];
-        uint32_t color = reward_index == selected_index ? 0xFFFFC95Au : 0xFFFFFFFFu;
+        uint32_t color = reward_index == selected_index
+            ? ARCANE_GOLD_EATER_SELECTOR_TINT
+            : ARCANE_GOLD_EATER_REWARD_IDLE_TINT;
 
         reward->selected = reward_index == selected_index ? 1 : 0;
         if (ARCANE_LEASE_OBJECT(reward->slot) != 0)
@@ -8213,51 +8313,17 @@ static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
     g_gold_eater_selected_index = selected_index;
 }
 
-static void arcane_gold_eater_position_reward_slot(uint32_t reward_index, uint32_t visual_index)
-{
-    uintptr_t slot_widget;
-    int16_t left;
-    int16_t top;
-
-    if (reward_index >= ARCANE_GOLD_EATER_REWARD_COUNT || visual_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
-    {
-        return;
-    }
-
-    slot_widget = ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slot);
-    if (slot_widget == 0)
-    {
-        return;
-    }
-
-    left = g_gold_eater_reward_positions[visual_index][0];
-    top = g_gold_eater_reward_positions[visual_index][1];
-    arcane_community_quest_set_bounds(
-        slot_widget,
-        left,
-        top,
-        (int16_t)(left + 34),
-        (int16_t)(top + 34));
-}
-
 static void arcane_gold_eater_set_visual_offset(uint32_t offset)
 {
-    uint32_t reward_index;
-    uint32_t normalized_offset = offset % ARCANE_GOLD_EATER_REWARD_COUNT;
-
-    for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
-    {
-        uint32_t visual_index =
-            (reward_index + ARCANE_GOLD_EATER_REWARD_COUNT - normalized_offset) %
-            ARCANE_GOLD_EATER_REWARD_COUNT;
-        arcane_gold_eater_position_reward_slot(reward_index, visual_index);
-    }
+    /* ABI retained for older callers; reel reward widgets intentionally never move. */
+    (void)offset;
 }
 
 static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
 {
     uintptr_t exe_base;
     uintptr_t parent_widget;
+    uintptr_t content_parent;
     uintptr_t set_visible_fn;
     uintptr_t close_button;
     uint32_t reward_index;
@@ -8308,12 +8374,13 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
 
     g_gold_eater_window_title = arcane_community_quest_create_label(
         g_gold_eater_window,
-        8,
+        12,
         5,
         ARCANE_GOLD_EATER_WINDOW_WIDTH - 34,
-        24,
-        0xFFFFFFFFu,
+        28,
+        ARCANE_GOLD_EATER_CAPTION_TEXT_COLOR,
         "Fortuna's Wheel");
+    arcane_native_style_window_caption_title(g_gold_eater_window_title);
     arcane_native_set_widget_interactive(g_gold_eater_window_title, 0);
 
     close_button = arcane_community_quest_construct_widget(
@@ -8345,64 +8412,115 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
     if (g_gold_eater_window_body != 0)
     {
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        *(uint32_t*)(g_gold_eater_window_body + 0x41) = ARCANE_GOLD_EATER_BODY_TINT;
         arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_window_body, 1);
     }
+    content_parent = g_gold_eater_window_body != 0
+        ? g_gold_eater_window_body
+        : g_gold_eater_window;
 
-    g_gold_eater_status_label = 0;
     g_gold_eater_cost_label = arcane_community_quest_create_label(
-        g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
-        ARCANE_GOLD_EATER_WHEEL_LEFT,
-        15,
-        ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,
-        34,
-        0xFFFFFFFFu,
+        content_parent,
+        16,
+        11,
+        220,
+        32,
+        ARCANE_GOLD_EATER_COST_TEXT_COLOR,
         "");
+    arcane_gold_eater_style_info_label(g_gold_eater_cost_label);
+    g_gold_eater_status_label = arcane_community_quest_create_label(
+        content_parent,
+        226,
+        11,
+        528,
+        32,
+        ARCANE_GOLD_EATER_STATUS_TEXT_COLOR,
+        "Spin to reveal the rewards.");
+    arcane_gold_eater_style_info_label(g_gold_eater_status_label);
 
-    g_gold_eater_wheel_base_panel = arcane_gold_eater_create_image_panel(
-        g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
-        ARCANE_GOLD_EATER_WHEEL_SHEET);
+    g_gold_eater_reel_panel = arcane_community_quest_create_panel(
+        content_parent,
+        ARCANE_GOLD_EATER_REEL_LEFT,
+        ARCANE_GOLD_EATER_REEL_TOP,
+        ARCANE_GOLD_EATER_REEL_RIGHT,
+        ARCANE_GOLD_EATER_REEL_BOTTOM,
+        ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+    if (g_gold_eater_reel_panel != 0)
+    {
+        *(uint32_t*)(g_gold_eater_reel_panel + 0x41) = ARCANE_GOLD_EATER_REEL_TINT;
+        arcane_native_set_widget_interactive(g_gold_eater_reel_panel, 0);
+    }
 
     for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
     {
-        g_gold_eater_wheel_highlight_panels[reward_index] = arcane_gold_eater_create_image_panel(
-            g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
-            ARCANE_GOLD_EATER_WHEEL_HIGHLIGHT_SHEET_BASE + reward_index * 4u);
-        if (g_gold_eater_wheel_highlight_panels[reward_index] != 0)
+        int16_t slot_left = g_gold_eater_reward_positions[reward_index][0];
+        int16_t slot_top = g_gold_eater_reward_positions[reward_index][1];
+        int16_t cell_left = (int16_t)(slot_left - ARCANE_GOLD_EATER_REEL_CELL_INSET);
+        int16_t cell_top = (int16_t)(slot_top - ARCANE_GOLD_EATER_REEL_CELL_INSET);
+
+        g_gold_eater_reel_cell_panels[reward_index] = arcane_community_quest_create_panel(
+            content_parent,
+            cell_left,
+            cell_top,
+            (int16_t)(cell_left + ARCANE_GOLD_EATER_REEL_CELL_SIZE),
+            (int16_t)(cell_top + ARCANE_GOLD_EATER_REEL_CELL_SIZE),
+            ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+            ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+        if (g_gold_eater_reel_cell_panels[reward_index] != 0)
         {
-            set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-            arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_wheel_highlight_panels[reward_index], 0);
+            *(uint32_t*)(g_gold_eater_reel_cell_panels[reward_index] + 0x41) =
+                ARCANE_GOLD_EATER_CELL_TINT;
+            arcane_native_set_widget_interactive(g_gold_eater_reel_cell_panels[reward_index], 0);
         }
     }
 
-    g_gold_eater_spin_button = arcane_community_quest_construct_widget(
-        ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA,
-        ARCANE_TEW_CUSTOM_BUTTON_CTOR_RVA,
-        g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window);
-    if (g_gold_eater_spin_button != 0)
+    g_gold_eater_selector_panel = arcane_community_quest_create_panel(
+        content_parent,
+        g_gold_eater_reward_positions[0][0] - ARCANE_GOLD_EATER_REEL_CELL_INSET,
+        g_gold_eater_reward_positions[0][1] - ARCANE_GOLD_EATER_REEL_CELL_INSET,
+        g_gold_eater_reward_positions[0][0] - ARCANE_GOLD_EATER_REEL_CELL_INSET +
+            ARCANE_GOLD_EATER_REEL_CELL_SIZE,
+        g_gold_eater_reward_positions[0][1] - ARCANE_GOLD_EATER_REEL_CELL_INSET +
+            ARCANE_GOLD_EATER_REEL_CELL_SIZE,
+        ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+    if (g_gold_eater_selector_panel != 0)
     {
-        arcane_community_quest_set_bounds(
-            g_gold_eater_spin_button,
-            ARCANE_GOLD_EATER_SPIN_LEFT,
-            ARCANE_GOLD_EATER_SPIN_TOP,
-            ARCANE_GOLD_EATER_SPIN_RIGHT,
-            ARCANE_GOLD_EATER_SPIN_BOTTOM);
-        arcane_gold_eater_configure_spin_button(g_gold_eater_spin_button);
+        *(uint32_t*)(g_gold_eater_selector_panel + 0x41) = ARCANE_GOLD_EATER_SELECTOR_TINT;
+        arcane_native_set_widget_interactive(g_gold_eater_selector_panel, 0);
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_spin_button, 1);
+        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_selector_panel, 0);
     }
 
     for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
     {
         int16_t left = g_gold_eater_reward_positions[reward_index][0];
         int16_t top = g_gold_eater_reward_positions[reward_index][1];
-        ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slice_panel) = 0;
         ARCANE_LEASE_OBJECT(g_gold_eater_rewards[reward_index].slot) = arcane_community_quest_create_reward_slot(
-            g_gold_eater_window_body != 0 ? g_gold_eater_window_body : g_gold_eater_window,
+            content_parent,
             left,
             top,
             (int16_t)(left + 34),
             (int16_t)(top + 34));
         arcane_gold_eater_clear_reward_slot(&g_gold_eater_rewards[reward_index]);
+    }
+
+    g_gold_eater_spin_button = arcane_community_quest_construct_widget(
+        ARCANE_TEW_TEXT_BUTTON_CLASS_RVA,
+        ARCANE_TEW_TEXT_BUTTON_CTOR_RVA,
+        content_parent);
+    if (g_gold_eater_spin_button != 0)
+    {
+        arcane_community_quest_set_bounds(
+            g_gold_eater_spin_button,
+            ARCANE_GOLD_EATER_ACTION_LEFT,
+            ARCANE_GOLD_EATER_ACTION_TOP,
+            ARCANE_GOLD_EATER_ACTION_RIGHT,
+            ARCANE_GOLD_EATER_ACTION_BOTTOM);
+        arcane_gold_eater_configure_spin_button(g_gold_eater_spin_button);
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        arcane_native_set_widget_visible(set_visible_fn, g_gold_eater_spin_button, 1);
     }
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
@@ -9675,9 +9793,9 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
                     window_right,
                     window_bottom);
             }
+            arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 1);
+            arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);
         }
-        arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 1);
-        arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -9780,7 +9898,7 @@ __declspec(dllexport) int arcane_set_gold_eater_visual_highlight_index(uint32_t 
     }
 }
 
-__declspec(dllexport) int arcane_set_gold_eater_action_mode(int clear_mode)
+__declspec(dllexport) int arcane_set_gold_eater_action_mode(int action_mode)
 {
     __try
     {
@@ -9788,13 +9906,16 @@ __declspec(dllexport) int arcane_set_gold_eater_action_mode(int clear_mode)
         {
             return 0;
         }
-        if (g_gold_eater_wheel_base_panel == 0)
+        if (g_gold_eater_spin_button == 0)
         {
             return 0;
         }
-        arcane_gold_eater_apply_image_panel(
-            g_gold_eater_wheel_base_panel,
-            clear_mode != 0 ? ARCANE_GOLD_EATER_WHEEL_CLEAR_SHEET : ARCANE_GOLD_EATER_WHEEL_SHEET);
+        if (action_mode < ARCANE_GOLD_EATER_ACTION_MODE_READY ||
+            action_mode > ARCANE_GOLD_EATER_ACTION_MODE_ERROR)
+        {
+            action_mode = ARCANE_GOLD_EATER_ACTION_MODE_READY;
+        }
+        arcane_gold_eater_style_action_button(g_gold_eater_spin_button, (uint32_t)action_mode);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -12556,6 +12677,10 @@ static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void)
 {
     __try
     {
+        if (g_gold_eater_action_mode == ARCANE_GOLD_EATER_ACTION_MODE_SPINNING)
+        {
+            return;
+        }
         arcane_gold_eater_native_spin_clicked();
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -13770,6 +13895,23 @@ __declspec(naked) void arcane_sp_perfection_limited_stone_resolver_hook(void)
     }
 }
 
+__declspec(naked) void arcane_client_connection_close_hook(void)
+{
+    __asm
+    {
+        pushad
+        pushfd
+        call arcane_on_client_connection_closing
+        popfd
+        popad
+
+        push ebx
+        mov ebx, eax
+        mov byte ptr [ebx + 0x4334], 0
+        jmp dword ptr [g_client_connection_close_continue]
+    }
+}
+
 __declspec(naked) void arcane_standard_info_ctor_hook(void)
 {
     __asm
@@ -14661,6 +14803,40 @@ ArcaneJumpHookHandle* arcane_install_standard_info_ctor_hook(void* target)
     }
 
     return arcane_install_call_hook(callsite, arcane_standard_info_ctor_hook, 5);
+}
+
+ArcaneJumpHookHandle* arcane_install_client_connection_close_hook(void* target)
+{
+    ArcaneJumpHookHandle* handle;
+    uint8_t* code;
+
+    if (target == NULL)
+    {
+        return NULL;
+    }
+
+    code = (uint8_t*)target;
+    if (code[0] != 0x53 || code[1] != 0x8B || code[2] != 0xD8 ||
+        code[3] != 0xC6 || code[4] != 0x83 || code[5] != 0x34 ||
+        code[6] != 0x43 || code[7] != 0x00 || code[8] != 0x00 ||
+        code[9] != 0x00)
+    {
+        return NULL;
+    }
+
+    if (g_client_connection_close_continue != 0 &&
+        g_client_connection_close_continue != (uintptr_t)target + 10)
+    {
+        return NULL;
+    }
+
+    g_client_connection_close_continue = (uintptr_t)target + 10;
+    handle = arcane_install_jump_hook(target, arcane_client_connection_close_hook, 10);
+    if (handle == NULL)
+    {
+        g_client_connection_close_continue = 0;
+    }
+    return handle;
 }
 
 ArcaneJumpHookHandle* arcane_install_title_window_ctor_hook(void* target)

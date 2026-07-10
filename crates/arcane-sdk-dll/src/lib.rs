@@ -33,7 +33,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::mem::size_of;
+use std::mem::{align_of, size_of};
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -82,6 +82,9 @@ const BATTLE_PASS_VISIBLE_ROW_COUNT: usize = 9;
 const GOLD_EATER_REWARD_COUNT: usize = 10;
 const GOLD_EATER_SPIN_FULL_ROTATIONS: usize = 3;
 const GOLD_EATER_SPIN_STEP_INTERVAL_MS: u64 = 80;
+const FPS_SLEEP_TIMER_SYMBOL: &str = "FpsSleepTimer";
+const FPS_SLEEP_TIMER_STOCK_VALUES_MS: [u32; 7] = [32, 16, 13, 10, 7, 6, 3];
+const FPS_SLEEP_TIMER_UNLOCKED_MS: u32 = 0;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
 const BATTLE_PASS_PROGRESS_LABEL_OFFSET: usize = 0x1B0;
 const BATTLE_PASS_DESCRIPTION_TEXT_FIELD_OFFSET: usize = 0x88;
@@ -262,6 +265,9 @@ static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
 static NATIVE_UI_COMMITS: Lazy<NativeUiCommitQueue> = Lazy::new(NativeUiCommitQueue::default);
 static NATIVE_SCREEN_GENERATION: AtomicU32 = AtomicU32::new(0);
 static NATIVE_WORLD_GENERATION: AtomicU32 = AtomicU32::new(0);
+const NATIVE_INVALIDATE_SCREEN: u32 = 1 << 0;
+const NATIVE_INVALIDATE_WORLD: u32 = 1 << 1;
+static NATIVE_PENDING_GENERATION_INVALIDATION: AtomicU32 = AtomicU32::new(0);
 static COMPANION_SKILL_BAR_LAYOUT_RUNTIME: Lazy<CompanionSkillBarLayoutRuntimeState> =
     Lazy::new(CompanionSkillBarLayoutRuntimeState::default);
 static PARTNER_AUTO_SKILL_CONFIG_RUNTIME: Lazy<PartnerAutoSkillConfigRuntimeState> =
@@ -712,7 +718,6 @@ impl CommunityQuestNativeRuntimeState {
         self.active.store(false, Ordering::Release);
         self.pending_snapshot.clear();
         self.render_pending.store(false, Ordering::Release);
-        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_COMMUNITY);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -1142,7 +1147,6 @@ impl StatusTimerNativeRuntimeState {
     fn close_for_screen_exit(&self) {
         self.active.store(false, Ordering::Release);
         self.tick_sequence.fetch_add(1, Ordering::AcqRel);
-        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_STATUS_TIMER);
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -1823,6 +1827,16 @@ struct GoldEaterReward {
     selected: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+enum GoldEaterActionMode {
+    #[default]
+    Ready = 0,
+    Loading = 1,
+    Success = 2,
+    Error = 3,
+}
+
 #[derive(Clone, Default)]
 struct GoldEaterSnapshot {
     spin_cost: u32,
@@ -1830,6 +1844,7 @@ struct GoldEaterSnapshot {
     selected_index: Option<usize>,
     status: String,
     revealed: bool,
+    action_mode: GoldEaterActionMode,
 }
 
 fn gold_eater_spin_total_steps(selected_index: usize) -> usize {
@@ -1853,6 +1868,7 @@ struct GoldEaterNativeRuntimeState {
     gateway: RuntimeSnapshotCell<ClientPacketGateway>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     snapshot: RuntimeSnapshotCell<GoldEaterSnapshot>,
+    render_pending: AtomicBool,
     spin_animation: ParkingMutex<Option<GoldEaterSpinAnimation>>,
     spin_animation_active: AtomicBool,
     active: AtomicBool,
@@ -1873,6 +1889,7 @@ impl GoldEaterNativeRuntimeState {
             self.player_state.clear();
         }
         self.snapshot.clear();
+        self.render_pending.store(false, Ordering::Release);
         *self.spin_animation.lock() = None;
         self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
@@ -1886,6 +1903,7 @@ impl GoldEaterNativeRuntimeState {
         self.gateway.clear();
         self.player_state.clear();
         self.snapshot.clear();
+        self.render_pending.store(false, Ordering::Release);
         *self.spin_animation.lock() = None;
         self.spin_animation_active.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
@@ -1899,18 +1917,33 @@ impl GoldEaterNativeRuntimeState {
     }
 
     fn close_for_screen_exit(&self) {
-        let _ = self.queue_close_for_screen_exit();
+        let _ = self.prepare_close_for_screen_exit();
     }
 
-    fn queue_close_for_screen_exit(&self) -> u64 {
+    fn close_for_channel_change_request(&self) {
         self.active.store(false, Ordering::Release);
+        self.render_pending.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
+        self.spinning.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        self.close_sequence.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn prepare_close_for_screen_exit(&self) -> u64 {
+        self.active.store(false, Ordering::Release);
+        self.render_pending.store(false, Ordering::Release);
         *self.spin_animation.lock() = None;
         self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
         self.blocked_for_screen_transition
             .store(true, Ordering::Release);
-        let close_sequence = self.close_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        self.close_sequence.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn queue_close_for_screen_exit(&self) -> u64 {
+        let close_sequence = self.prepare_close_for_screen_exit();
         NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_GOLD_EATER);
 
         let thread_id = WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire);
@@ -1946,6 +1979,7 @@ impl GoldEaterNativeRuntimeState {
 
     fn clear_active(&self) {
         self.active.store(false, Ordering::Release);
+        self.render_pending.store(false, Ordering::Release);
         *self.spin_animation.lock() = None;
         self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
@@ -1959,12 +1993,39 @@ impl GoldEaterNativeRuntimeState {
             snapshot.selected_index = None;
             snapshot.status = "Spin to reveal the rewards.".to_string();
             snapshot.revealed = false;
+            snapshot.action_mode = GoldEaterActionMode::Ready;
             self.snapshot.replace(snapshot);
         }
         unsafe {
             let _ = arcane_clear_gold_eater_rewards();
-            let _ = arcane_set_gold_eater_action_mode(0);
+            let _ = arcane_set_gold_eater_action_mode(GoldEaterActionMode::Ready as i32);
             let _ = arcane_hide_existing_gold_eater_window();
+        }
+    }
+
+    fn mark_render_pending(&self) {
+        self.render_pending.store(true, Ordering::Release);
+    }
+
+    fn request_render(&self) {
+        self.mark_render_pending();
+        NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
+    }
+
+    fn take_render_pending(&self) -> bool {
+        self.render_pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn fail_spin(&self, status: &str) {
+        self.spinning.store(false, Ordering::Release);
+        *self.spin_animation.lock() = None;
+        self.spin_animation_active.store(false, Ordering::Release);
+        self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        if let Some(mut snapshot) = self.snapshot.get().cloned() {
+            snapshot.status = status.to_string();
+            snapshot.action_mode = GoldEaterActionMode::Error;
+            self.snapshot.replace(snapshot);
+            self.request_render();
         }
     }
 
@@ -1982,14 +2043,16 @@ impl GoldEaterNativeRuntimeState {
                 snapshot.selected_index = None;
                 snapshot.status = "Spin to reveal the rewards.".to_string();
                 snapshot.revealed = false;
-                self.render_snapshot(&snapshot);
+                snapshot.action_mode = GoldEaterActionMode::Ready;
                 self.snapshot.replace(snapshot);
+                self.request_render();
                 return;
             }
 
             snapshot.status = "Requesting spin...".to_string();
-            self.render_snapshot(&snapshot);
+            snapshot.action_mode = GoldEaterActionMode::Loading;
             self.snapshot.replace(snapshot);
+            self.request_render();
         }
 
         if self.spinning.swap(true, Ordering::AcqRel) {
@@ -1998,10 +2061,10 @@ impl GoldEaterNativeRuntimeState {
 
         if let Some(gateway) = self.gateway.get() {
             if gateway.send("gespin").is_err() {
-                self.spinning.store(false, Ordering::Release);
+                self.fail_spin("Spin request failed. Try again.");
             }
         } else {
-            self.spinning.store(false, Ordering::Release);
+            self.fail_spin("Spin request failed. Try again.");
         }
     }
 
@@ -2018,7 +2081,7 @@ impl GoldEaterNativeRuntimeState {
                 self.spin_animation_active.store(false, Ordering::Release);
                 self.spin_sequence.fetch_add(1, Ordering::AcqRel);
                 self.snapshot.replace(snapshot);
-                NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
+                self.request_render();
             }
             return;
         }
@@ -2030,16 +2093,14 @@ impl GoldEaterNativeRuntimeState {
                     self.active.store(true, Ordering::Release);
                     self.spin_sequence.fetch_add(1, Ordering::AcqRel);
                     self.snapshot.replace(reset_snapshot);
-                    NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
+                    self.request_render();
                     return;
                 }
                 self.active.store(true, Ordering::Release);
                 self.start_spin_animation(snapshot);
-                NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
+                self.request_render();
             } else {
-                self.spinning.store(false, Ordering::Release);
-                *self.spin_animation.lock() = None;
-                self.spin_animation_active.store(false, Ordering::Release);
+                self.fail_spin("Spin result was invalid. Try again.");
             }
             return;
         }
@@ -2051,9 +2112,10 @@ impl GoldEaterNativeRuntimeState {
             self.spin_sequence.fetch_add(1, Ordering::AcqRel);
             if let Some(mut snapshot) = self.snapshot.get().cloned() {
                 snapshot.status = "Reward delivered to your inventory.".to_string();
+                snapshot.action_mode = GoldEaterActionMode::Success;
                 self.snapshot.replace(snapshot);
+                self.request_render();
             }
-            NATIVE_UI_COMMITS.request(UI_COMMIT_GOLD_EATER);
         }
     }
 
@@ -2076,6 +2138,7 @@ impl GoldEaterNativeRuntimeState {
             selected_index: None,
             status: "Spin to reveal the rewards.".to_string(),
             revealed: false,
+            action_mode: GoldEaterActionMode::Ready,
         }
     }
 
@@ -2110,6 +2173,7 @@ impl GoldEaterNativeRuntimeState {
             selected_index: Some(selected_index),
             status: "Wheel spinning...".to_string(),
             revealed: true,
+            action_mode: GoldEaterActionMode::Loading,
         })
     }
 
@@ -2119,6 +2183,7 @@ impl GoldEaterNativeRuntimeState {
         self.spinning.store(true, Ordering::Release);
 
         snapshot.status = "Wheel spinning...".to_string();
+        snapshot.action_mode = GoldEaterActionMode::Loading;
         self.snapshot.replace(snapshot.clone());
 
         *self.spin_animation.lock() = Some(GoldEaterSpinAnimation {
@@ -2163,18 +2228,24 @@ impl GoldEaterNativeRuntimeState {
     }
 
     fn commit_ui(&self) {
-        if self.active.load(Ordering::Acquire) {
-            if self.spin_animation_active.load(Ordering::Acquire) {
-                self.ensure_spin_timer();
-            }
+        if !self.active.load(Ordering::Acquire) {
+            self.render_pending.store(false, Ordering::Release);
+            return;
+        }
+
+        if self.spin_animation_active.load(Ordering::Acquire) {
+            self.ensure_spin_timer();
+        }
+        if self.take_render_pending() {
             if let Some(snapshot) = self.snapshot.get() {
                 self.render_snapshot(snapshot);
             }
-            self.poll_spin_animation();
         }
+        self.poll_spin_animation();
     }
 
     fn commit_close(&self) {
+        self.render_pending.store(false, Ordering::Release);
         self.stop_spin_timer();
         unsafe {
             let _ = arcane_close_gold_eater_window_for_transition();
@@ -2226,19 +2297,16 @@ impl GoldEaterNativeRuntimeState {
         };
 
         snapshot.status = "Delivering reward...".to_string();
-        if let Ok(status) = CString::new(snapshot.status.replace('\0', " ")) {
-            unsafe {
-                let _ = arcane_set_gold_eater_status(status.as_ptr());
-            }
-        }
+        snapshot.action_mode = GoldEaterActionMode::Loading;
         self.snapshot.replace(snapshot);
+        self.request_render();
 
         if let Some(gateway) = self.gateway.get() {
             if gateway.send("geclaim").is_err() {
-                self.spinning.store(false, Ordering::Release);
+                self.fail_spin("Reward delivery failed. Try again.");
             }
         } else {
-            self.spinning.store(false, Ordering::Release);
+            self.fail_spin("Reward delivery failed. Try again.");
         }
     }
 
@@ -2246,8 +2314,7 @@ impl GoldEaterNativeRuntimeState {
         unsafe {
             let _ = arcane_set_gold_eater_window_visible(1);
             let _ = arcane_set_gold_eater_spin_cost(snapshot.spin_cost);
-            let clear_mode = snapshot.revealed && !self.spinning.load(Ordering::Acquire);
-            let _ = arcane_set_gold_eater_action_mode(clear_mode as i32);
+            let _ = arcane_set_gold_eater_action_mode(snapshot.action_mode as i32);
             if !snapshot.revealed {
                 let _ = arcane_clear_gold_eater_rewards();
             }
@@ -2386,6 +2453,90 @@ fn resolve_client_preferred_va(client: &VerifiedClient, preferred_address: usize
     let preferred_base = client.manifest.fingerprint.preferred_base_address as usize;
     let rva = preferred_address.checked_sub(preferred_base)?;
     client.executable.base_address.checked_add(rva)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckedDwordPatch {
+    Updated { previous: u32 },
+    AlreadyApplied,
+}
+
+fn patch_fps_sleep_timer(client: &VerifiedClient) -> anyhow::Result<(usize, CheckedDwordPatch)> {
+    let target = client
+        .resolve_symbol(FPS_SLEEP_TIMER_SYMBOL)
+        .context("manifest is missing or could not resolve FpsSleepTimer")?;
+    let result = unsafe {
+        write_checked_dword_with_readback(
+            target,
+            &FPS_SLEEP_TIMER_STOCK_VALUES_MS,
+            FPS_SLEEP_TIMER_UNLOCKED_MS,
+        )
+    }?;
+    Ok((target, result))
+}
+
+unsafe fn write_checked_dword_with_readback(
+    address: usize,
+    expected: &[u32],
+    replacement: u32,
+) -> anyhow::Result<CheckedDwordPatch> {
+    anyhow::ensure!(address != 0, "dword patch target is null");
+    anyhow::ensure!(
+        address % align_of::<u32>() == 0,
+        "dword patch target 0x{address:08X} is not {}-byte aligned",
+        align_of::<u32>()
+    );
+
+    let mut old_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            address as *const _,
+            size_of::<u32>(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old_protect,
+        )
+    } == 0
+    {
+        let error = std::io::Error::last_os_error();
+        anyhow::bail!("VirtualProtect dword target 0x{address:08X} failed: {error}");
+    }
+
+    let patch_result: anyhow::Result<CheckedDwordPatch> = (|| {
+        let current = unsafe { std::ptr::read_volatile(address as *const u32) };
+        if current == replacement {
+            return Ok(CheckedDwordPatch::AlreadyApplied);
+        }
+        anyhow::ensure!(
+            expected.contains(&current),
+            "dword target 0x{address:08X} expected one of {expected:?}, found {current}"
+        );
+
+        unsafe {
+            std::ptr::write_volatile(address as *mut u32, replacement);
+        }
+        let readback = unsafe { std::ptr::read_volatile(address as *const u32) };
+        anyhow::ensure!(
+            readback == replacement,
+            "dword target 0x{address:08X} readback expected {replacement}, found {readback}"
+        );
+        Ok(CheckedDwordPatch::Updated { previous: current })
+    })();
+
+    let mut restore_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            address as *const _,
+            size_of::<u32>(),
+            old_protect,
+            &mut restore_protect,
+        )
+    } == 0
+    {
+        let error = std::io::Error::last_os_error();
+        anyhow::bail!("restoring dword target protection at 0x{address:08X} failed: {error}");
+    }
+
+    patch_result
 }
 
 fn build_ftpt_static_max_suffix_patch(
@@ -3392,7 +3543,7 @@ unsafe extern "C" {
     fn arcane_set_gold_eater_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
-    fn arcane_set_gold_eater_action_mode(clear_mode: i32) -> i32;
+    fn arcane_set_gold_eater_action_mode(action_mode: i32) -> i32;
     fn arcane_set_gold_eater_visual_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_map_boss_widget_text(text: *const c_char, visible: i32) -> i32;
     fn arcane_hide_map_boss_widget() -> i32;
@@ -3484,6 +3635,9 @@ unsafe extern "C" {
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_fairy_visual_setup_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_dragon_fairy_solid_render_hook(
+        target: *mut c_void,
+    ) -> *mut ArcaneJumpHookHandle;
+    fn arcane_install_client_connection_close_hook(
         target: *mut c_void,
     ) -> *mut ArcaneJumpHookHandle;
     fn arcane_install_motion_dispatch_hook(target: *mut c_void) -> *mut ArcaneJumpHookHandle;
@@ -3690,6 +3844,14 @@ impl InstalledJumpHook {
         let handle = unsafe { arcane_install_dragon_fairy_solid_render_hook(target) };
         let handle = NonNull::new(handle).with_context(|| {
             format!("failed installing dragon fairy solid render hook at {target:p}")
+        })?;
+        Ok(Self { handle })
+    }
+
+    unsafe fn install_client_connection_close(target: *mut c_void) -> anyhow::Result<Self> {
+        let handle = unsafe { arcane_install_client_connection_close_hook(target) };
+        let handle = NonNull::new(handle).with_context(|| {
+            format!("failed installing client connection-close hook at {target:p}")
         })?;
         Ok(Self { handle })
     }
@@ -4004,6 +4166,7 @@ fn player_reputation_icon_draw_setup_hooks() -> [(&'static str, *const c_void, u
 struct NativeHooks {
     _packet_send: Option<InstalledTrampoline>,
     _packet_recv: Option<InstalledTrampoline>,
+    _client_connection_close: Option<InstalledJumpHook>,
     _battle_pass_render: Option<InstalledJumpHook>,
     _role_rendering_hooks: InstalledTrampolineGroup,
     _nscli_capture: Option<InstalledJumpHook>,
@@ -4179,6 +4342,7 @@ fn apply_native_ui_commits(bits: u64) {
         GOLD_EATER_NATIVE_RUNTIME.commit_close();
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();
         RAID_BOX_DROP_NATIVE_RUNTIME.commit_close();
+        commit_pending_native_generation_invalidation();
         return;
     }
 
@@ -4433,6 +4597,7 @@ impl ArcaneHost {
             self.log_phase_error("free phase failed", &error);
             return;
         }
+        self.apply_post_init_fps_unlock();
         self.enqueue_or_buffer(QueuedEvent::Lifecycle(LifecycleEvent::FreeNostaleSplash));
         self.enqueue_runtime_ready_if_possible();
     }
@@ -4695,6 +4860,7 @@ impl ArcaneHost {
         );
         NATIVE_SCREEN_GENERATION.store(0, Ordering::Release);
         NATIVE_WORLD_GENERATION.store(0, Ordering::Release);
+        NATIVE_PENDING_GENERATION_INVALIDATION.store(0, Ordering::Release);
         crash_report::set_generations(0, 0);
         crash_report::clear_hook_activity();
         let executable_hash =
@@ -4889,6 +5055,38 @@ impl ArcaneHost {
 
         bootstrap_log!(&bootstrap_log_path, "show phase prepared");
         Ok(())
+    }
+
+    fn apply_post_init_fps_unlock(&self) {
+        let bootstrap = {
+            let state = self.state.lock().expect("host mutex poisoned");
+            state.bootstrap.clone()
+        };
+        let Some(bootstrap) = bootstrap else {
+            return;
+        };
+
+        match patch_fps_sleep_timer(bootstrap.verified_client.as_ref()) {
+            Ok((target, CheckedDwordPatch::Updated { previous })) => {
+                let message = format!(
+                    "post-init FPS sleep timer unlocked at 0x{target:08X}: {previous}ms -> {FPS_SLEEP_TIMER_UNLOCKED_MS}ms"
+                );
+                bootstrap_log!(&bootstrap.bootstrap_log_path, &message);
+                log::info!("{message}");
+            }
+            Ok((target, CheckedDwordPatch::AlreadyApplied)) => {
+                let message = format!(
+                    "post-init FPS sleep timer already unlocked at 0x{target:08X}: {FPS_SLEEP_TIMER_UNLOCKED_MS}ms"
+                );
+                bootstrap_log!(&bootstrap.bootstrap_log_path, &message);
+                log::info!("{message}");
+            }
+            Err(error) => {
+                let message = format!("post-init FPS sleep timer unlock failed: {error:#}");
+                bootstrap_log!(&bootstrap.bootstrap_log_path, &message);
+                log::warn!("{message}");
+            }
+        }
     }
 
     fn complete_free_phase(&self) -> anyhow::Result<()> {
@@ -5897,6 +6095,22 @@ fn install_native_hooks(
         (None, None)
     };
 
+    let client_connection_close = if install_packet_hooks {
+        let target = client
+            .resolve_symbol("WinsockClose")
+            .context("manifest is missing WinsockClose")?;
+        Some(
+            unsafe {
+                InstalledJumpHook::install_client_connection_close(target as *mut c_void)
+            }
+            .with_context(|| {
+                format!("failed installing client connection-close hook at 0x{target:08X}")
+            })?,
+        )
+    } else {
+        None
+    };
+
     let nscli_capture = if install_nscli_capture {
         let nscli_data_nos = decode_runtime_symbol_name(SYMBOL_NSCLI_DATA_NOS);
         let target = client
@@ -6551,6 +6765,7 @@ fn install_native_hooks(
     Ok(NativeHooks {
         _packet_send: packet_send,
         _packet_recv: packet_recv,
+        _client_connection_close: client_connection_close,
         _battle_pass_render: battle_pass_render,
         _role_rendering_hooks: role_rendering_hooks,
         _nscli_capture: nscli_capture,
@@ -7044,6 +7259,10 @@ fn packet_closes_native_windows(direction: PacketDirection, packet: &str) -> boo
     }
 }
 
+fn packet_requests_channel_change(direction: PacketDirection, packet: &str) -> bool {
+    matches!(direction, PacketDirection::Sent) && packet_has_header(packet, "arc_ch")
+}
+
 fn packet_clears_map_boss_widget(direction: PacketDirection, packet: &str) -> bool {
     if !matches!(direction, PacketDirection::Received) {
         return false;
@@ -7072,22 +7291,11 @@ fn advance_native_generation(generation: &AtomicU32) -> u32 {
     previous.wrapping_add(1).max(1)
 }
 
-fn invalidate_native_generations_for_packet(direction: PacketDirection, packet: &str) {
-    let screen_transition = packet_closes_native_windows(direction, packet);
-    let world_transition = screen_transition
-        || (matches!(direction, PacketDirection::Received)
-            && (packet_has_header(packet, "at")
-                || packet_has_header(packet, "c_map")
-                || packet_has_header(packet, "mapclear")
-                || packet_has_header(packet, "mapout")));
-    if !screen_transition && !world_transition {
-        return;
-    }
-
-    if screen_transition || world_transition {
+fn apply_native_generation_invalidation(flags: u32) {
+    if (flags & NATIVE_INVALIDATE_SCREEN) != 0 {
         advance_native_generation(&NATIVE_SCREEN_GENERATION);
     }
-    if world_transition {
+    if (flags & NATIVE_INVALIDATE_WORLD) != 0 {
         advance_native_generation(&NATIVE_WORLD_GENERATION);
     }
 
@@ -7100,16 +7308,90 @@ fn invalidate_native_generations_for_packet(direction: PacketDirection, packet: 
     }
 }
 
+fn commit_pending_native_generation_invalidation() {
+    let flags = NATIVE_PENDING_GENERATION_INVALIDATION.swap(0, Ordering::AcqRel);
+    if flags != 0 {
+        apply_native_generation_invalidation(flags);
+    }
+}
+
+fn invalidate_native_generations_for_packet(direction: PacketDirection, packet: &str) {
+    let screen_transition = packet_closes_native_windows(direction, packet);
+    let world_transition = screen_transition
+        || (matches!(direction, PacketDirection::Received)
+            && (packet_has_header(packet, "at")
+                || packet_has_header(packet, "c_map")
+                || packet_has_header(packet, "mapclear")
+                || packet_has_header(packet, "mapout")));
+    if !screen_transition && !world_transition {
+        return;
+    }
+
+    if screen_transition {
+        // Screen transitions are staged atomically by close_native_windows_for_screen_packet.
+        // Advancing here would invalidate the cached window leases before their UI-thread close.
+        return;
+    }
+
+    apply_native_generation_invalidation(NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD);
+}
+
 fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
     if !packet_closes_native_windows(direction, packet) {
         return;
     }
 
+    close_native_windows_for_confirmed_screen_exit();
+}
+
+fn close_native_windows_for_confirmed_screen_exit() {
     COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();
     STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();
     GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+    RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();
+    // All window state is now staged. The close commit consumes the still-live leases first,
+    // then advances both generations before it returns to the client transition handler.
+    NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or(
+        NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD,
+        Ordering::AcqRel,
+    );
     NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS);
+
+    dispatch_native_close_commit();
+}
+
+fn close_native_windows_for_channel_change_request(direction: PacketDirection, packet: &str) {
+    if !packet_requests_channel_change(direction, packet) {
+        return;
+    }
+
+    // arc_ch is emitted by the channel selector at click time, before the server-side redirect.
+    // Hide immediately, but keep generations valid until the confirmed screen transition so a
+    // rejected request can safely return to the current world and reopen its native windows.
+    COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();
+    STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();
+    GOLD_EATER_NATIVE_RUNTIME.close_for_channel_change_request();
+    MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
+    RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();
+    NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS);
+
+    dispatch_native_close_commit();
+}
+
+fn dispatch_native_close_commit() {
+    let ui_thread_id = WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire);
+    if ui_thread_id == 0 {
+        return;
+    }
+
+    if unsafe { GetCurrentThreadId() } == ui_thread_id {
+        apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(ui_thread_id));
+    } else {
+        unsafe {
+            let _ = PostThreadMessageW(ui_thread_id, WM_NULL, 0, 0);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7660,14 +7942,21 @@ pub extern "C" fn arcane_on_target_apply(visual_type: i32, entity_id: i32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_on_client_connection_closing() {
+    close_native_windows_for_confirmed_screen_exit();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
     let sent_header = unsafe { packet_header_bytes(packet) };
     let closes_native_windows = sent_header.is_some_and(|header| header == b"NoS0577");
+    let requests_channel_change = sent_header.is_some_and(|header| header == b"arc_ch");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
-    if !closes_native_windows && !should_capture {
+    if !closes_native_windows && !requests_channel_change && !should_capture {
         return;
     }
     if let Some(packet) = c_string(packet) {
+        close_native_windows_for_channel_change_request(PacketDirection::Sent, packet.as_str());
         invalidate_native_generations_for_packet(PacketDirection::Sent, packet.as_str());
         close_native_windows_for_screen_packet(PacketDirection::Sent, packet.as_str());
         if should_capture {
@@ -12150,6 +12439,213 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn fps_sleep_timer_manifest_and_bootstrap_keep_the_global_unlock() {
+        let manifest =
+            ClientManifest::from_toml_str(include_str!("../../../manifests/client.toml"))
+                .expect("client manifest should parse");
+        let symbol = manifest
+            .symbol(FPS_SLEEP_TIMER_SYMBOL)
+            .expect("client manifest must expose FpsSleepTimer");
+        assert_eq!(
+            symbol.deref_depth, 1,
+            "FpsSleepTimer must dereference its instruction operand once to reach the timer dword"
+        );
+
+        let production_source = production_lib_source();
+        assert!(
+            production_source.contains(".resolve_symbol(FPS_SLEEP_TIMER_SYMBOL)")
+                && production_source
+                    .contains("patch_fps_sleep_timer(bootstrap.verified_client.as_ref())"),
+            "verified-client bootstrap must consume the manifest-backed FPS timer symbol"
+        );
+        assert!(
+            production_source.contains("write_checked_dword_with_readback(")
+                && production_source.contains("FPS_SLEEP_TIMER_STOCK_VALUES_MS")
+                && production_source.contains("FPS_SLEEP_TIMER_UNLOCKED_MS"),
+            "FPS unlock must use the checked VirtualProtect/write/readback path"
+        );
+    }
+
+    #[test]
+    fn fps_sleep_timer_unlock_runs_only_from_the_real_post_init_callback() {
+        let production_source = production_lib_source();
+        let show_callback = production_source
+            .split("fn on_show_nostale_splash(&self)")
+            .nth(1)
+            .and_then(|tail| tail.split("fn on_free_nostale_splash(&self)").next())
+            .expect("show splash callback should exist");
+        let free_callback = production_source
+            .split("fn on_free_nostale_splash(&self)")
+            .nth(1)
+            .and_then(|tail| tail.split("fn forward_packet(").next())
+            .expect("free splash callback should exist");
+        let show_phase = production_source
+            .split("fn prepare_show_phase(&self)")
+            .nth(1)
+            .and_then(|tail| tail.split("fn apply_post_init_fps_unlock(&self)").next())
+            .expect("show preparation should exist");
+
+        assert!(!show_callback.contains("apply_post_init_fps_unlock"));
+        assert!(!show_phase.contains("patch_fps_sleep_timer"));
+        assert!(
+            free_callback.contains("self.apply_post_init_fps_unlock();"),
+            "the client initializes its configured frame interval after show, so the unlock belongs in the actual free/post-init callback"
+        );
+    }
+
+    #[test]
+    fn checked_dword_patch_accepts_stock_timer_set_and_rejects_unknown_values() {
+        for stock_value in FPS_SLEEP_TIMER_STOCK_VALUES_MS {
+            let mut value = stock_value;
+            let address = (&mut value as *mut u32) as usize;
+
+            assert_eq!(
+                unsafe {
+                    write_checked_dword_with_readback(
+                        address,
+                        &FPS_SLEEP_TIMER_STOCK_VALUES_MS,
+                        FPS_SLEEP_TIMER_UNLOCKED_MS,
+                    )
+                }
+                .expect("verified stock dword should patch"),
+                CheckedDwordPatch::Updated {
+                    previous: stock_value
+                }
+            );
+            assert_eq!(value, FPS_SLEEP_TIMER_UNLOCKED_MS);
+        }
+
+        let mut value = FPS_SLEEP_TIMER_UNLOCKED_MS;
+        let address = (&mut value as *mut u32) as usize;
+        assert_eq!(
+            unsafe {
+                write_checked_dword_with_readback(
+                    address,
+                    &FPS_SLEEP_TIMER_STOCK_VALUES_MS,
+                    FPS_SLEEP_TIMER_UNLOCKED_MS,
+                )
+            }
+            .expect("unlocked dword should be idempotent"),
+            CheckedDwordPatch::AlreadyApplied
+        );
+
+        value = 5;
+        assert!(
+            unsafe {
+                write_checked_dword_with_readback(
+                    address,
+                    &FPS_SLEEP_TIMER_STOCK_VALUES_MS,
+                    FPS_SLEEP_TIMER_UNLOCKED_MS,
+                )
+            }
+            .is_err(),
+            "an unexpected runtime value must not be overwritten"
+        );
+        assert_eq!(value, 5);
+    }
+
+    #[test]
+    fn gold_eater_action_modes_match_the_native_bridge_contract() {
+        assert_eq!(GoldEaterActionMode::Ready as i32, 0);
+        assert_eq!(GoldEaterActionMode::Loading as i32, 1);
+        assert_eq!(GoldEaterActionMode::Success as i32, 2);
+        assert_eq!(GoldEaterActionMode::Error as i32, 3);
+    }
+
+    #[test]
+    fn gold_eater_render_gate_tracks_packet_phases_and_clears_on_lifecycle_reset() {
+        let runtime = GoldEaterNativeRuntimeState::default();
+        assert!(!runtime.take_render_pending());
+
+        runtime.handle_recv_packet("gest 250");
+        assert!(runtime.take_render_pending());
+        assert!(!runtime.take_render_pending(), "the dirty edge is one-shot");
+        assert_eq!(
+            runtime
+                .snapshot
+                .get()
+                .expect("gest should publish a snapshot")
+                .action_mode,
+            GoldEaterActionMode::Ready
+        );
+
+        runtime.spinning.store(true, Ordering::Release);
+        runtime.handle_recv_packet("geres 0 250 1 101 2 3");
+        assert!(runtime.take_render_pending());
+        assert_eq!(
+            runtime
+                .snapshot
+                .get()
+                .expect("geres should publish a snapshot")
+                .action_mode,
+            GoldEaterActionMode::Loading
+        );
+
+        runtime.handle_recv_packet("gefin");
+        assert!(runtime.take_render_pending());
+        assert_eq!(
+            runtime
+                .snapshot
+                .get()
+                .expect("gefin should preserve the result snapshot")
+                .action_mode,
+            GoldEaterActionMode::Success
+        );
+
+        runtime.mark_render_pending();
+        runtime.clear();
+        assert!(
+            !runtime.take_render_pending(),
+            "runtime lifecycle reset must discard stale render work"
+        );
+    }
+
+    #[test]
+    fn gold_eater_snapshot_render_is_edge_triggered_before_native_calls() {
+        let production_source = production_lib_source();
+        let runtime = production_source
+            .split("impl GoldEaterNativeRuntimeState")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("#[derive(Default)]\nstruct FtptGaugeTextNativeRuntimeState")
+                    .next()
+            })
+            .expect("Fortuna runtime implementation should exist");
+        let commit = runtime
+            .split("fn commit_ui(&self)")
+            .nth(1)
+            .and_then(|tail| tail.split("fn commit_close(&self)").next())
+            .expect("Fortuna UI commit method should exist");
+        let take_position = commit
+            .find("self.take_render_pending()")
+            .expect("Fortuna commit must consume its dirty edge");
+        let render_position = commit
+            .find("self.render_snapshot(snapshot)")
+            .expect("Fortuna commit must render a published snapshot");
+
+        assert!(
+            take_position < render_position,
+            "dirty state must be cleared before native rendering can re-enter the message hook"
+        );
+        assert_eq!(
+            runtime.matches("self.render_snapshot(").count(),
+            1,
+            "all full Fortuna snapshot renders must drain through the guarded UI commit"
+        );
+        assert!(
+            commit.contains("self.poll_spin_animation();"),
+            "UI messages must keep polling the timer-driven selector animation without a dirty snapshot"
+        );
+        assert!(
+            runtime
+                .matches("self.render_pending.store(false, Ordering::Release);")
+                .count()
+                >= 5,
+            "replace, clear, close, inactive commit, and transition cleanup must discard stale dirty work"
+        );
+    }
+
+    #[test]
     fn gold_eater_bridge_does_not_use_stock_modal_ui_state() {
         let bridge = include_str!("../native/bridge.c");
 
@@ -12226,12 +12722,36 @@ preferred_base_address = 0x00400000
     fn gold_eater_bridge_uses_native_form_button_modal_input_and_draggable_game_header() {
         let bridge = include_str!("../native/bridge.c");
         let production_source = production_lib_source();
+        let create_window = bridge
+            .split("static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void arcane_status_timer_configure_close_button")
+                    .next()
+            })
+            .expect("Fortuna window constructor should exist");
+        let action_style = bridge
+            .split("static void arcane_gold_eater_style_action_button")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void arcane_gold_eater_configure_spin_button")
+                    .next()
+            })
+            .expect("Fortuna action-button style function should exist");
+        let visibility = bridge
+            .split("__declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("__declspec(dllexport) int arcane_hide_existing_gold_eater_window")
+                    .next()
+            })
+            .expect("Fortuna visibility function should exist");
 
         for expected in [
             "ARCANE_TEW_CUSTOM_FORM_CLASS_RVA 0x0009EAA4u",
             "ARCANE_TEW_CUSTOM_FORM_CTOR_RVA 0x000A657Cu",
-            "ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA 0x0009E614u",
-            "ARCANE_TEW_CUSTOM_BUTTON_CTOR_RVA 0x000A5380u",
+            "ARCANE_TEW_TEXT_BUTTON_CLASS_RVA 0x0009E704u",
+            "ARCANE_TEW_TEXT_BUTTON_CTOR_RVA 0x000A5560u",
             "ARCANE_TEW_FORM_ENABLE_MOVE_RVA 0x000A65F4u",
             "ARCANE_TEW_FORM_SHOW_MODAL_COVER_RVA 0x000A6D1Cu",
             "ARCANE_TEW_FORM_SET_VISIBLE_RVA 0x000A6DE8u",
@@ -12251,6 +12771,44 @@ preferred_base_address = 0x00400000
                 "Fortuna wheel bridge is missing expected native UI marker: {expected}"
             );
         }
+        assert!(
+            create_window.contains("ARCANE_TEW_TEXT_BUTTON_CLASS_RVA")
+                && create_window.contains("ARCANE_TEW_TEXT_BUTTON_CTOR_RVA")
+                && !create_window.contains("ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA")
+                && !create_window.contains("ARCANE_TEW_CUSTOM_BUTTON_CTOR_RVA"),
+            "Fortuna must construct a visible native text CTA instead of the old invisible custom-button hotspot"
+        );
+        for expected in ["\"SPIN\"", "\"SPINNING...\"", "\"CLEAR\"", "\"TRY AGAIN\""] {
+            assert!(
+                action_style.contains(expected),
+                "Fortuna action state is missing button copy {expected}"
+            );
+        }
+        for expected in [
+            "ARCANE_GOLD_EATER_ACTION_MODE_READY 0",
+            "ARCANE_GOLD_EATER_ACTION_MODE_SPINNING 1",
+            "ARCANE_GOLD_EATER_ACTION_MODE_CLEAR 2",
+            "ARCANE_GOLD_EATER_ACTION_MODE_ERROR 3",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "Fortuna action ABI is missing marker {expected}"
+            );
+        }
+        let edge_position = visibility
+            .find("if (!gold_eater_window_was_visible)")
+            .expect("Fortuna visibility must detect the hidden-to-visible edge");
+        let show_position = visibility
+            .find("arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);")
+            .expect("Fortuna must show its native modal cover on first display");
+        assert!(
+            edge_position < show_position
+                && visibility
+                    .matches("arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);")
+                    .count()
+                    == 1,
+            "modal cover display must happen exactly once inside the hidden-to-visible edge"
+        );
 
         assert!(
             !production_source.contains("arcane_handle_gold_eater_window_mouse_message"),
@@ -12319,7 +12877,7 @@ preferred_base_address = 0x00400000
         assert!(
             gold_eater_runtime
                 .contains("arcane_set_gold_eater_visual_highlight_index(selector_index as u32)"),
-            "spin animation must move only the blue selector highlight",
+            "spin animation must move only the muted-gold reel selector",
         );
         assert!(
             !gold_eater_runtime.contains("arcane_set_gold_eater_wheel_visual_offset"),
@@ -12332,20 +12890,121 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn gold_eater_spin_cost_label_is_centered_and_white() {
+    fn gold_eater_window_uses_compact_reel_hierarchy() {
         let bridge = include_str!("../native/bridge.c");
-        let cost_label = bridge
+        let create_window = bridge
+            .split("static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void arcane_status_timer_configure_close_button")
+                    .next()
+            })
+            .expect("Fortuna window constructor should exist");
+        let cost_label = create_window
             .split("g_gold_eater_cost_label = arcane_community_quest_create_label(")
             .nth(1)
-            .and_then(|tail| tail.split("g_gold_eater_wheel_base_panel").next())
+            .and_then(|tail| {
+                tail.split("arcane_gold_eater_style_info_label(g_gold_eater_cost_label);")
+                    .next()
+            })
             .expect("cost label creation should exist");
+        let status_label = create_window
+            .split("g_gold_eater_status_label = arcane_community_quest_create_label(")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("arcane_gold_eater_style_info_label(g_gold_eater_status_label);")
+                    .next()
+            })
+            .expect("status label creation should exist");
 
         assert!(
-            cost_label.contains("ARCANE_GOLD_EATER_WHEEL_LEFT,")
-                && cost_label
-                    .contains("ARCANE_GOLD_EATER_WHEEL_LEFT + ARCANE_GOLD_EATER_WHEEL_SIZE,")
-                && cost_label.contains("0xFFFFFFFFu,"),
-            "spin cost label must be centered over the wheel area and rendered white",
+            bridge.contains("ARCANE_GOLD_EATER_WINDOW_WIDTH 560")
+                && bridge.contains("ARCANE_GOLD_EATER_WINDOW_HEIGHT 220"),
+            "Fortuna must remain a compact 560x220 native component"
+        );
+        assert!(
+            cost_label.contains("16,\n        11,\n        220,\n        32,")
+                && cost_label.contains("ARCANE_GOLD_EATER_COST_TEXT_COLOR"),
+            "cost belongs in the warm-gold left side of the information row"
+        );
+        assert!(
+            status_label.contains("226,\n        11,\n        528,\n        32,")
+                && status_label.contains("ARCANE_GOLD_EATER_STATUS_TEXT_COLOR"),
+            "status belongs in the wider muted right side of the information row"
+        );
+        assert_eq!(
+            create_window
+                .matches("arcane_gold_eater_style_info_label(")
+                .count(),
+            2,
+            "cost and status labels must share the restrained native text treatment"
+        );
+        for left in (30..=480).step_by(50) {
+            assert!(
+                bridge.contains(&format!("{{{left}, 55}}")),
+                "horizontal reel is missing the fixed reward coordinate at x={left}"
+            );
+        }
+    }
+
+    #[test]
+    fn gold_eater_reel_uses_one_selector_no_bitmap_assets_and_full_lease_cleanup() {
+        let bridge = include_str!("../native/bridge.c");
+        let selector = bridge
+            .split("static void arcane_gold_eater_set_wheel_highlight(uint32_t selected_index)")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static void arcane_gold_eater_set_reward_highlight")
+                    .next()
+            })
+            .expect("Fortuna selector helper should exist");
+        let visual_offset = bridge
+            .split("static void arcane_gold_eater_set_visual_offset(uint32_t offset)")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("static uintptr_t arcane_create_gold_eater_window")
+                    .next()
+            })
+            .expect("Fortuna compatibility offset helper should exist");
+        let cache_clear = bridge
+            .split("static void arcane_gold_eater_clear_cached_window(void)")
+            .nth(2)
+            .and_then(|tail| {
+                tail.split("static int __cdecl arcane_gold_eater_native_window_is_visible")
+                    .next()
+            })
+            .expect("Fortuna cache cleanup should exist");
+
+        assert!(
+            selector.contains("g_gold_eater_selector_panel")
+                && selector.contains("arcane_community_quest_set_bounds("),
+            "the animation must move one selector panel across the fixed reel"
+        );
+        assert!(
+            !visual_offset.contains("arcane_community_quest_set_bounds(")
+                && !visual_offset.contains("arcane_gold_eater_position_reward_slot"),
+            "reward item widgets must stay stationary while the selector moves"
+        );
+        for removed in [
+            "ARCANE_GOLD_EATER_WHEEL_SHEET",
+            "ARCANE_GOLD_EATER_WHEEL_CLEAR_SHEET",
+            "ARCANE_GOLD_EATER_WHEEL_HIGHLIGHT_SHEET_BASE",
+            "arcane_gold_eater_apply_image_panel",
+            "arcane_gold_eater_create_image_panel",
+        ] {
+            assert!(
+                !bridge.contains(removed),
+                "Fortuna must not depend on obsolete circular-wheel bitmap path {removed}"
+            );
+        }
+        assert!(
+            cache_clear.contains("arcane_native_lease_array_clear(")
+                && cache_clear.contains("g_gold_eater_reel_cell_panel_leases.objects")
+                && cache_clear.contains("g_gold_eater_reel_cell_panel_leases.leases")
+                && cache_clear.contains("ARCANE_GOLD_EATER_REWARD_COUNT")
+                && !cache_clear.contains("memset(g_gold_eater_reel_cell_panels")
+                && !cache_clear.contains("memset(g_gold_eater_wheel_highlight_panels"),
+            "all ten reel-cell leases must be cleared explicitly, never with pointer-sized memset"
         );
     }
 

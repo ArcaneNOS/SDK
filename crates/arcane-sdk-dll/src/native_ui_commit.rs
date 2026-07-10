@@ -145,12 +145,193 @@ mod tests {
             .expect("native generation invalidation function should exist");
 
         assert!(
-            body.contains("if screen_transition || world_transition"),
+            body.contains(
+                "apply_native_generation_invalidation(NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD)"
+            ),
             "map transitions rebuild native UI trees and must invalidate screen-scoped widget leases"
         );
         assert!(
-            body.contains("advance_native_generation(&NATIVE_WORLD_GENERATION)"),
+            extract_function_body(source, "fn apply_native_generation_invalidation").is_some_and(
+                |body| { body.contains("advance_native_generation(&NATIVE_WORLD_GENERATION)") }
+            ),
             "map transitions must invalidate world-scoped entity leases"
+        );
+    }
+
+    #[test]
+    fn screen_transition_closes_native_windows_before_invalidating_widget_leases() {
+        let source = include_str!("lib.rs");
+        let invalidate =
+            extract_function_body(source, "fn invalidate_native_generations_for_packet")
+                .expect("native generation invalidation function should exist");
+        let close = extract_function_body(
+            source,
+            "fn close_native_windows_for_confirmed_screen_exit",
+        )
+        .expect("confirmed native screen-close transaction should exist");
+        let dispatch = extract_function_body(source, "fn dispatch_native_close_commit")
+            .expect("native close dispatcher should exist");
+        let commit = extract_function_body(source, "fn apply_native_ui_commits")
+            .expect("native UI commit function should exist");
+
+        let screen_branch_position = invalidate
+            .find("if screen_transition {")
+            .expect("screen transitions must have a deferred invalidation branch");
+        let return_position = invalidate[screen_branch_position..]
+            .find("return;")
+            .map(|offset| screen_branch_position + offset)
+            .expect("the screen-transition branch must return without invalidating live leases");
+        let immediate_position = invalidate
+            .find("apply_native_generation_invalidation(")
+            .expect("world-only transitions must still invalidate immediately");
+        assert!(
+            screen_branch_position < return_position && return_position < immediate_position,
+            "screen transitions must leave live leases intact until the UI close commit"
+        );
+        assert!(
+            !invalidate.contains("NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or"),
+            "screen generation staging belongs with the complete window-state close transaction"
+        );
+
+        let generation_stage_position = close
+            .find("NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or")
+            .expect("screen close must stage generation invalidation");
+        for state_stage in [
+            "COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();",
+            "STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();",
+            "GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();",
+            "MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();",
+            "RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();",
+        ] {
+            let state_position = close
+                .find(state_stage)
+                .unwrap_or_else(|| panic!("screen close is missing state stage {state_stage}"));
+            assert!(
+                state_position < generation_stage_position,
+                "{state_stage} must finish before a close commit can invalidate leases"
+            );
+        }
+
+        let generation_commit_position = commit
+            .find("commit_pending_native_generation_invalidation();")
+            .expect("close commits must finish pending generation invalidation");
+        for window_close in [
+            "COMMUNITY_QUEST_NATIVE_RUNTIME.commit_close();",
+            "STATUS_TIMER_NATIVE_RUNTIME.commit_close();",
+            "TITLE_FAVORITE_NATIVE_RUNTIME.commit_close();",
+            "GOLD_EATER_NATIVE_RUNTIME.commit_close();",
+            "MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();",
+            "RAID_BOX_DROP_NATIVE_RUNTIME.commit_close();",
+        ] {
+            let close_position = commit
+                .find(window_close)
+                .unwrap_or_else(|| panic!("transition commit is missing {window_close}"));
+            assert!(
+                close_position < generation_commit_position,
+                "{window_close} must run before native leases are invalidated"
+            );
+        }
+
+        assert!(
+            dispatch.contains("GetCurrentThreadId()")
+                && dispatch.contains(
+                    "apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(ui_thread_id))"
+                )
+                && dispatch.contains("PostThreadMessageW(ui_thread_id, WM_NULL, 0, 0)"),
+            "screen exit must clear every top-level window and synchronously close on the UI thread"
+        );
+    }
+
+    #[test]
+    fn stock_logout_confirmation_closes_overlays_at_connection_shutdown_entry() {
+        let source = include_str!("lib.rs");
+        let bridge = include_str!("../native/bridge.c");
+        let manifest = include_str!("../../../manifests/client.toml");
+        let callback = extract_function_body(
+            source,
+            "pub extern \"C\" fn arcane_on_client_connection_closing",
+        )
+        .expect("connection-close callback should exist");
+        let hook = extract_function_body(
+            bridge,
+            "__declspec(naked) void arcane_client_connection_close_hook(void)",
+        )
+        .expect("connection-close native hook should exist");
+        let installer = extract_function_body(
+            bridge,
+            "ArcaneJumpHookHandle* arcane_install_client_connection_close_hook",
+        )
+        .expect("connection-close hook installer should exist");
+
+        assert!(
+            callback.contains("close_native_windows_for_confirmed_screen_exit();"),
+            "stock logout confirmation must use the complete safe screen-exit transaction"
+        );
+        let callback_position = hook
+            .find("call arcane_on_client_connection_closing")
+            .expect("native hook must notify Rust before the connection closes");
+        let stock_position = hook
+            .find("mov byte ptr [ebx + 0x4334], 0")
+            .expect("native hook must replay the overwritten connection-state write");
+        assert!(
+            callback_position < stock_position
+                && hook.contains("jmp dword ptr [g_client_connection_close_continue]"),
+            "overlays must close before the stock connection shutdown prologue resumes"
+        );
+        assert!(
+            installer.contains("code[0] != 0x53")
+                && installer.contains("code[9] != 0x00")
+                && installer.contains(
+                    "arcane_install_jump_hook(target, arcane_client_connection_close_hook, 10)"
+                ),
+            "the hook must reject an unknown client prologue and overwrite exactly 10 bytes"
+        );
+        assert!(
+            manifest.contains("[symbols.WinsockClose]")
+                && manifest.contains("resolved_va = 0x004DAD10")
+                && manifest.contains("expected_bytes = \"538BD8C6833443000000\"")
+                && source.contains("resolve_symbol(\"WinsockClose\")"),
+            "the verified logout shutdown entry must be declared and installed"
+        );
+    }
+
+    #[test]
+    fn channel_change_click_precloses_windows_without_invalidating_live_leases() {
+        let source = include_str!("lib.rs");
+        let capture =
+            extract_function_body(source, "pub extern \"C\" fn arcane_capture_sent_packet")
+                .expect("sent-packet capture should exist");
+        let close =
+            extract_function_body(source, "fn close_native_windows_for_channel_change_request")
+                .expect("channel-change pre-close should exist");
+        let gold_close =
+            extract_function_body(source, "fn close_for_channel_change_request(&self)")
+                .expect("Fortuna channel-change pre-close should exist");
+
+        assert!(
+            capture.contains("header == b\"arc_ch\"")
+                && capture.contains(
+                    "close_native_windows_for_channel_change_request(PacketDirection::Sent, packet.as_str())"
+                ),
+            "the outbound arc_ch click packet must bypass capture filters and pre-close overlays"
+        );
+        for state_stage in [
+            "COMMUNITY_QUEST_NATIVE_RUNTIME.close_for_screen_exit();",
+            "STATUS_TIMER_NATIVE_RUNTIME.close_for_screen_exit();",
+            "GOLD_EATER_NATIVE_RUNTIME.close_for_channel_change_request();",
+            "MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();",
+            "RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();",
+        ] {
+            assert!(
+                close.contains(state_stage),
+                "channel-change pre-close is missing {state_stage}"
+            );
+        }
+        assert!(
+            close.contains("dispatch_native_close_commit();")
+                && !close.contains("NATIVE_PENDING_GENERATION_INVALIDATION")
+                && !gold_close.contains("blocked_for_screen_transition"),
+            "the click-time close must hide immediately without invalidating or blocking live-world leases"
         );
     }
 }
