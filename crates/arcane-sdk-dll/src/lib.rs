@@ -11177,6 +11177,21 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_reward_interaction_targets_selected_detail_slot() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(bridge.contains("ArcaneCommunityQuestDetailReward"));
+        assert!(bridge.contains("g_community_quest_detail_reward"));
+        assert!(bridge.contains("g_community_quest_selected_row"));
+        assert!(bridge.contains("arcane_community_quest_configure_detail_reward_slot"));
+        assert!(bridge.contains("arcane_community_quest_clear_detail_reward_slot"));
+        assert!(!bridge.contains(
+            "ArcaneNativeLease reward_slot;\n    ArcaneNativeLease reward_slot_data;"
+        ));
+        assert!(!bridge.contains("arcane_community_quest_stock_fallback_buff_card_id"));
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 

@@ -617,8 +617,6 @@ typedef struct ArcaneCommunityQuestRowWidgets
     ArcaneNativeLease panel;
     ArcaneNativeLease title_label;
     ArcaneNativeLease progress_label;
-    ArcaneNativeLease reward_slot;
-    ArcaneNativeLease reward_slot_data;
     char title[ARCANE_COMMUNITY_QUEST_TEXT_TITLE_CAPACITY];
     char objective[ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY];
     char progress[ARCANE_COMMUNITY_QUEST_TEXT_PROGRESS_CAPACITY];
@@ -643,6 +641,10 @@ static char g_community_quest_remaining_text[ARCANE_COMMUNITY_QUEST_TEXT_REMAINI
 static ArcaneCommunityQuestDetailReward g_community_quest_detail_reward = {0};
 
 static void arcane_community_quest_clear_reward_buff_hover_info(void);
+static void arcane_community_quest_clear_detail_reward_slot(void);
+static int arcane_community_quest_configure_detail_reward_slot(
+    uint32_t row_index,
+    uint32_t reward_buff_card_id);
 static void arcane_community_quest_refresh_navigation_style(void);
 static void arcane_community_quest_refresh_selected_detail(void);
 static uintptr_t arcane_community_quest_create_label(
@@ -7238,21 +7240,6 @@ static void arcane_community_quest_patch_custom_buff_card_info(uintptr_t card_da
     *(uint16_t*)(card_data + ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET) = 0;
 }
 
-static uint32_t arcane_community_quest_stock_fallback_buff_card_id(uint32_t buff_card_id)
-{
-    switch (buff_card_id)
-    {
-    case 5023:
-        return 360;
-    case 5024:
-        return 4267;
-    case 5025:
-        return 4265;
-    default:
-        return 0;
-    }
-}
-
 static void arcane_community_quest_release_reward_slot(uintptr_t slot_data)
 {
     uintptr_t exe_base;
@@ -7270,6 +7257,10 @@ static void arcane_community_quest_release_reward_slot(uintptr_t slot_data)
     }
 
     release_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA;
+    if (!arcane_native_pointer_is_executable(release_fn))
+    {
+        return;
+    }
     __asm
     {
         push slot_data
@@ -7278,7 +7269,7 @@ static void arcane_community_quest_release_reward_slot(uintptr_t slot_data)
     }
 }
 
-static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRowWidgets* row)
+static void arcane_community_quest_clear_detail_reward_slot(void)
 {
     uintptr_t exe_base;
     uintptr_t reward_slot;
@@ -7286,12 +7277,18 @@ static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRo
     uintptr_t slot_data;
     uint8_t* slot;
 
-    if (row == NULL || ARCANE_LEASE_OBJECT(row->reward_slot) == 0)
+    arcane_community_quest_clear_reward_buff_hover_info();
+    g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    g_community_quest_pressed_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (reward_slot == 0)
     {
+        ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) = 0;
+        g_community_quest_detail_reward.row_index = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        g_community_quest_detail_reward.reward_buff_card_id = 0;
         return;
     }
 
-    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     slot_data = *(uintptr_t*)slot;
     if (slot_data != 0)
@@ -7300,18 +7297,22 @@ static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRo
     }
 
     memset(slot, 0, 0x20);
-    ARCANE_LEASE_OBJECT(row->reward_slot_data) = 0;
-    row->reward_buff_card_id = 0;
+    ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) = 0;
+    g_community_quest_detail_reward.row_index = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    g_community_quest_detail_reward.reward_buff_card_id = 0;
 
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
     {
         set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
-        __asm
+        if (arcane_native_pointer_is_executable(set_interactive_fn))
         {
-            xor edx, edx
-            mov eax, reward_slot
-            call set_interactive_fn
+            __asm
+            {
+                xor edx, edx
+                mov eax, reward_slot
+                call set_interactive_fn
+            }
         }
     }
 
@@ -7321,8 +7322,8 @@ static void arcane_community_quest_clear_reward_buff_slot(ArcaneCommunityQuestRo
     *(uint8_t*)(reward_slot + 0x19) = 0;
 }
 
-static int arcane_community_quest_configure_reward_buff_slot(
-    ArcaneCommunityQuestRowWidgets* row,
+static int arcane_community_quest_configure_detail_reward_slot(
+    uint32_t row_index,
     uint32_t reward_buff_card_id)
 {
     uintptr_t exe_base;
@@ -7334,32 +7335,22 @@ static int arcane_community_quest_configure_reward_buff_slot(
     uintptr_t slot_data;
     uint8_t* slot;
     uint32_t slot_aux;
-    uint32_t fallback_buff_card_id;
 
-    if (row == NULL || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || reward_buff_card_id == 0)
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        g_community_quest_rows[row_index].visible == 0 ||
+        ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot) == 0 ||
+        reward_buff_card_id == 0)
     {
-        arcane_community_quest_clear_reward_buff_slot(row);
+        arcane_community_quest_clear_detail_reward_slot();
         return 0;
     }
 
-    arcane_community_quest_clear_reward_buff_slot(row);
+    arcane_community_quest_clear_detail_reward_slot();
 
     card_data = arcane_community_quest_lookup_buff_card(reward_buff_card_id);
     if (card_data == 0)
     {
-        fallback_buff_card_id = arcane_community_quest_stock_fallback_buff_card_id(reward_buff_card_id);
-        if (fallback_buff_card_id != 0)
-        {
-            card_data = arcane_community_quest_lookup_buff_card(fallback_buff_card_id);
-            if (card_data != 0)
-            {
-                reward_buff_card_id = fallback_buff_card_id;
-            }
-        }
-        if (card_data == 0)
-        {
-            return 0;
-        }
+        return 0;
     }
     arcane_community_quest_patch_custom_buff_card_info(card_data);
 
@@ -7369,20 +7360,29 @@ static int arcane_community_quest_configure_reward_buff_slot(
         return 0;
     }
 
+    if (!arcane_native_pointer_is_readable_object(
+            exe_base + ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA,
+            sizeof(uintptr_t)))
+    {
+        return 0;
+    }
     slot_context = *(uintptr_t*)(exe_base + ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA);
-    if (slot_context == 0)
+    init_slot_fn = exe_base + ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA;
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    if (slot_context == 0 ||
+        !arcane_native_pointer_is_executable(init_slot_fn) ||
+        !arcane_native_pointer_is_executable(set_interactive_fn))
     {
         return 0;
     }
 
-    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
     slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     *(uint32_t*)(reward_slot + 0x60) = 0;
     *(uint8_t*)(reward_slot + 0xB4) = 9;
     *(uint16_t*)(reward_slot + 0xB6) = 0;
     *(uint16_t*)(reward_slot + 0xB8) = *(uint16_t*)card_data;
 
-    init_slot_fn = exe_base + ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA;
     slot_aux = *(uint16_t*)(card_data + 0xB0);
     __asm
     {
@@ -7404,7 +7404,6 @@ static int arcane_community_quest_configure_reward_buff_slot(
     *(uint32_t*)(reward_slot + 0x41) = 0xFFFFFFFFu;
     *(uint32_t*)(reward_slot + 0xC0) = *(uint32_t*)(reward_slot + 0xBC);
 
-    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
     __asm
     {
         mov edx, 1
@@ -7412,8 +7411,9 @@ static int arcane_community_quest_configure_reward_buff_slot(
         call set_interactive_fn
     }
 
-    ARCANE_LEASE_OBJECT(row->reward_slot_data) = slot_data;
-    row->reward_buff_card_id = reward_buff_card_id;
+    ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) = slot_data;
+    g_community_quest_detail_reward.row_index = row_index;
+    g_community_quest_detail_reward.reward_buff_card_id = reward_buff_card_id;
     *(uint8_t*)(reward_slot + 0x8C) = 1;
     *(uint8_t*)(reward_slot + 0xD0) = 0;
     *(uint8_t*)(reward_slot + 0x19) = 1;
@@ -9506,8 +9506,8 @@ __declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
             row->progress_percent = 0;
             row->completed = 0;
             row->reward_buff_card_id = 0;
-            arcane_community_quest_clear_reward_buff_slot(row);
         }
+        arcane_community_quest_clear_detail_reward_slot();
         arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 1);
         arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 0);
         arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 0);
@@ -9585,9 +9585,7 @@ __declspec(dllexport) int arcane_begin_community_quest_window_update(
             g_community_quest_remaining_text,
             sizeof(g_community_quest_remaining_text),
             remaining);
-        arcane_community_quest_clear_reward_buff_hover_info();
-        g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
-        g_community_quest_pressed_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        arcane_community_quest_clear_detail_reward_slot();
 
         for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
         {
@@ -9692,6 +9690,8 @@ static void arcane_community_quest_refresh_selected_detail(void)
     uintptr_t exe_base;
     uintptr_t set_visible_fn;
     ArcaneCommunityQuestRowWidgets* row;
+    int has_reward_slot;
+    int show_reward_name;
 
     if (g_community_quest_selected_row >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
     {
@@ -9719,12 +9719,33 @@ static void arcane_community_quest_refresh_selected_detail(void)
             ? (row->completed != 0 ? "Contribution completed" : "Your contribution")
             : (row->completed != 0 ? "Completed" : "In progress"));
     arcane_community_quest_set_progress_percent(g_community_quest_window_detail_gauge, row->progress_percent);
+    has_reward_slot = 0;
+    show_reward_name = 0;
+    if (g_community_quest_active_tab == 0 && row->reward_buff_card_id != 0)
+    {
+        show_reward_name = 1;
+        has_reward_slot = arcane_community_quest_configure_detail_reward_slot(
+            g_community_quest_selected_row,
+            row->reward_buff_card_id);
+    }
+    else
+    {
+        arcane_community_quest_clear_detail_reward_slot();
+    }
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 1);
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 1);
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_progress, 1);
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_remaining, 1);
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_gauge, 1);
     arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_status, 1);
+    arcane_native_set_widget_visible(
+        set_visible_fn,
+        g_community_quest_window_detail_reward_name,
+        show_reward_name);
+    arcane_native_set_widget_visible(
+        set_visible_fn,
+        ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot),
+        has_reward_slot);
 }
 
 __declspec(dllexport) int arcane_commit_community_quest_window_update(void)
@@ -9767,49 +9788,42 @@ static uint32_t arcane_community_quest_hit_test_reward_slot(
     int32_t* out_left,
     int32_t* out_top)
 {
-    uint32_t row_index;
+    uintptr_t reward_slot;
     int32_t reward_left;
     int32_t reward_top;
     int32_t reward_right;
     int32_t reward_bottom;
-    ArcaneCommunityQuestRowWidgets* row;
 
-    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (g_community_quest_detail_reward.row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        reward_slot == 0 ||
+        ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) == 0)
     {
-        row = &g_community_quest_rows[row_index];
-        if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
-        {
-            continue;
-        }
-
-        if (!arcane_community_quest_read_widget_absolute_rect(
-            ARCANE_LEASE_OBJECT(row->reward_slot),
+        return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    }
+    if (!arcane_community_quest_read_widget_absolute_rect(
+            reward_slot,
             &reward_left,
             &reward_top,
             &reward_right,
             &reward_bottom))
-        {
-            continue;
-        }
-
-        if (mouse_x >= reward_left &&
-            mouse_x < reward_right &&
-            mouse_y >= reward_top &&
-            mouse_y < reward_bottom)
-        {
-            if (out_left != NULL)
-            {
-                *out_left = reward_left;
-            }
-            if (out_top != NULL)
-            {
-                *out_top = reward_top;
-            }
-            return row_index;
-        }
+    {
+        return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
     }
-
-    return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    if (mouse_x < reward_left || mouse_x >= reward_right ||
+        mouse_y < reward_top || mouse_y >= reward_bottom)
+    {
+        return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    }
+    if (out_left != NULL)
+    {
+        *out_left = reward_left;
+    }
+    if (out_top != NULL)
+    {
+        *out_top = reward_top;
+    }
+    return g_community_quest_detail_reward.row_index;
 }
 
 static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
@@ -9817,15 +9831,15 @@ static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
     uintptr_t exe_base;
     uintptr_t slot_mouse_fn;
     uintptr_t reward_slot;
-    ArcaneCommunityQuestRowWidgets* row;
 
-    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        row_index != g_community_quest_detail_reward.row_index)
     {
         return;
     }
 
-    row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (reward_slot == 0 || ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) == 0)
     {
         return;
     }
@@ -9836,8 +9850,11 @@ static void arcane_community_quest_show_reward_buff_info(uint32_t row_index)
         return;
     }
 
-    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
+    if (!arcane_native_pointer_is_executable(slot_mouse_fn))
+    {
+        return;
+    }
     __asm
     {
         push 0
@@ -9854,15 +9871,15 @@ static void arcane_community_quest_release_reward_buff_mouse(uint32_t row_index)
     uintptr_t exe_base;
     uintptr_t slot_mouse_release_fn;
     uintptr_t reward_slot;
-    ArcaneCommunityQuestRowWidgets* row;
 
-    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        row_index != g_community_quest_detail_reward.row_index)
     {
         return;
     }
 
-    row = &g_community_quest_rows[row_index];
-    if (ARCANE_LEASE_OBJECT(row->reward_slot) == 0)
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (reward_slot == 0)
     {
         return;
     }
@@ -9873,8 +9890,11 @@ static void arcane_community_quest_release_reward_buff_mouse(uint32_t row_index)
         return;
     }
 
-    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     slot_mouse_release_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RELEASE_RVA;
+    if (!arcane_native_pointer_is_executable(slot_mouse_release_fn))
+    {
+        return;
+    }
     __asm
     {
         xor edx, edx
@@ -9890,15 +9910,15 @@ static void arcane_community_quest_show_reward_buff_hover_info(uint32_t row_inde
     uintptr_t set_visible_fn;
     uintptr_t show_hover_info_fn;
     uintptr_t reward_slot;
-    ArcaneCommunityQuestRowWidgets* row;
 
-    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        row_index != g_community_quest_detail_reward.row_index)
     {
         return;
     }
 
-    row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (reward_slot == 0 || ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) == 0)
     {
         return;
     }
@@ -9919,7 +9939,6 @@ static void arcane_community_quest_show_reward_buff_hover_info(uint32_t row_inde
         return;
     }
 
-    reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
     show_hover_info_fn = exe_base + ARCANE_COMMUNITY_QUEST_SHOW_HOVER_INFO_RVA;
     if (!arcane_native_pointer_is_executable(show_hover_info_fn))
     {
@@ -9994,16 +10013,16 @@ static void arcane_community_quest_update_reward_slot_hover(
     uintptr_t exe_base;
     uintptr_t slot_mouse_fn;
     uintptr_t reward_slot;
-    ArcaneCommunityQuestRowWidgets* row;
     uint32_t mouse_flags;
 
-    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        row_index != g_community_quest_detail_reward.row_index)
     {
         return;
     }
 
-    row = &g_community_quest_rows[row_index];
-    if (row->visible == 0 || ARCANE_LEASE_OBJECT(row->reward_slot) == 0 || ARCANE_LEASE_OBJECT(row->reward_slot_data) == 0)
+    reward_slot = ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot);
+    if (reward_slot == 0 || ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) == 0)
     {
         return;
     }
@@ -10011,8 +10030,11 @@ static void arcane_community_quest_update_reward_slot_hover(
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
     {
-        reward_slot = ARCANE_LEASE_OBJECT(row->reward_slot);
         slot_mouse_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RVA;
+        if (!arcane_native_pointer_is_executable(slot_mouse_fn))
+        {
+            return;
+        }
         mouse_flags = hovered != 0 ? 0x08u : 0x48u;
         __asm
         {
