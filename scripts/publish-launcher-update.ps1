@@ -197,7 +197,7 @@ function Verify-CdnFileHash {
     throw "CDN verification failed for $Url after $Attempts attempts. Last error: $lastError"
 }
 
-function Invoke-CloudflareFilePurge {
+function Invoke-CloudflareZonePurge {
     param(
         [Parameter(Mandatory=$true)]
         [string]$ZoneId,
@@ -209,8 +209,8 @@ function Invoke-CloudflareFilePurge {
         [string[]]$Urls
     )
 
-    $uniqueUrls = @($Urls | Sort-Object -Unique)
-    if ($uniqueUrls.Count -eq 0) {
+    $changedUrls = @($Urls | Sort-Object -Unique)
+    if ($changedUrls.Count -eq 0) {
         return
     }
 
@@ -219,20 +219,17 @@ function Invoke-CloudflareFilePurge {
         'Content-Type' = 'application/json'
     }
 
-    for ($offset = 0; $offset -lt $uniqueUrls.Count; $offset += 30) {
-        $chunk = @($uniqueUrls[$offset..([Math]::Min($offset + 29, $uniqueUrls.Count - 1))])
-        $body = @{ files = $chunk } | ConvertTo-Json -Depth 4
-        $response = Invoke-RestMethod `
-            -Method Post `
-            -Uri "https://api.cloudflare.com/client/v4/zones/$ZoneId/purge_cache" `
-            -Headers $headers `
-            -Body $body
+    $body = @{ purge_everything = $true } | ConvertTo-Json -Compress
+    $response = Invoke-RestMethod `
+        -Method Post `
+        -Uri "https://api.cloudflare.com/client/v4/zones/$ZoneId/purge_cache" `
+        -Headers $headers `
+        -Body $body
 
-        if (-not $response.success) {
-            throw "Cloudflare purge failed: $($response.errors | ConvertTo-Json -Depth 6)"
-        }
-        Write-Host "Purged $($chunk.Count) Cloudflare URL(s)."
+    if (-not $response.success) {
+        throw "Cloudflare purge failed: $($response.errors | ConvertTo-Json -Depth 6)"
     }
+    Write-Host "Purged Cloudflare zone cache for $($changedUrls.Count) changed public URL(s)."
 }
 
 function Invoke-PowerShellFile {
@@ -246,6 +243,72 @@ function Invoke-PowerShellFile {
     & powershell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "$ScriptPath failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Get-RootAliasPublishPaths {
+    param(
+        [string[]]$Paths
+    )
+
+    return @(
+        $Paths |
+            Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                $_.Replace('\', '/').TrimStart('/') -ine 'manifest.json'
+            } |
+            ForEach-Object { $_.Replace('\', '/').TrimStart('/') } |
+            Sort-Object -Unique
+    )
+}
+
+function Publish-RootAliasObjects {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$GameFolder,
+
+        [Parameter(Mandatory=$true)]
+        [string]$BucketName,
+
+        [Parameter(Mandatory=$true)]
+        [string]$Endpoint,
+
+        [string[]]$Paths,
+
+        [switch]$DryRun
+    )
+
+    $rootAliasPaths = @(Get-RootAliasPublishPaths -Paths $Paths)
+    foreach ($path in $rootAliasPaths) {
+        $localPath = Join-Path $GameFolder $path.Replace('/', '\')
+        $objectUrl = "s3://$BucketName/$path"
+
+        if (Test-Path -LiteralPath $localPath -PathType Leaf) {
+            $arguments = @(
+                's3', 'cp',
+                $localPath,
+                $objectUrl,
+                '--endpoint-url', $Endpoint,
+                '--cache-control', 'public, max-age=31536000, immutable'
+            )
+            if ($DryRun) {
+                $arguments += '--dryrun'
+            }
+            & aws @arguments | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to publish root CDN alias for $path."
+            }
+            continue
+        }
+
+        $arguments = @('s3', 'rm', $objectUrl, '--endpoint-url', $Endpoint)
+        if ($DryRun) {
+            $arguments += '--dryrun'
+        }
+        & aws @arguments | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to remove obsolete root CDN alias for $path."
+        }
     }
 }
 
@@ -332,6 +395,16 @@ function Invoke-SelfTest {
     if ($reporterVerifyUrls -notcontains 'https://cdn.example.com/arcane-crash-reporter.exe?v=reporter123' -or
         $reporterVerifyUrls -notcontains 'https://cdn.example.com/client/arcane-crash-reporter.exe?v=reporter123') {
         throw "Self-test failed: changed reporter is not covered by CDN verification URLs: $($reporterVerifyUrls -join ', ')"
+    }
+
+    $rootAliasPaths = @(Get-RootAliasPublishPaths -Paths @(
+        'manifest.json',
+        'EWSF.EWS',
+        'client-only/path.bin',
+        'EWSF.EWS'
+    ))
+    if (($rootAliasPaths -join "`n") -ne (@('client-only/path.bin', 'EWSF.EWS') -join "`n")) {
+        throw "Self-test failed: unexpected root alias publish paths: $($rootAliasPaths -join ', ')"
     }
 
     Write-Host 'publish-launcher-update.ps1 self-test passed.'
@@ -425,6 +498,15 @@ try {
     [Environment]::SetEnvironmentVariable('ARCANE_B2_BUCKET_NAME', $B2BucketName, 'Process')
     [Environment]::SetEnvironmentVariable('ARCANE_B2_ACCESS_KEY_ID', $B2AccessKeyId, 'Process')
     [Environment]::SetEnvironmentVariable('ARCANE_B2_SECRET_ACCESS_KEY', $B2SecretAccessKey, 'Process')
+    [Environment]::SetEnvironmentVariable('AWS_ACCESS_KEY_ID', $B2AccessKeyId, 'Process')
+    [Environment]::SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', $B2SecretAccessKey, 'Process')
+
+    Publish-RootAliasObjects `
+        -GameFolder $resolvedGameFolder `
+        -BucketName $B2BucketName `
+        -Endpoint $B2EndpointUrl `
+        -Paths $purgePaths `
+        -DryRun:$DryRun
 
     $uploadArgs = @('-GameFolder', $resolvedGameFolder)
     if ($IncludeConfigDat) {
@@ -445,14 +527,14 @@ foreach ($path in $purgePaths) {
 $purgeUrls = @($purgeUrls | Sort-Object -Unique)
 
 if ($DryRun) {
-    Write-Host "Dry run: would purge $($purgeUrls.Count) Cloudflare URL(s):"
+    Write-Host "Dry run: would purge the Cloudflare zone cache because $($purgeUrls.Count) public URL(s) changed:"
     foreach ($url in $purgeUrls) {
         Write-Host "  $url"
     }
     return
 }
 
-Invoke-CloudflareFilePurge -ZoneId $CloudflareZoneId -ApiToken $CloudflareApiToken -Urls $purgeUrls
+Invoke-CloudflareZonePurge -ZoneId $CloudflareZoneId -ApiToken $CloudflareApiToken -Urls $purgeUrls
 
 if (-not $SkipVerify) {
     $verifyCount = 0
