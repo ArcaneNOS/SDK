@@ -101,7 +101,7 @@ The native C bridge must not parse display strings to infer timer meaning or sty
 - Countdown: formatted remaining time.
 - Phase: `Starts in`.
 - At zero: countdown `Now`, phase `Starting`.
-- Inactive: countdown `—`, phase `Not running`.
+- Inactive: countdown `-`, phase `Not running`.
 
 #### Act 4
 
@@ -109,14 +109,14 @@ The native C bridge must not parse display strings to infer timer meaning or sty
 - Countdown: active raid remaining time.
 - Phase: `Raid ends in`.
 - At zero: countdown `Now`, phase `Raid ending`.
-- Without an active raid: percentages remain visible, countdown `—`, phase `No active raid`.
+- Without an active raid: percentages remain visible, countdown `-`, phase `No active raid`.
 
 #### Zenas Time Space and Erenia Time Space
 
 - State `2`: detail `PvP event running`, phase `Ends in`.
 - State `1`: detail `Audience phase`, phase `Opens in`.
 - At zero: countdown `Now`, with phase `Ending` or `Opening` according to state.
-- Any other state: countdown `—`, phase `Not running`.
+- Any other state: countdown `-`, phase `Not running`.
 
 ## Urgency selection
 
@@ -148,7 +148,7 @@ The redesign reuses already verified native form, panel, label, visibility, geom
 
 The Rust/C boundary becomes a structured transaction:
 
-1. `begin` stores the visible-row count and hides the waiting state.
+1. `begin` stages the visible-row count and loading state without mutating the visible tree.
 2. `update` copies one structured row into bounded native buffers and records its state.
 3. `commit` validates the complete update, resizes the form, assigns changed text/colors, and shows the committed rows.
 
