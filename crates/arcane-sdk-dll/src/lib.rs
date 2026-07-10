@@ -10879,6 +10879,32 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_window_builds_eight_row_stable_agenda_tree() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for expected in [
+            "ARCANE_STATUS_TIMER_WINDOW_WIDTH 520",
+            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 292",
+            "ARCANE_STATUS_TIMER_ROW_CAPACITY 8u",
+            "ARCANE_STATUS_TIMER_ROW_HEIGHT 54",
+            "ARCANE_STATUS_TIMER_ROW_GAP 5",
+            "g_status_timer_window_waiting_label_lease",
+            "g_status_timer_tree_ready",
+            "ArcaneStatusTimerRowData",
+            "ArcaneNativeLease accent_panel;",
+            "ArcaneNativeLease detail_label;",
+            "ArcaneNativeLease countdown_label;",
+            "ArcaneNativeLease phase_label;",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "missing Stable Agenda contract: {expected}"
+            );
+        }
+        assert!(!bridge.contains("ArcaneNativeLease value_label;"));
+    }
+
+    #[test]
     fn status_timer_window_uses_stock_dark_readable_style() {
         let bridge = include_str!("../native/bridge.c");
         let status_window = bridge
@@ -10890,37 +10916,41 @@ preferred_base_address = 0x00400000
                     .next()
             })
             .expect("status timer window section should exist");
+        let compact_status_window: String = status_window.split_whitespace().collect();
 
         for expected in [
-            "ARCANE_STATUS_TIMER_WINDOW_WIDTH 500",
-            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 324",
-            "ARCANE_STATUS_TIMER_ROW_HEIGHT 58",
-            "ARCANE_STATUS_TIMER_ROW_GAP 8",
-            "ARCANE_STATUS_TIMER_TEXT_SCALE 2",
+            "ARCANE_STATUS_TIMER_WINDOW_WIDTH 520",
+            "ARCANE_STATUS_TIMER_WINDOW_HEIGHT 292",
+            "ARCANE_STATUS_TIMER_ROW_HEIGHT 54",
+            "ARCANE_STATUS_TIMER_ROW_GAP 5",
+            "ARCANE_STATUS_TIMER_TEXT_SCALE 1",
+            "ARCANE_STATUS_TIMER_COUNTDOWN_TEXT_SCALE 2",
             "ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFFFFFu",
             "ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR 0xFFE5D7B7u",
-            "ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFF4EBD2u",
-            "arcane_status_timer_style_row_panel(ARCANE_LEASE_OBJECT(row->panel));",
+            "ARCANE_STATUS_TIMER_COUNTDOWN_TEXT_COLOR 0xFFF4EBD2u",
+            "arcane_status_timer_style_row_panel(ARCANE_LEASE_OBJECT(row->panel), row_index);",
             "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->title_label));",
-            "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->value_label));",
+            "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->detail_label));",
+            "arcane_status_timer_style_countdown_text(ARCANE_LEASE_OBJECT(row->countdown_label));",
+            "arcane_status_timer_style_large_label_text(ARCANE_LEASE_OBJECT(row->phase_label));",
+            "ARCANE_LEASE_OBJECT(row->accent_panel)",
         ] {
             assert!(
                 bridge.contains(expected),
-                "status timer bridge is missing expected NosTale-style window marker: {expected}"
+                "status timer bridge is missing expected Stable Agenda marker: {expected}"
             );
         }
 
         assert!(
-            status_window
-                .contains("8,\r\n        33,\r\n        ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8")
-                || status_window
-                    .contains("8,\n        33,\n        ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8"),
-            "status timer body should align with the stock form body inset instead of floating lower in the frame",
+            compact_status_window.contains(
+                "g_status_timer_window,8,33,ARCANE_STATUS_TIMER_WINDOW_WIDTH-8,ARCANE_STATUS_TIMER_WINDOW_HEIGHT-8"
+            ),
+            "status timer body should retain the stock form body inset",
         );
         assert!(
             !bridge.contains("ARCANE_STATUS_TIMER_VALUE_TEXT_COLOR 0xFFC8F6B0u")
                 && !bridge.contains("ARCANE_STATUS_TIMER_TITLE_TEXT_COLOR 0xFFFFD46Au"),
-            "status timer window should not use the old green/yellow debug-looking palette",
+            "status timer window should not restore the old green/yellow debug palette",
         );
     }
 
