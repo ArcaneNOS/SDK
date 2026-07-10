@@ -10905,6 +10905,36 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_native_transaction_is_atomic_bounded_and_changed_only() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for expected in [
+            "g_status_timer_update_active",
+            "g_status_timer_update_row_count",
+            "g_status_timer_committed_row_count",
+            "g_status_timer_committed_loading",
+            "arcane_status_timer_copy_text",
+            "arcane_status_timer_apply_row",
+            "arcane_status_timer_resize_window_for_rows",
+            "row->staged_received",
+            "if (!row->staged_received)",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "missing transaction guard: {expected}"
+            );
+        }
+        assert!(bridge.contains("strcmp(row->committed.title, row->staged.title) != 0"));
+        assert!(bridge.contains("visible_row_count > ARCANE_STATUS_TIMER_ROW_CAPACITY"));
+        assert!(bridge.contains(
+            "g_status_timer_committed_row_count != g_status_timer_update_row_count"
+        ));
+        assert!(bridge.contains(
+            "g_status_timer_committed_loading != g_status_timer_update_loading"
+        ));
+    }
+
+    #[test]
     fn status_timer_window_uses_stock_dark_readable_style() {
         let bridge = include_str!("../native/bridge.c");
         let status_window = bridge

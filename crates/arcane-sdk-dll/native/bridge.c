@@ -736,6 +736,11 @@ static ArcaneNativeLease g_status_timer_window_waiting_label_lease = {0};
 #define g_status_timer_window_waiting_label ARCANE_LEASE_OBJECT(g_status_timer_window_waiting_label_lease)
 static ArcaneStatusTimerRowWidgets g_status_timer_rows[ARCANE_STATUS_TIMER_ROW_CAPACITY];
 static uint8_t g_status_timer_tree_ready = 0;
+static uint32_t g_status_timer_update_row_count = 0;
+static uint8_t g_status_timer_update_loading = 0;
+static uint8_t g_status_timer_update_active = 0;
+static uint32_t g_status_timer_committed_row_count = ARCANE_STATUS_TIMER_ROW_CAPACITY + 1u;
+static uint8_t g_status_timer_committed_loading = 2u;
 
 static uintptr_t g_sl_info_update_original = 0;
 static ArcaneNativeLease g_sl_info_update_widget_lease = {0};
@@ -8465,6 +8470,174 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
     return g_status_timer_window;
 }
 
+static void arcane_status_timer_copy_text(char* destination, size_t capacity, const char* source)
+{
+    size_t index;
+
+    if (destination == NULL || capacity == 0)
+    {
+        return;
+    }
+    if (source == NULL)
+    {
+        destination[0] = '\0';
+        return;
+    }
+    for (index = 0; index + 1 < capacity && source[index] != '\0'; ++index)
+    {
+        destination[index] = source[index];
+    }
+    destination[index] = '\0';
+}
+
+static int16_t arcane_status_timer_height_for_rows(uint32_t row_count)
+{
+    uint32_t clamped = row_count > ARCANE_STATUS_TIMER_ROW_CAPACITY
+        ? ARCANE_STATUS_TIMER_ROW_CAPACITY
+        : row_count;
+    uint32_t gaps = clamped > 0 ? clamped - 1 : 0;
+    return (int16_t)(ARCANE_STATUS_TIMER_FIXED_CHROME_HEIGHT +
+        clamped * ARCANE_STATUS_TIMER_ROW_HEIGHT +
+        gaps * ARCANE_STATUS_TIMER_ROW_GAP);
+}
+
+static void arcane_status_timer_resize_window_for_rows(uint32_t row_count)
+{
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+    int16_t parent_width;
+    int16_t parent_height;
+    int16_t window_height;
+    uintptr_t parent_widget;
+
+    if (g_status_timer_window == 0 ||
+        !arcane_community_quest_read_widget_local_rect(
+            g_status_timer_window, &left, &top, &right, &bottom))
+    {
+        return;
+    }
+    window_height = arcane_status_timer_height_for_rows(row_count);
+    parent_widget = *(uintptr_t*)(g_status_timer_window + 0x08);
+    arcane_gold_eater_read_parent_area(parent_widget, &parent_width, &parent_height);
+    if (left + ARCANE_STATUS_TIMER_WINDOW_WIDTH > parent_width)
+    {
+        left = parent_width - ARCANE_STATUS_TIMER_WINDOW_WIDTH;
+    }
+    if (top + window_height > parent_height)
+    {
+        top = parent_height - window_height;
+    }
+    if (left < 0)
+    {
+        left = 0;
+    }
+    if (top < 0)
+    {
+        top = 0;
+    }
+    arcane_community_quest_set_bounds(
+        g_status_timer_window,
+        (int16_t)left,
+        (int16_t)top,
+        (int16_t)(left + ARCANE_STATUS_TIMER_WINDOW_WIDTH),
+        (int16_t)(top + window_height));
+    arcane_community_quest_set_bounds(
+        g_status_timer_window_body,
+        8, 33,
+        ARCANE_STATUS_TIMER_WINDOW_WIDTH - 8,
+        (int16_t)(window_height - 8));
+}
+
+static void arcane_status_timer_apply_row(
+    uintptr_t set_visible_fn,
+    ArcaneStatusTimerRowWidgets* row)
+{
+    uint32_t title_color;
+    uint32_t detail_color;
+    uint32_t countdown_color;
+    uint32_t phase_color;
+    uint8_t style_changed;
+    uint8_t visibility_changed;
+
+    if (row == NULL)
+    {
+        return;
+    }
+    if (strcmp(row->committed.title, row->staged.title) != 0)
+    {
+        arcane_community_quest_assign_label_text(
+            ARCANE_LEASE_OBJECT(row->title_label), row->staged.title);
+    }
+    if (strcmp(row->committed.detail, row->staged.detail) != 0)
+    {
+        arcane_community_quest_assign_label_text(
+            ARCANE_LEASE_OBJECT(row->detail_label), row->staged.detail);
+    }
+    if (strcmp(row->committed.countdown, row->staged.countdown) != 0)
+    {
+        arcane_community_quest_assign_label_text(
+            ARCANE_LEASE_OBJECT(row->countdown_label), row->staged.countdown);
+    }
+    if (strcmp(row->committed.phase, row->staged.phase) != 0)
+    {
+        arcane_community_quest_assign_label_text(
+            ARCANE_LEASE_OBJECT(row->phase_label), row->staged.phase);
+    }
+
+    title_color = row->staged.inactive
+        ? ARCANE_STATUS_TIMER_INACTIVE_TEXT_COLOR
+        : (row->staged.highlighted
+            ? ARCANE_STATUS_TIMER_HIGHLIGHT_TITLE_COLOR
+            : ARCANE_STATUS_TIMER_ROW_TITLE_TEXT_COLOR);
+    detail_color = row->staged.inactive
+        ? ARCANE_STATUS_TIMER_INACTIVE_TEXT_COLOR
+        : ARCANE_STATUS_TIMER_DETAIL_TEXT_COLOR;
+    countdown_color = row->staged.inactive
+        ? ARCANE_STATUS_TIMER_INACTIVE_TEXT_COLOR
+        : ARCANE_STATUS_TIMER_COUNTDOWN_TEXT_COLOR;
+    phase_color = row->staged.inactive
+        ? ARCANE_STATUS_TIMER_INACTIVE_TEXT_COLOR
+        : ARCANE_STATUS_TIMER_PHASE_TEXT_COLOR;
+    style_changed = row->committed.inactive != row->staged.inactive ||
+        row->committed.highlighted != row->staged.highlighted ||
+        row->committed.visible != row->staged.visible;
+    visibility_changed = row->committed.visible != row->staged.visible;
+    if (style_changed)
+    {
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->title_label), title_color);
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->detail_label), detail_color);
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->countdown_label), countdown_color);
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->phase_label), phase_color);
+    }
+    if (visibility_changed)
+    {
+        arcane_native_set_widget_visible(
+            set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), row->staged.visible);
+        arcane_native_set_widget_visible(
+            set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), row->staged.visible);
+        arcane_native_set_widget_visible(
+            set_visible_fn, ARCANE_LEASE_OBJECT(row->detail_label), row->staged.visible);
+        arcane_native_set_widget_visible(
+            set_visible_fn, ARCANE_LEASE_OBJECT(row->countdown_label), row->staged.visible);
+        arcane_native_set_widget_visible(
+            set_visible_fn, ARCANE_LEASE_OBJECT(row->phase_label), row->staged.visible);
+    }
+    if (style_changed)
+    {
+        arcane_native_set_widget_visible(
+            set_visible_fn,
+            ARCANE_LEASE_OBJECT(row->accent_panel),
+            row->staged.visible && row->staged.highlighted && !row->staged.inactive);
+    }
+    row->committed = row->staged;
+}
+
 __declspec(dllexport) int arcane_set_status_timer_window_visible(int visible)
 {
     uintptr_t exe_base;
@@ -8525,9 +8698,33 @@ __declspec(dllexport) int arcane_begin_status_timer_window_update(
     uint32_t visible_row_count,
     int loading)
 {
-    (void)visible_row_count;
-    (void)loading;
-    return g_status_timer_window != 0 ? 1 : 0;
+    uint32_t row_index;
+
+    __try
+    {
+        if (g_status_timer_window == 0 ||
+            !g_status_timer_tree_ready ||
+            visible_row_count > ARCANE_STATUS_TIMER_ROW_CAPACITY)
+        {
+            g_status_timer_update_active = 0;
+            return 0;
+        }
+        g_status_timer_update_active = 1;
+        g_status_timer_update_row_count = visible_row_count;
+        g_status_timer_update_loading = loading != 0;
+        for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_CAPACITY; ++row_index)
+        {
+            ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
+            memset(&row->staged, 0, sizeof(row->staged));
+            row->staged_received = 0;
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_status_timer_update_active = 0;
+        return 0;
+    }
 }
 
 __declspec(dllexport) int arcane_update_status_timer_window_row(
@@ -8541,21 +8738,103 @@ __declspec(dllexport) int arcane_update_status_timer_window_row(
     int inactive,
     int visible)
 {
-    (void)row_index;
-    (void)title;
-    (void)detail;
-    (void)countdown;
-    (void)phase;
-    (void)phase_kind;
-    (void)highlighted;
-    (void)inactive;
-    (void)visible;
-    return g_status_timer_window != 0 ? 1 : 0;
+    ArcaneStatusTimerRowWidgets* row;
+
+    __try
+    {
+        if (!g_status_timer_update_active ||
+            row_index >= g_status_timer_update_row_count ||
+            row_index >= ARCANE_STATUS_TIMER_ROW_CAPACITY ||
+            title == NULL || detail == NULL || countdown == NULL || phase == NULL)
+        {
+            g_status_timer_update_active = 0;
+            return 0;
+        }
+        row = &g_status_timer_rows[row_index];
+        arcane_status_timer_copy_text(row->staged.title, sizeof(row->staged.title), title);
+        arcane_status_timer_copy_text(row->staged.detail, sizeof(row->staged.detail), detail);
+        arcane_status_timer_copy_text(
+            row->staged.countdown, sizeof(row->staged.countdown), countdown);
+        arcane_status_timer_copy_text(row->staged.phase, sizeof(row->staged.phase), phase);
+        row->staged.phase_kind = phase_kind;
+        row->staged.highlighted = highlighted != 0;
+        row->staged.inactive = inactive != 0;
+        row->staged.visible = visible != 0;
+        row->staged_received = 1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_status_timer_update_active = 0;
+        return 0;
+    }
 }
 
 __declspec(dllexport) int arcane_commit_status_timer_window_update(void)
 {
-    return g_status_timer_window != 0 ? 1 : 0;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t row_index;
+
+    __try
+    {
+        if (!g_status_timer_update_active ||
+            g_status_timer_window == 0 ||
+            !g_status_timer_tree_ready)
+        {
+            g_status_timer_update_active = 0;
+            return 0;
+        }
+        if (!g_status_timer_update_loading)
+        {
+            for (row_index = 0; row_index < g_status_timer_update_row_count; ++row_index)
+            {
+                ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
+                if (!row->staged_received)
+                {
+                    g_status_timer_update_active = 0;
+                    return 0;
+                }
+            }
+        }
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0)
+        {
+            g_status_timer_update_active = 0;
+            return 0;
+        }
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        if (g_status_timer_committed_row_count != g_status_timer_update_row_count)
+        {
+            arcane_status_timer_resize_window_for_rows(g_status_timer_update_row_count);
+        }
+        for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_CAPACITY; ++row_index)
+        {
+            ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
+            if (g_status_timer_update_loading ||
+                row_index >= g_status_timer_update_row_count)
+            {
+                memset(&row->staged, 0, sizeof(row->staged));
+            }
+            arcane_status_timer_apply_row(set_visible_fn, row);
+        }
+        if (g_status_timer_committed_loading != g_status_timer_update_loading)
+        {
+            arcane_native_set_widget_visible(
+                set_visible_fn,
+                g_status_timer_window_waiting_label,
+                g_status_timer_update_loading);
+        }
+        g_status_timer_committed_row_count = g_status_timer_update_row_count;
+        g_status_timer_committed_loading = g_status_timer_update_loading;
+        g_status_timer_update_active = 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_status_timer_update_active = 0;
+        return 0;
+    }
 }
 
 __declspec(dllexport) int arcane_handle_status_timer_window_key_message(
