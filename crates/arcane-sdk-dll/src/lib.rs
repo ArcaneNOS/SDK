@@ -11212,6 +11212,53 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_split_journal_resets_selection_and_reward_on_screen_exit() {
+        let bridge = include_str!("../native/bridge.c");
+        let reset = bridge
+            .split("static void arcane_community_quest_reset_local_window_state(void)\n{")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk.split(
+                    "__declspec(dllexport) int arcane_set_community_quest_window_visible",
+                )
+                .next()
+            })
+            .expect("community mission local reset helper exists");
+        let hide = bridge
+            .split("__declspec(dllexport) int arcane_hide_existing_community_quest_window")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk.split("__declspec(dllexport) int arcane_set_community_quest_window_tab")
+                    .next()
+            })
+            .expect("community mission hide export exists");
+        let create = bridge
+            .split("static uintptr_t arcane_create_community_quest_window")
+            .nth(1)
+            .and_then(|chunk| {
+                chunk
+                    .split("static void arcane_gold_eater_configure_close_button")
+                    .next()
+            })
+            .expect("community mission constructor exists");
+
+        assert!(reset.contains(
+            "g_community_quest_selected_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
+        ));
+        assert!(reset.contains("arcane_community_quest_clear_detail_reward_slot();"));
+        assert!(reset.contains(
+            "g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
+        ));
+        assert!(reset.contains(
+            "g_community_quest_pressed_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
+        ));
+        assert!(reset.contains("g_community_quest_window_dragging = 0"));
+        assert!(reset.contains("g_community_quest_remaining_text[0] = '\\0'"));
+        assert!(hide.contains("arcane_community_quest_reset_local_window_state();"));
+        assert!(create.contains("arcane_community_quest_reset_local_window_state();"));
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 
