@@ -58,9 +58,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR,
-    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, KillTimer, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows_sys::core::BSTR;
 use zeroize::Zeroize;
@@ -118,7 +118,7 @@ const FTPT_CLIENT_STATIC_MAX_SUFFIX_PATCH_LEN: usize =
 // After a companion/layout packet the stock client can hide/rebuild the skill bars a few
 // frames later, so we re-merge over a short "settle window". The merge reparents live Delphi
 // VCL widgets, which is NOT thread-safe, so it must only ever run on the client main thread.
-// The window is serviced on the main thread by the packet-recv hook (`poll_settle_sync`) and
+// The window is serviced on the main thread by the message hook (`poll_settle_sync`) and
 // the companion-position hooks; the merge is coalesced (rate-limited) so the heavy reparenting
 // never runs on every hot-path packet. These windows replace the former off-thread sync bursts.
 const COMPANION_SKILL_BAR_STATE_SETTLE_WINDOW_MS: u64 = 120;
@@ -129,8 +129,10 @@ const PARTNER_AUTO_SKILL_COUNT: usize = 36;
 const PARTNER_AUTO_SKILL_CONFIG_DAT_OFFSET: u64 = 0x27;
 const PARTNER_AUTO_SKILL_CONFIG_FLUSH_MIN_INTERVAL_MS: u64 = 250;
 const CONFIG_DAT_FILE_NAME: &str = "Config.dat";
-// Cadence at which the Ancelloan bar is re-hidden on the main thread (matches the former worker).
+// Ancelloan hiding runs only during short rebuild-settle windows. This keeps stock UI rebuilds
+// corrected without permanently walking the full widget tree on the render/UI thread.
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
+const ANCELLOAN_SKILL_BAR_HIDE_SETTLE_WINDOW_MS: u64 = 750;
 const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const GUARD_TALKABLE_PACKET_HEADER: &str = "arc_gtalk";
@@ -909,7 +911,8 @@ impl CommunityQuestNativeRuntimeState {
 
     fn render_snapshot(&self, snapshot: &CommunityQuestSnapshot) -> bool {
         let active_tab = self.active_tab.load(Ordering::Acquire).min(1);
-        let Ok(remaining) = CString::new(community_quest_remaining_text(snapshot.remaining_minutes))
+        let Ok(remaining) =
+            CString::new(community_quest_remaining_text(snapshot.remaining_minutes))
         else {
             return false;
         };
@@ -1466,16 +1469,10 @@ fn status_timer_agenda_rows(
     snapshot: &StatusTimerSnapshot,
     now: Instant,
 ) -> Vec<StatusTimerAgendaRow> {
-    let instant_seconds = status_remaining_seconds(
-        snapshot.instant_combat_seconds,
-        snapshot.received_at,
-        now,
-    );
-    let raid_seconds = status_remaining_seconds(
-        snapshot.act4_raid_seconds,
-        snapshot.received_at,
-        now,
-    );
+    let instant_seconds =
+        status_remaining_seconds(snapshot.instant_combat_seconds, snapshot.received_at, now);
+    let raid_seconds =
+        status_remaining_seconds(snapshot.act4_raid_seconds, snapshot.received_at, now);
     let angel = snapshot.act4_angel_percent.clamp(0, 100);
     let demon = snapshot.act4_demon_percent.clamp(0, 100);
     let element = match snapshot.act4_raid_element.as_str() {
@@ -1861,6 +1858,10 @@ struct GoldEaterNativeRuntimeState {
     active: AtomicBool,
     spinning: AtomicBool,
     spin_sequence: AtomicU64,
+    blocked_for_screen_transition: AtomicBool,
+    spin_timer_id: AtomicUsize,
+    close_sequence: AtomicU64,
+    close_completed_sequence: AtomicU64,
 }
 
 impl GoldEaterNativeRuntimeState {
@@ -1877,6 +1878,8 @@ impl GoldEaterNativeRuntimeState {
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        self.blocked_for_screen_transition
+            .store(false, Ordering::Release);
     }
 
     fn clear(&self) {
@@ -1888,16 +1891,57 @@ impl GoldEaterNativeRuntimeState {
         self.active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
-        NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_GOLD_EATER);
+        self.blocked_for_screen_transition
+            .store(true, Ordering::Release);
+        if WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire) != 0 {
+            let _ = self.queue_close_for_screen_exit();
+        }
     }
 
     fn close_for_screen_exit(&self) {
+        let _ = self.queue_close_for_screen_exit();
+    }
+
+    fn queue_close_for_screen_exit(&self) -> u64 {
         self.active.store(false, Ordering::Release);
         *self.spin_animation.lock() = None;
         self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        self.blocked_for_screen_transition
+            .store(true, Ordering::Release);
+        let close_sequence = self.close_sequence.fetch_add(1, Ordering::AcqRel) + 1;
         NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_GOLD_EATER);
+
+        let thread_id = WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire);
+        if thread_id != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(thread_id, WM_NULL, 0, 0);
+            }
+        }
+        close_sequence
+    }
+
+    fn close_for_runtime_shutdown(&self) -> bool {
+        let close_sequence = self.queue_close_for_screen_exit();
+        let hook_thread_id = WINDOW_MESSAGE_FILTER.hook_thread_id.load(Ordering::Acquire);
+        if hook_thread_id == 0 {
+            return false;
+        }
+
+        if unsafe { GetCurrentThreadId() } == hook_thread_id {
+            apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(hook_thread_id));
+            return self.close_completed_sequence.load(Ordering::Acquire) >= close_sequence;
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            if self.close_completed_sequence.load(Ordering::Acquire) >= close_sequence {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        false
     }
 
     fn clear_active(&self) {
@@ -1906,6 +1950,7 @@ impl GoldEaterNativeRuntimeState {
         self.spin_animation_active.store(false, Ordering::Release);
         self.spinning.store(false, Ordering::Release);
         self.spin_sequence.fetch_add(1, Ordering::AcqRel);
+        self.stop_spin_timer();
         if let Some(gateway) = self.gateway.get() {
             let _ = gateway.send("geclose");
         }
@@ -1961,6 +2006,10 @@ impl GoldEaterNativeRuntimeState {
     }
 
     fn handle_recv_packet(&self, packet: &str) {
+        if self.blocked_for_screen_transition.load(Ordering::Acquire) {
+            return;
+        }
+
         if packet_has_header(packet, "gest") {
             if let Some(snapshot) = Self::decode_state(packet) {
                 self.active.store(true, Ordering::Release);
@@ -2081,8 +2130,43 @@ impl GoldEaterNativeRuntimeState {
         self.spin_animation_active.store(true, Ordering::Release);
     }
 
+    fn allow_after_world_entry(&self) {
+        self.blocked_for_screen_transition
+            .store(false, Ordering::Release);
+    }
+
+    fn ensure_spin_timer(&self) {
+        if self.spin_timer_id.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let timer_id = unsafe {
+            SetTimer(
+                std::ptr::null_mut(),
+                0,
+                GOLD_EATER_SPIN_STEP_INTERVAL_MS as u32,
+                None,
+            )
+        };
+        self.spin_timer_id.store(timer_id, Ordering::Release);
+        if timer_id == 0 {
+            log::warn!("Fortuna UI timer could not be created");
+        }
+    }
+
+    fn stop_spin_timer(&self) {
+        let timer_id = self.spin_timer_id.swap(0, Ordering::AcqRel);
+        if timer_id != 0 {
+            unsafe {
+                let _ = KillTimer(std::ptr::null_mut(), timer_id);
+            }
+        }
+    }
+
     fn commit_ui(&self) {
         if self.active.load(Ordering::Acquire) {
+            if self.spin_animation_active.load(Ordering::Acquire) {
+                self.ensure_spin_timer();
+            }
             if let Some(snapshot) = self.snapshot.get() {
                 self.render_snapshot(snapshot);
             }
@@ -2091,15 +2175,19 @@ impl GoldEaterNativeRuntimeState {
     }
 
     fn commit_close(&self) {
+        self.stop_spin_timer();
         unsafe {
-            let _ = arcane_clear_gold_eater_rewards();
-            let _ = arcane_set_gold_eater_action_mode(0);
-            let _ = arcane_hide_existing_gold_eater_window();
+            let _ = arcane_close_gold_eater_window_for_transition();
         }
+        self.close_completed_sequence.store(
+            self.close_sequence.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
     fn poll_spin_animation(&self) {
         if !self.spin_animation_active.load(Ordering::Acquire) {
+            self.stop_spin_timer();
             return;
         }
 
@@ -2125,6 +2213,7 @@ impl GoldEaterNativeRuntimeState {
         if finished {
             *guard = None;
             self.spin_animation_active.store(false, Ordering::Release);
+            self.stop_spin_timer();
         }
         drop(guard);
 
@@ -2818,7 +2907,7 @@ struct AncelloanSkillBarHideRuntimeState {
     client: RuntimeSnapshotCell<VerifiedClient>,
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     active: AtomicBool,
-    // Last main-thread re-hide time (monotonic ms) used to coalesce; replaces the old worker.
+    settle_until_ms: AtomicU64,
     last_sync_ms: AtomicU64,
     sync_in_progress: AtomicBool,
 }
@@ -2832,31 +2921,66 @@ impl AncelloanSkillBarHideRuntimeState {
             self.player_state.clear();
         }
         self.active.store(true, Ordering::Release);
-        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION);
+        self.settle_until_ms.store(0, Ordering::Release);
+        self.last_sync_ms.store(0, Ordering::Release);
+        self.request_settle_sync();
     }
 
     fn clear(&self) {
         self.active.store(false, Ordering::Release);
+        self.settle_until_ms.store(0, Ordering::Release);
+        self.last_sync_ms.store(0, Ordering::Release);
         self.client.clear();
         self.player_state.clear();
     }
 
-    // Must be called on the client main thread (packet-recv hook). While active, re-hide the
-    // Ancelloan widget tree so stock layout reflows are corrected, rate-limited to the former
-    // worker cadence. Runs entirely on the main thread; the previous 250 ms background worker
-    // mutated VCL widgets off-thread and could corrupt memory during UI rebuilds.
-    fn poll_sync(&self) {
+    fn request_settle_sync(&self) {
         if !self.active.load(Ordering::Acquire) {
             return;
         }
 
         let now = sdk_monotonic_millis();
-        let last = self.last_sync_ms.load(Ordering::Acquire);
-        if now.saturating_sub(last) < ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS {
+        let deadline = now.saturating_add(ANCELLOAN_SKILL_BAR_HIDE_SETTLE_WINDOW_MS);
+        let previous = self.settle_until_ms.fetch_max(deadline, Ordering::AcqRel);
+        if previous <= now {
+            self.last_sync_ms.store(0, Ordering::Release);
+        }
+        NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION);
+    }
+
+    // Must be called on the client main thread. Re-hide only while a map/skill UI rebuild settle
+    // window is open; outside those windows this is a pair of atomic reads.
+    fn poll_sync(&self) {
+        if !self.should_sync_at(sdk_monotonic_millis()) {
             return;
         }
-        self.last_sync_ms.store(now, Ordering::Release);
         self.sync();
+    }
+
+    fn should_sync_at(&self, now: u64) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+
+        let settle_until = self.settle_until_ms.load(Ordering::Acquire);
+        if settle_until == 0 {
+            return false;
+        }
+        if now > settle_until {
+            let _ = self.settle_until_ms.compare_exchange(
+                settle_until,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return false;
+        }
+        let last = self.last_sync_ms.load(Ordering::Acquire);
+        if now.saturating_sub(last) < ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS {
+            return false;
+        }
+        self.last_sync_ms.store(now, Ordering::Release);
+        true
     }
 
     fn player_is_in_world(&self) -> bool {
@@ -3220,10 +3344,8 @@ unsafe extern "C" {
     fn arcane_hide_existing_community_quest_window() -> i32;
     fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
     fn arcane_clear_community_quest_window_rows() -> i32;
-    fn arcane_begin_community_quest_window_update(
-        active_tab: u32,
-        remaining: *const c_char,
-    ) -> i32;
+    fn arcane_begin_community_quest_window_update(active_tab: u32, remaining: *const c_char)
+    -> i32;
     fn arcane_update_community_quest_window_row(
         row_index: u32,
         title: *const c_char,
@@ -3266,6 +3388,7 @@ unsafe extern "C" {
         visible: i32,
     ) -> i32;
     fn arcane_hide_existing_gold_eater_window() -> i32;
+    fn arcane_close_gold_eater_window_for_transition() -> i32;
     fn arcane_set_gold_eater_highlight_index(reward_index: u32) -> i32;
     fn arcane_set_gold_eater_status(status: *const c_char) -> i32;
     fn arcane_set_gold_eater_spin_cost(cost: u32) -> i32;
@@ -5226,6 +5349,9 @@ impl ArcaneHost {
         bootstrap_log!(&bootstrap_log_path, "runtime loop starting");
 
         let result = runner.run();
+        if !GOLD_EATER_NATIVE_RUNTIME.close_for_runtime_shutdown() {
+            log::warn!("Fortuna UI did not acknowledge runtime-shutdown cleanup");
+        }
         let mut state = self.state.lock().expect("host mutex poisoned");
         state.runtime_started = false;
         state.runtime_ready_sent = false;
@@ -6832,6 +6958,38 @@ unsafe fn packet_header_bytes<'a>(packet: *const c_char) -> Option<&'a [u8]> {
     Some(unsafe { std::slice::from_raw_parts(bytes, len) })
 }
 
+fn recv_packet_requires_owned_text(header: &[u8], should_capture: bool) -> bool {
+    should_capture
+        || matches!(
+            header,
+            b"cqst"
+                | b"arc_tmr"
+                | b"arc_spset"
+                | b"gest"
+                | b"geres"
+                | b"gefin"
+                | b"ark_boss"
+                | b"mapout"
+                | b"rbxdrop"
+                | b"ftpt"
+                | b"arc_tblk"
+                | b"arc_gtalk"
+                | b"ark_ico"
+                | b"c_map"
+                | b"mapclear"
+                | b"at"
+                | b"NsTeST"
+                | b"failc"
+                | b"pski"
+                | b"dpski"
+                | b"petski"
+                | b"sc_p"
+                | b"sc_n"
+                | b"sc_p_cts"
+                | b"sc_p_stc"
+        )
+}
+
 fn packet_has_header(packet: &str, header: &str) -> bool {
     let bytes = packet.as_bytes();
     let header = header.as_bytes();
@@ -7503,7 +7661,12 @@ pub extern "C" fn arcane_on_target_apply(visual_type: i32, entity_id: i32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_capture_sent_packet(packet: *const c_char) {
+    let sent_header = unsafe { packet_header_bytes(packet) };
+    let closes_native_windows = sent_header.is_some_and(|header| header == b"NoS0577");
     let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Sent, packet);
+    if !closes_native_windows && !should_capture {
+        return;
+    }
     if let Some(packet) = c_string(packet) {
         invalidate_native_generations_for_packet(PacketDirection::Sent, packet.as_str());
         close_native_windows_for_screen_packet(PacketDirection::Sent, packet.as_str());
@@ -7536,7 +7699,18 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         received_header.is_some_and(is_companion_skill_bar_state_packet);
     let is_companion_skill_bar_layout_refresh =
         received_header.is_some_and(is_companion_skill_bar_layout_refresh_packet);
-    let packet_text = c_string(packet);
+    if is_minimap_layout_state {
+        GOLD_EATER_NATIVE_RUNTIME.allow_after_world_entry();
+    }
+    let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
+    let packet_text = if received_header
+        .is_some_and(|header| recv_packet_requires_owned_text(header, should_capture))
+        || (received_header.is_none() && should_capture)
+    {
+        c_string(packet)
+    } else {
+        None
+    };
     if let Some(packet) = packet_text.as_deref() {
         invalidate_native_generations_for_packet(PacketDirection::Received, packet);
         if packet_clears_map_boss_widget(PacketDirection::Received, packet) {
@@ -7558,10 +7732,12 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         COMPANION_SKILL_BAR_LAYOUT_RUNTIME.request_delayed_sync_burst();
         NATIVE_UI_COMMITS.request(UI_COMMIT_COMPANION | UI_COMMIT_MINIMAP);
     }
+    if is_companion_skill_bar_state || is_companion_skill_bar_layout_refresh {
+        ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.request_settle_sync();
+    }
     if is_minimap_layout_state {
         NATIVE_UI_COMMITS.request(UI_COMMIT_MINIMAP);
     }
-    let should_capture = PACKET_CAPTURE_RUNTIME.should_capture(PacketDirection::Received, packet);
     if let Some(packet) = packet_text {
         close_native_windows_for_screen_packet(PacketDirection::Received, packet.as_str());
         if !should_capture
@@ -10613,10 +10789,8 @@ preferred_base_address = 0x00400000
     #[test]
     fn status_timer_agenda_keeps_stable_order_and_highlights_nearest_transition() {
         let received_at = Instant::now();
-        let rows = status_timer_agenda_rows(
-            &status_timer_agenda_test_snapshot(received_at),
-            received_at,
-        );
+        let rows =
+            status_timer_agenda_rows(&status_timer_agenda_test_snapshot(received_at), received_at);
 
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].key, StatusTimerEventKey::InstantCombat);
@@ -10671,7 +10845,10 @@ preferred_base_address = 0x00400000
 
         assert_eq!(rows.len(), 5);
         assert!(rows[2].highlighted);
-        assert!(!rows[4].highlighted, "stable order must break equal-time ties");
+        assert!(
+            !rows[4].highlighted,
+            "stable order must break equal-time ties"
+        );
     }
 
     #[test]
@@ -10994,12 +11171,13 @@ preferred_base_address = 0x00400000
         }
         assert!(bridge.contains("strcmp(row->committed.title, row->staged.title) != 0"));
         assert!(bridge.contains("visible_row_count > ARCANE_STATUS_TIMER_ROW_CAPACITY"));
-        assert!(bridge.contains(
-            "g_status_timer_committed_row_count != g_status_timer_update_row_count"
-        ));
-        assert!(bridge.contains(
-            "g_status_timer_committed_loading != g_status_timer_update_loading"
-        ));
+        assert!(
+            bridge
+                .contains("g_status_timer_committed_row_count != g_status_timer_update_row_count")
+        );
+        assert!(
+            bridge.contains("g_status_timer_committed_loading != g_status_timer_update_loading")
+        );
     }
 
     #[test]
@@ -11402,7 +11580,11 @@ preferred_base_address = 0x00400000
         let runtime = production_source
             .split("impl CommunityQuestNativeRuntimeState")
             .nth(1)
-            .and_then(|chunk| chunk.split("#[derive(Clone, Debug)]\nstruct StatusTimerSnapshot").next())
+            .and_then(|chunk| {
+                chunk
+                    .split("#[derive(Clone, Debug)]\nstruct StatusTimerSnapshot")
+                    .next()
+            })
             .expect("community quest native runtime implementation should exist");
         let recv = runtime
             .split("fn handle_recv_packet(&self, packet: &str)")
@@ -11570,9 +11752,7 @@ preferred_base_address = 0x00400000
         assert!(bridge.contains("g_community_quest_window_detail_gauge_lease"));
         assert!(bridge.contains("ArcaneCommunityQuestDetailReward"));
         assert!(bridge.contains("ArcaneCommunityQuestRowWidgets"));
-        assert!(bridge.contains(
-            "char objective[ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY]"
-        ));
+        assert!(bridge.contains("char objective[ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY]"));
         assert!(!bridge.contains("ArcaneNativeLease category_label;"));
     }
 
@@ -11599,9 +11779,11 @@ preferred_base_address = 0x00400000
         assert!(bridge.contains("g_community_quest_selected_row"));
         assert!(bridge.contains("arcane_community_quest_configure_detail_reward_slot"));
         assert!(bridge.contains("arcane_community_quest_clear_detail_reward_slot"));
-        assert!(!bridge.contains(
-            "ArcaneNativeLease reward_slot;\n    ArcaneNativeLease reward_slot_data;"
-        ));
+        assert!(
+            !bridge.contains(
+                "ArcaneNativeLease reward_slot;\n    ArcaneNativeLease reward_slot_data;"
+            )
+        );
         assert!(!bridge.contains("arcane_community_quest_stock_fallback_buff_card_id"));
     }
 
@@ -11627,22 +11809,22 @@ preferred_base_address = 0x00400000
 
     #[test]
     fn community_quest_split_journal_resets_selection_and_reward_on_screen_exit() {
-        let bridge = include_str!("../native/bridge.c");
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
         let reset = bridge
             .split("static void arcane_community_quest_reset_local_window_state(void)\n{")
             .nth(1)
             .and_then(|chunk| {
-                chunk.split(
-                    "__declspec(dllexport) int arcane_set_community_quest_window_visible",
-                )
-                .next()
+                chunk
+                    .split("__declspec(dllexport) int arcane_set_community_quest_window_visible")
+                    .next()
             })
             .expect("community mission local reset helper exists");
         let hide = bridge
             .split("__declspec(dllexport) int arcane_hide_existing_community_quest_window")
             .nth(1)
             .and_then(|chunk| {
-                chunk.split("__declspec(dllexport) int arcane_set_community_quest_window_tab")
+                chunk
+                    .split("__declspec(dllexport) int arcane_set_community_quest_window_tab")
                     .next()
             })
             .expect("community mission hide export exists");
@@ -11656,13 +11838,15 @@ preferred_base_address = 0x00400000
             })
             .expect("community mission constructor exists");
 
-        assert!(reset.contains(
-            "g_community_quest_selected_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
-        ));
+        assert!(
+            reset.contains("g_community_quest_selected_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW")
+        );
         assert!(reset.contains("arcane_community_quest_clear_detail_reward_slot();"));
-        assert!(reset.contains(
-            "g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
-        ));
+        assert!(
+            reset.contains(
+                "g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
+            )
+        );
         assert!(reset.contains(
             "g_community_quest_pressed_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW"
         ));
@@ -11893,8 +12077,7 @@ preferred_base_address = 0x00400000
             .expect("minimap layout sync helper should exist");
 
         assert!(
-            !minimap_sync.contains("minimap + 0x18")
-                && !minimap_sync.contains("map_image + 0x18"),
+            !minimap_sync.contains("minimap + 0x18") && !minimap_sync.contains("map_image + 0x18"),
             "the at handler runs during map-entry setup, so hidden-but-constructed widgets must still receive their final bounds",
         );
     }
@@ -11951,12 +12134,91 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn high_frequency_packets_do_not_require_owned_text() {
+        for header in [b"mv".as_slice(), b"st", b"cond", b"stat", b"rc_blist"] {
+            assert!(
+                !recv_packet_requires_owned_text(header, false),
+                "high-frequency packet {:?} should stay allocation-free",
+                String::from_utf8_lossy(header),
+            );
+        }
+
+        for header in [b"gest".as_slice(), b"geres", b"cqst", b"arc_tmr", b"NsTeST"] {
+            assert!(recv_packet_requires_owned_text(header, false));
+        }
+        assert!(recv_packet_requires_owned_text(b"mv", true));
+    }
+
+    #[test]
     fn gold_eater_bridge_does_not_use_stock_modal_ui_state() {
         let bridge = include_str!("../native/bridge.c");
 
         assert!(
             !bridge.contains("ARCANE_CLIENT_MODAL_UI_STATE_RVA"),
             "Fortuna wheel modal handling must not call the stock UI-state toggler; Ghidra shows it hides/restores the full HUD"
+        );
+    }
+
+    #[test]
+    fn gold_eater_cache_and_runtime_are_transition_safe() {
+        let bridge = include_str!("../native/bridge.c");
+        let production_source = production_lib_source();
+        let gold_eater_runtime = production_source
+            .split("impl GoldEaterNativeRuntimeState")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("#[derive(Default)]\nstruct FtptGaugeTextNativeRuntimeState")
+                    .next()
+            })
+            .expect("Fortuna runtime implementation should exist");
+        let runtime_shutdown = production_source
+            .split("let result = runner.run();")
+            .nth(1)
+            .and_then(|tail| {
+                tail.split("bootstrap_log!(&bootstrap_log_path, \"runtime shut down\")")
+                    .next()
+            })
+            .expect("runtime shutdown section should exist");
+
+        for marker in [
+            "g_gold_eater_window_lease",
+            "arcane_gold_eater_cached_window_is_live",
+            "arcane_gold_eater_cached_button_is_owned",
+            "(uintptr_t)arcane_gold_eater_window_close_handler",
+            "(uintptr_t)arcane_gold_eater_spin_button_click_handler",
+            "arcane_close_gold_eater_window_for_transition",
+        ] {
+            assert!(
+                bridge.contains(marker),
+                "Fortuna cache safety is missing marker {marker}"
+            );
+        }
+        for marker in [
+            "blocked_for_screen_transition",
+            "GOLD_EATER_NATIVE_RUNTIME.allow_after_world_entry();",
+            "SetTimer(",
+            "KillTimer(",
+            "close_for_runtime_shutdown",
+        ] {
+            assert!(
+                production_source.contains(marker),
+                "Fortuna lifecycle safety is missing marker {marker}"
+            );
+        }
+        assert!(
+            gold_eater_runtime.contains("self.ensure_spin_timer();")
+                && gold_eater_runtime.contains("self.stop_spin_timer();"),
+            "Fortuna animation must own a UI-thread timer for deterministic progress and cleanup"
+        );
+        let close_position = runtime_shutdown
+            .find("GOLD_EATER_NATIVE_RUNTIME.close_for_runtime_shutdown()")
+            .expect("runtime shutdown must request Fortuna cleanup");
+        let hook_drop_position = runtime_shutdown
+            .find("state.native_hooks = None;")
+            .expect("runtime shutdown must drop native hooks");
+        assert!(
+            close_position < hook_drop_position,
+            "Fortuna cleanup must be acknowledged before removing the UI commit hook"
         );
     }
 
@@ -12373,8 +12635,11 @@ preferred_base_address = 0x00400000
         );
         assert!(
             production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME")
-                && production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync()"),
-            "the hide must be a main-thread live-widget sync so stock layout reflows are corrected after startup",
+                && production_source.contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.poll_sync()")
+                && production_source
+                    .contains("ANCELLOAN_SKILL_BAR_HIDE_RUNTIME.request_settle_sync()")
+                && production_source.contains("settle_until_ms: AtomicU64"),
+            "the hide must be a main-thread, rebuild-triggered live-widget sync rather than a permanent UI-thread tree walk",
         );
         assert!(
             !production_source.contains("arcane-ancelloan-skillbar-hide"),
@@ -12385,6 +12650,20 @@ preferred_base_address = 0x00400000
                 && !production_source.contains("install_ancelloan_skill_bar"),
             "do not install a native callsite hook for the Ancelloan bar; the previous hook path could break wider SDK startup",
         );
+    }
+
+    #[test]
+    fn ancelloan_hide_only_polls_during_rebuild_settle_window() {
+        let runtime = AncelloanSkillBarHideRuntimeState::default();
+        runtime.active.store(true, Ordering::Release);
+
+        assert!(!runtime.should_sync_at(250));
+        runtime.settle_until_ms.store(1_000, Ordering::Release);
+        assert!(runtime.should_sync_at(250));
+        assert!(!runtime.should_sync_at(499));
+        assert!(runtime.should_sync_at(500));
+        assert!(!runtime.should_sync_at(1_001));
+        assert_eq!(runtime.settle_until_ms.load(Ordering::Acquire), 0);
     }
 
     #[test]

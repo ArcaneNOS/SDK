@@ -107,6 +107,9 @@ static uint8_t arcane_specialist_build_set_button_is_live(
 static void arcane_specialist_build_set_hide_selector_buttons(ArcaneSpecialistBuildSetSelector* selector);
 static void __stdcall arcane_dispatch_gold_eater_spin_clicked(void);
 static void __stdcall arcane_dispatch_gold_eater_window_closed(void);
+static void arcane_gold_eater_clear_cached_window(void);
+static int arcane_gold_eater_cached_window_is_live(uintptr_t exe_base, uintptr_t root_widget);
+static int arcane_gold_eater_cached_window_is_current(void);
 static void __stdcall arcane_dispatch_raid_box_drop_window_closed(void);
 static void __stdcall arcane_dispatch_title_favorite_clicked(void);
 static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual);
@@ -881,13 +884,31 @@ static const uint16_t g_gold_eater_wheel_image_descriptor[4] = {
     ARCANE_GOLD_EATER_WHEEL_SIZE,
 };
 
+static void arcane_gold_eater_clear_cached_window(void)
+{
+    g_gold_eater_window = 0;
+    g_gold_eater_window_root = 0;
+    g_gold_eater_window_title = 0;
+    g_gold_eater_window_body = 0;
+    g_gold_eater_window_close_button = 0;
+    g_gold_eater_wheel_base_panel = 0;
+    memset(g_gold_eater_wheel_highlight_panels, 0, sizeof(g_gold_eater_wheel_highlight_panels));
+    g_gold_eater_spin_button = 0;
+    g_gold_eater_status_label = 0;
+    g_gold_eater_cost_label = 0;
+    memset(g_gold_eater_rewards, 0, sizeof(g_gold_eater_rewards));
+    g_gold_eater_selected_index = ARCANE_GOLD_EATER_NO_REWARD_INDEX;
+    g_gold_eater_npc_interaction_blocked = 0;
+}
+
 static int __cdecl arcane_gold_eater_native_window_is_visible(void)
 {
     int visible = 0;
 
     __try
     {
-        visible = g_gold_eater_window != 0 && *(uint8_t*)(g_gold_eater_window + 0x18) != 0;
+        visible = arcane_gold_eater_cached_window_is_current() &&
+                  *(uint8_t*)(g_gold_eater_window + 0x18) != 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -4197,6 +4218,145 @@ static uintptr_t arcane_community_quest_live_root_widget(uintptr_t exe_base)
     }
 
     return 0;
+}
+
+static int arcane_gold_eater_cached_widget_is_owned(
+    uintptr_t exe_base,
+    uintptr_t widget,
+    uintptr_t class_rva,
+    uintptr_t parent_widget,
+    size_t required_size)
+{
+    uintptr_t expected_class;
+
+    if (widget == 0 || parent_widget == 0 ||
+        !arcane_widget_pointer_looks_valid(exe_base, widget) ||
+        !arcane_native_pointer_is_writable_object(widget, required_size))
+    {
+        return 0;
+    }
+
+    expected_class = *(uintptr_t*)(exe_base + class_rva);
+    return expected_class != 0 &&
+                   *(uintptr_t*)widget == expected_class &&
+                   *(uintptr_t*)(widget + 0x08) == parent_widget
+               ? 1
+               : 0;
+}
+
+static int arcane_gold_eater_cached_button_is_owned(
+    uintptr_t exe_base,
+    uintptr_t button,
+    uintptr_t class_rva,
+    uintptr_t parent_widget,
+    uintptr_t click_handler)
+{
+    return arcane_gold_eater_cached_widget_is_owned(
+               exe_base,
+               button,
+               class_rva,
+               parent_widget,
+               0xC0u) &&
+                   *(uintptr_t*)(button + 0xB8) == click_handler &&
+                   *(uintptr_t*)(button + 0xBC) == g_gold_eater_window
+               ? 1
+               : 0;
+}
+
+static int arcane_gold_eater_cached_window_is_live(uintptr_t exe_base, uintptr_t root_widget)
+{
+    uintptr_t expected_class;
+    uintptr_t expected_parent;
+
+    if (exe_base == 0 || root_widget == 0 || g_gold_eater_window == 0 ||
+        g_gold_eater_window_root != root_widget)
+    {
+        return 0;
+    }
+    if (!arcane_community_quest_root_widget_looks_valid(exe_base, root_widget) ||
+        !arcane_native_pointer_is_writable_object(g_gold_eater_window, 0xC9u))
+    {
+        return 0;
+    }
+
+    expected_class = *(uintptr_t*)(exe_base + ARCANE_TEW_CUSTOM_FORM_CLASS_RVA);
+    if (expected_class == 0 || *(uintptr_t*)g_gold_eater_window != expected_class)
+    {
+        return 0;
+    }
+
+    expected_parent = *(uintptr_t*)(root_widget + 0x08);
+    if (expected_parent == 0)
+    {
+        expected_parent = root_widget;
+    }
+    if (*(uintptr_t*)(g_gold_eater_window + 0x08) != expected_parent)
+    {
+        return 0;
+    }
+
+    if (!arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_window_title,
+            ARCANE_TEW_LABELS_CLASS_RVA,
+            g_gold_eater_window,
+            0x20u) ||
+        !arcane_gold_eater_cached_button_is_owned(
+            exe_base,
+            g_gold_eater_window_close_button,
+            ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA,
+            g_gold_eater_window,
+            (uintptr_t)arcane_gold_eater_window_close_handler) ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_window_body,
+            ARCANE_TEW_PANEL_CLASS_RVA,
+            g_gold_eater_window,
+            0x20u) ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_cost_label,
+            ARCANE_TEW_LABELS_CLASS_RVA,
+            g_gold_eater_window_body,
+            0x20u) ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            g_gold_eater_wheel_base_panel,
+            ARCANE_TEW_PANEL_CLASS_RVA,
+            g_gold_eater_window_body,
+            0x20u) ||
+        !arcane_gold_eater_cached_button_is_owned(
+            exe_base,
+            g_gold_eater_spin_button,
+            ARCANE_TEW_CUSTOM_BUTTON_CLASS_RVA,
+            g_gold_eater_window_body,
+            (uintptr_t)arcane_gold_eater_spin_button_click_handler))
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+static int arcane_gold_eater_cached_window_is_current(void)
+{
+    uintptr_t exe_base;
+    uintptr_t root_widget;
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        arcane_gold_eater_clear_cached_window();
+        return 0;
+    }
+
+    root_widget = arcane_community_quest_live_root_widget(exe_base);
+    if (!arcane_gold_eater_cached_window_is_live(exe_base, root_widget))
+    {
+        arcane_gold_eater_clear_cached_window();
+        return 0;
+    }
+    return 1;
 }
 
 static uintptr_t arcane_community_quest_live_shortcut_widget(uintptr_t exe_base)
@@ -8110,16 +8270,17 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
     {
         return 0;
     }
-    if (g_gold_eater_window != 0 && g_gold_eater_window_root == root_widget)
-    {
-        return g_gold_eater_window;
-    }
 
     exe_base = arcane_main_module_base();
     if (exe_base == 0)
     {
         return 0;
     }
+    if (arcane_gold_eater_cached_window_is_live(exe_base, root_widget))
+    {
+        return g_gold_eater_window;
+    }
+    arcane_gold_eater_clear_cached_window();
 
     parent_widget = *(uintptr_t*)(root_widget + 0x08);
     if (parent_widget == 0)
@@ -8246,6 +8407,11 @@ static uintptr_t arcane_create_gold_eater_window(uintptr_t root_widget)
 
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 0);
+    if (!arcane_gold_eater_cached_window_is_live(exe_base, root_widget))
+    {
+        arcane_gold_eater_clear_cached_window();
+        return 0;
+    }
     return g_gold_eater_window;
 }
 
@@ -9452,7 +9618,6 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
     uintptr_t exe_base;
     uintptr_t root_widget;
     uintptr_t parent_widget;
-    uintptr_t set_visible_fn;
     int gold_eater_window_was_visible;
     int16_t window_left;
     int16_t window_top;
@@ -9468,6 +9633,18 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
         }
 
         root_widget = arcane_community_quest_live_root_widget(exe_base);
+        if (visible == 0)
+        {
+            if (arcane_gold_eater_cached_window_is_live(exe_base, root_widget))
+            {
+                arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 0);
+            }
+            else
+            {
+                arcane_gold_eater_clear_cached_window();
+            }
+            return 1;
+        }
         if (root_widget == 0)
         {
             return 0;
@@ -9480,63 +9657,60 @@ __declspec(dllexport) int arcane_set_gold_eater_window_visible(int visible)
 
         gold_eater_window_was_visible =
             g_gold_eater_window != 0 && *(uint8_t*)(g_gold_eater_window + 0x18) != 0 ? 1 : 0;
-        if (visible == 0)
+        parent_widget = *(uintptr_t*)(g_gold_eater_window + 0x08);
+        if (!gold_eater_window_was_visible)
         {
-            arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 0);
-        }
-        else
-        {
-            parent_widget = *(uintptr_t*)(g_gold_eater_window + 0x08);
-            if (!gold_eater_window_was_visible)
+            if (parent_widget != 0)
             {
-                if (parent_widget != 0)
-                {
-                    arcane_gold_eater_center_window(
-                        parent_widget,
-                        &window_left,
-                        &window_top,
-                        &window_right,
-                        &window_bottom);
-                    arcane_community_quest_set_bounds(
-                        g_gold_eater_window,
-                        window_left,
-                        window_top,
-                        window_right,
-                        window_bottom);
-                }
+                arcane_gold_eater_center_window(
+                    parent_widget,
+                    &window_left,
+                    &window_top,
+                    &window_right,
+                    &window_bottom);
+                arcane_community_quest_set_bounds(
+                    g_gold_eater_window,
+                    window_left,
+                    window_top,
+                    window_right,
+                    window_bottom);
             }
-            arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 1);
-            arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);
         }
+        arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 1);
+        arcane_gold_eater_show_native_modal_cover(g_gold_eater_window);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        arcane_gold_eater_clear_cached_window();
         return 0;
     }
 }
 
 __declspec(dllexport) int arcane_hide_existing_gold_eater_window(void)
 {
+    return arcane_set_gold_eater_window_visible(0);
+}
+
+__declspec(dllexport) int arcane_close_gold_eater_window_for_transition(void)
+{
     uintptr_t exe_base;
-    uintptr_t set_visible_fn;
+    uintptr_t root_widget;
 
     __try
     {
         exe_base = arcane_main_module_base();
-        if (exe_base == 0)
-        {
-            return 0;
-        }
-
-        if (g_gold_eater_window != 0)
+        root_widget = exe_base != 0 ? arcane_community_quest_live_root_widget(exe_base) : 0;
+        if (arcane_gold_eater_cached_window_is_live(exe_base, root_widget))
         {
             arcane_gold_eater_set_native_form_visible(g_gold_eater_window, 0);
         }
+        arcane_gold_eater_clear_cached_window();
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        arcane_gold_eater_clear_cached_window();
         return 0;
     }
 }
@@ -9547,6 +9721,10 @@ __declspec(dllexport) int arcane_clear_gold_eater_rewards(void)
 
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
         {
             arcane_gold_eater_clear_reward_slot(&g_gold_eater_rewards[reward_index]);
@@ -9566,6 +9744,10 @@ __declspec(dllexport) int arcane_set_gold_eater_wheel_visual_offset(uint32_t off
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         arcane_gold_eater_set_visual_offset(offset);
         return 1;
     }
@@ -9579,6 +9761,10 @@ __declspec(dllexport) int arcane_set_gold_eater_visual_highlight_index(uint32_t 
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (reward_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
         {
             arcane_gold_eater_set_wheel_highlight(ARCANE_GOLD_EATER_NO_REWARD_INDEX);
@@ -9598,6 +9784,10 @@ __declspec(dllexport) int arcane_set_gold_eater_action_mode(int clear_mode)
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (g_gold_eater_wheel_base_panel == 0)
         {
             return 0;
@@ -9623,6 +9813,10 @@ __declspec(dllexport) int arcane_update_gold_eater_reward(
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (selected != 0)
         {
             g_gold_eater_selected_index = reward_index;
@@ -9645,6 +9839,10 @@ __declspec(dllexport) int arcane_set_gold_eater_highlight_index(uint32_t reward_
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (reward_index >= ARCANE_GOLD_EATER_REWARD_COUNT)
         {
             return 0;
@@ -9662,6 +9860,10 @@ __declspec(dllexport) int arcane_set_gold_eater_status(const char* status)
 {
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (g_gold_eater_status_label == 0)
         {
             return 1;
@@ -9681,6 +9883,10 @@ __declspec(dllexport) int arcane_set_gold_eater_spin_cost(uint32_t cost)
 
     __try
     {
+        if (!arcane_gold_eater_cached_window_is_current())
+        {
+            return 0;
+        }
         if (g_gold_eater_cost_label == 0)
         {
             return 0;
