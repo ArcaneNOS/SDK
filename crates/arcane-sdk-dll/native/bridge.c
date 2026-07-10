@@ -8285,6 +8285,25 @@ static void arcane_status_timer_style_countdown_text(uintptr_t label)
     style[10] = ARCANE_STATUS_TIMER_TEXT_SHADOW_MODE;
 }
 
+static void arcane_status_timer_reset_local_window_state(void)
+{
+    uint32_t row_index;
+
+    g_status_timer_update_active = 0;
+    g_status_timer_update_loading = 0;
+    g_status_timer_update_row_count = 0;
+    g_status_timer_committed_row_count = ARCANE_STATUS_TIMER_ROW_CAPACITY + 1u;
+    g_status_timer_committed_loading = 2u;
+    for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_CAPACITY; ++row_index)
+    {
+        ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
+        memset(&row->committed, 0, sizeof(row->committed));
+        row->committed.visible = 2u;
+        memset(&row->staged, 0, sizeof(row->staged));
+        row->staged_received = 0;
+    }
+}
+
 static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
 {
     uintptr_t exe_base;
@@ -8305,6 +8324,7 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
     {
         return g_status_timer_tree_ready ? g_status_timer_window : 0;
     }
+    arcane_status_timer_reset_local_window_state();
     g_status_timer_tree_ready = 0;
 
     exe_base = arcane_main_module_base();
@@ -8650,30 +8670,26 @@ __declspec(dllexport) int arcane_set_status_timer_window_visible(int visible)
         {
             return 0;
         }
-
-        root_widget = arcane_community_quest_live_root_widget(exe_base);
-        if (root_widget == 0)
-        {
-            return 0;
-        }
-
-        if (arcane_create_status_timer_window(root_widget) == 0)
-        {
-            return 0;
-        }
-
         if (visible == 0)
         {
-            arcane_gold_eater_set_native_form_visible(g_status_timer_window, 0);
+            if (g_status_timer_window != 0)
+            {
+                arcane_gold_eater_set_native_form_visible(g_status_timer_window, 0);
+            }
+            arcane_status_timer_reset_local_window_state();
+            return 1;
         }
-        else
+        root_widget = arcane_community_quest_live_root_widget(exe_base);
+        if (root_widget == 0 || arcane_create_status_timer_window(root_widget) == 0)
         {
-            arcane_gold_eater_set_native_form_visible(g_status_timer_window, 1);
+            return 0;
         }
+        arcane_gold_eater_set_native_form_visible(g_status_timer_window, 1);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        g_status_timer_update_active = 0;
         return 0;
     }
 }
@@ -8686,10 +8702,12 @@ __declspec(dllexport) int arcane_hide_existing_status_timer_window(void)
         {
             arcane_gold_eater_set_native_form_visible(g_status_timer_window, 0);
         }
+        arcane_status_timer_reset_local_window_state();
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        g_status_timer_update_active = 0;
         return 0;
     }
 }

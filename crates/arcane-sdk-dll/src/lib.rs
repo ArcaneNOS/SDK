@@ -10935,6 +10935,50 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_agenda_hide_resets_without_constructing_a_window() {
+        let bridge = include_str!("../native/bridge.c");
+        let visible = bridge
+            .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_hide_existing_status_timer_window")
+                    .next()
+            })
+            .expect("status timer visible export exists");
+        let hide = bridge
+            .split("__declspec(dllexport) int arcane_hide_existing_status_timer_window")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_begin_status_timer_window_update")
+                    .next()
+            })
+            .expect("status timer hide export exists");
+        let create = bridge
+            .split("static uintptr_t arcane_create_status_timer_window")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("__declspec(dllexport) int arcane_set_status_timer_window_visible")
+                    .next()
+            })
+            .expect("status timer constructor exists");
+
+        assert!(bridge.contains("arcane_status_timer_reset_local_window_state"));
+        assert!(
+            visible.find("if (visible == 0)").unwrap()
+                < visible
+                    .find("arcane_community_quest_live_root_widget")
+                    .unwrap()
+        );
+        assert!(hide.contains("arcane_status_timer_reset_local_window_state();"));
+        assert!(!hide.contains("arcane_create_status_timer_window"));
+        assert!(create.contains("arcane_status_timer_reset_local_window_state();"));
+        assert!(bridge.contains("row->committed.visible = 2u;"));
+    }
+
+    #[test]
     fn status_timer_window_uses_stock_dark_readable_style() {
         let bridge = include_str!("../native/bridge.c");
         let status_window = bridge
