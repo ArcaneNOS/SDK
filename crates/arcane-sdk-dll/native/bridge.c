@@ -270,8 +270,8 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_CLOSE_DOWN_DESC_PTR_RVA 0x0038C408u
 #define ARCANE_COMMUNITY_QUEST_WINDOW_LEFT 70
 #define ARCANE_COMMUNITY_QUEST_WINDOW_TOP 40
-#define ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH 520
-#define ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT 250
+#define ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH 580
+#define ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT 300
 #define ARCANE_COMMUNITY_QUEST_WINDOW_DRAG_HEIGHT 28
 #define ARCANE_COMMUNITY_QUEST_TASK_TAB_LEFT 11
 #define ARCANE_COMMUNITY_QUEST_TASK_TAB_RIGHT 103
@@ -280,6 +280,16 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_TAB_TOP 33
 #define ARCANE_COMMUNITY_QUEST_TAB_BOTTOM 60
 #define ARCANE_COMMUNITY_QUEST_ROW_COUNT 3u
+#define ARCANE_COMMUNITY_QUEST_NAV_LEFT 8
+#define ARCANE_COMMUNITY_QUEST_NAV_TOP 8
+#define ARCANE_COMMUNITY_QUEST_NAV_RIGHT 182
+#define ARCANE_COMMUNITY_QUEST_NAV_BOTTOM 221
+#define ARCANE_COMMUNITY_QUEST_DETAIL_LEFT 186
+#define ARCANE_COMMUNITY_QUEST_DETAIL_TOP 8
+#define ARCANE_COMMUNITY_QUEST_DETAIL_RIGHT 556
+#define ARCANE_COMMUNITY_QUEST_DETAIL_BOTTOM 221
+#define ARCANE_COMMUNITY_QUEST_NAV_ROW_HEIGHT 58
+#define ARCANE_COMMUNITY_QUEST_NAV_ROW_GAP 4
 #define ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR 0xFFFFFFFFu
 #define ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR 0xFFE5D7B7u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
@@ -545,6 +555,16 @@ static ArcaneNativeLease g_community_quest_window_header_label_lease = {0};
 static ArcaneNativeLease g_community_quest_window_personal_tab_label_lease = {0};
 static ArcaneNativeLease g_community_quest_window_body_lease = {0};
 static ArcaneNativeLease g_community_quest_window_close_button_lease = {0};
+static ArcaneNativeLease g_community_quest_window_navigation_panel_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_panel_lease = {0};
+static ArcaneNativeLease g_community_quest_window_waiting_label_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_title_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_objective_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_progress_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_reward_name_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_remaining_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_gauge_lease = {0};
+static ArcaneNativeLease g_community_quest_window_detail_status_lease = {0};
 #define g_community_quest_window ARCANE_LEASE_OBJECT(g_community_quest_window_lease)
 #define g_community_quest_window_root ARCANE_LEASE_OBJECT(g_community_quest_window_root_lease)
 #define g_community_quest_window_title ARCANE_LEASE_OBJECT(g_community_quest_window_title_lease)
@@ -555,6 +575,16 @@ static ArcaneNativeLease g_community_quest_window_close_button_lease = {0};
 #define g_community_quest_window_personal_tab_label ARCANE_LEASE_OBJECT(g_community_quest_window_personal_tab_label_lease)
 #define g_community_quest_window_body ARCANE_LEASE_OBJECT(g_community_quest_window_body_lease)
 #define g_community_quest_window_close_button ARCANE_LEASE_OBJECT(g_community_quest_window_close_button_lease)
+#define g_community_quest_window_navigation_panel ARCANE_LEASE_OBJECT(g_community_quest_window_navigation_panel_lease)
+#define g_community_quest_window_detail_panel ARCANE_LEASE_OBJECT(g_community_quest_window_detail_panel_lease)
+#define g_community_quest_window_waiting_label ARCANE_LEASE_OBJECT(g_community_quest_window_waiting_label_lease)
+#define g_community_quest_window_detail_title ARCANE_LEASE_OBJECT(g_community_quest_window_detail_title_lease)
+#define g_community_quest_window_detail_objective ARCANE_LEASE_OBJECT(g_community_quest_window_detail_objective_lease)
+#define g_community_quest_window_detail_progress ARCANE_LEASE_OBJECT(g_community_quest_window_detail_progress_lease)
+#define g_community_quest_window_detail_reward_name ARCANE_LEASE_OBJECT(g_community_quest_window_detail_reward_name_lease)
+#define g_community_quest_window_detail_remaining ARCANE_LEASE_OBJECT(g_community_quest_window_detail_remaining_lease)
+#define g_community_quest_window_detail_gauge ARCANE_LEASE_OBJECT(g_community_quest_window_detail_gauge_lease)
+#define g_community_quest_window_detail_status ARCANE_LEASE_OBJECT(g_community_quest_window_detail_status_lease)
 static uint8_t g_community_quest_button_creation_enabled = 0;
 static uint8_t g_community_quest_window_dragging = 0;
 static int16_t g_community_quest_window_drag_offset_x = 0;
@@ -573,19 +603,40 @@ static const uint16_t g_status_timer_button_descriptors[3][4] = {
     {60, 0, 30, 30},
 };
 static const uint16_t g_title_favorite_header_star_descriptor[4] = {490, 454, 15, 15};
+#define ARCANE_COMMUNITY_QUEST_TEXT_TITLE_CAPACITY 64u
+#define ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY 160u
+#define ARCANE_COMMUNITY_QUEST_TEXT_PROGRESS_CAPACITY 96u
+#define ARCANE_COMMUNITY_QUEST_TEXT_REWARD_NAME_CAPACITY 96u
+#define ARCANE_COMMUNITY_QUEST_TEXT_REMAINING_CAPACITY 48u
 typedef struct ArcaneCommunityQuestRowWidgets
 {
     ArcaneNativeLease panel;
     ArcaneNativeLease title_label;
-    ArcaneNativeLease category_label;
     ArcaneNativeLease progress_label;
     ArcaneNativeLease reward_slot;
     ArcaneNativeLease reward_slot_data;
+    char title[ARCANE_COMMUNITY_QUEST_TEXT_TITLE_CAPACITY];
+    char objective[ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY];
+    char progress[ARCANE_COMMUNITY_QUEST_TEXT_PROGRESS_CAPACITY];
+    char reward_name[ARCANE_COMMUNITY_QUEST_TEXT_REWARD_NAME_CAPACITY];
+    uint32_t progress_percent;
     uint32_t reward_buff_card_id;
+    uint8_t completed;
     uint8_t visible;
 } ArcaneCommunityQuestRowWidgets;
 
+typedef struct ArcaneCommunityQuestDetailReward
+{
+    ArcaneNativeLease slot;
+    ArcaneNativeLease slot_data;
+    uint32_t row_index;
+    uint32_t reward_buff_card_id;
+} ArcaneCommunityQuestDetailReward;
+
 static ArcaneCommunityQuestRowWidgets g_community_quest_rows[ARCANE_COMMUNITY_QUEST_ROW_COUNT];
+static uint32_t g_community_quest_selected_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+static char g_community_quest_remaining_text[ARCANE_COMMUNITY_QUEST_TEXT_REMAINING_CAPACITY];
+static ArcaneCommunityQuestDetailReward g_community_quest_detail_reward = {0};
 
 static void arcane_community_quest_clear_reward_buff_hover_info(void);
 static uintptr_t arcane_community_quest_create_label(
@@ -7551,51 +7602,102 @@ static uintptr_t arcane_create_community_quest_window(uintptr_t root_widget)
         arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_body, 1);
     }
 
+    g_community_quest_window_navigation_panel = arcane_community_quest_create_panel(
+        g_community_quest_window_body,
+        ARCANE_COMMUNITY_QUEST_NAV_LEFT,
+        ARCANE_COMMUNITY_QUEST_NAV_TOP,
+        ARCANE_COMMUNITY_QUEST_NAV_RIGHT,
+        ARCANE_COMMUNITY_QUEST_NAV_BOTTOM,
+        ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+    g_community_quest_window_detail_panel = arcane_community_quest_create_panel(
+        g_community_quest_window_body,
+        ARCANE_COMMUNITY_QUEST_DETAIL_LEFT,
+        ARCANE_COMMUNITY_QUEST_DETAIL_TOP,
+        ARCANE_COMMUNITY_QUEST_DETAIL_RIGHT,
+        ARCANE_COMMUNITY_QUEST_DETAIL_BOTTOM,
+        ARCANE_COMMUNITY_QUEST_BODY_DESC_PTR_RVA,
+        ARCANE_COMMUNITY_QUEST_HEADER_STRETCH_PTR_RVA);
+
+    g_community_quest_window_detail_title = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 12, 10, 350, 30, 0xFFFFD46Au, "");
+    g_community_quest_window_detail_objective = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 12, 34, 350, 72, 0xFFE5D7B7u, "");
+    g_community_quest_window_detail_progress = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 12, 82, 350, 100, 0xFF84A2FFu, "");
+    g_community_quest_window_detail_gauge = arcane_community_quest_create_progress_gauge(
+        g_community_quest_window_detail_panel, 12, 104, 350, 116);
+    g_community_quest_window_detail_remaining = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 12, 124, 350, 143, 0xFF84A2FFu, "");
+    ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot) = arcane_community_quest_create_reward_slot(
+        g_community_quest_window_detail_panel, 12, 158, 48, 194);
+    g_community_quest_window_detail_reward_name = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 58, 158, 350, 179, 0xFFFFFFFFu, "");
+    g_community_quest_window_detail_status = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel, 58, 181, 350, 202, 0xFFE5D7B7u, "");
+    g_community_quest_window_waiting_label = arcane_community_quest_create_label(
+        g_community_quest_window_detail_panel,
+        12,
+        92,
+        350,
+        121,
+        0xFFE5D7B7u,
+        "Waiting for mission data...");
+    g_community_quest_detail_reward.row_index = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+    g_community_quest_detail_reward.reward_buff_card_id = 0;
+
     for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
     {
-        row_top = (int16_t)(8 + row_index * 55);
+        row_top = (int16_t)(6 + row_index *
+            (ARCANE_COMMUNITY_QUEST_NAV_ROW_HEIGHT + ARCANE_COMMUNITY_QUEST_NAV_ROW_GAP));
         row = &g_community_quest_rows[row_index];
         row->visible = 0;
+        row->title[0] = '\0';
+        row->objective[0] = '\0';
+        row->progress[0] = '\0';
+        row->reward_name[0] = '\0';
+        row->progress_percent = 0;
+        row->completed = 0;
         row->reward_buff_card_id = 0;
         ARCANE_LEASE_OBJECT(row->panel) = arcane_community_quest_create_panel(
-            g_community_quest_window_body != 0 ? g_community_quest_window_body : g_community_quest_window,
-            8,
+            g_community_quest_window_navigation_panel,
+            6,
             row_top,
-            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 34,
-            (int16_t)(row_top + 50),
+            ARCANE_COMMUNITY_QUEST_NAV_RIGHT - ARCANE_COMMUNITY_QUEST_NAV_LEFT - 6,
+            (int16_t)(row_top + ARCANE_COMMUNITY_QUEST_NAV_ROW_HEIGHT),
             ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
             ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
         ARCANE_LEASE_OBJECT(row->title_label) = arcane_community_quest_create_label(
             ARCANE_LEASE_OBJECT(row->panel),
-            12,
-            5,
-            390,
-            22,
+            8,
+            8,
+            160,
+            27,
             0xFFFFFFFFu,
             "");
-        ARCANE_LEASE_OBJECT(row->category_label) = arcane_community_quest_create_label(
-            ARCANE_LEASE_OBJECT(row->panel),
-            12,
-            21,
-            240,
-            37,
-            0xFFA28A84u,
-            "Daily Tasks");
         ARCANE_LEASE_OBJECT(row->progress_label) = arcane_community_quest_create_label(
             ARCANE_LEASE_OBJECT(row->panel),
-            12,
-            35,
-            410,
-            49,
-            0xFF84A2FFu,
+            8,
+            32,
+            160,
+            50,
+            ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR,
             "");
-        ARCANE_LEASE_OBJECT(row->reward_slot) = arcane_community_quest_create_reward_slot(
-            ARCANE_LEASE_OBJECT(row->panel),
-            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 82,
-            10,
-            ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 52,
-            40);
     }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_progress, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_remaining, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_gauge, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_reward_name, 0);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_status, 0);
+    arcane_native_set_widget_visible(
+        set_visible_fn,
+        ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot),
+        0);
 
     arcane_set_community_quest_window_tab(g_community_quest_active_tab);
     arcane_native_set_widget_visible(exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA, g_community_quest_window, 0);
@@ -9389,12 +9491,29 @@ __declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
             row = &g_community_quest_rows[row_index];
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), 0);
             row->visible = 0;
+            row->title[0] = '\0';
+            row->objective[0] = '\0';
+            row->progress[0] = '\0';
+            row->reward_name[0] = '\0';
+            row->progress_percent = 0;
+            row->completed = 0;
+            row->reward_buff_card_id = 0;
             arcane_community_quest_clear_reward_buff_slot(row);
         }
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_progress, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_remaining, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_gauge, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_reward_name, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_status, 0);
+        arcane_native_set_widget_visible(
+            set_visible_fn,
+            ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot),
+            0);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)

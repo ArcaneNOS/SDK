@@ -11141,6 +11141,28 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_window_builds_leased_split_journal_tree() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(bridge.contains("ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH 580"));
+        assert!(bridge.contains("ARCANE_COMMUNITY_QUEST_WINDOW_HEIGHT 300"));
+        assert!(bridge.contains("g_community_quest_window_navigation_panel_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_panel_lease"));
+        assert!(bridge.contains("g_community_quest_window_waiting_label_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_title_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_objective_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_progress_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_reward_name_lease"));
+        assert!(bridge.contains("g_community_quest_window_detail_gauge_lease"));
+        assert!(bridge.contains("ArcaneCommunityQuestDetailReward"));
+        assert!(bridge.contains("ArcaneCommunityQuestRowWidgets"));
+        assert!(bridge.contains(
+            "char objective[ARCANE_COMMUNITY_QUEST_TEXT_OBJECTIVE_CAPACITY]"
+        ));
+        assert!(!bridge.contains("ArcaneNativeLease category_label;"));
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 
