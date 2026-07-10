@@ -11192,6 +11192,26 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_mouse_selects_navigation_rows_before_dragging() {
+        let bridge = include_str!("../native/bridge.c");
+        let handler = bridge
+            .split("arcane_handle_community_quest_window_mouse_message")
+            .nth(1)
+            .expect("community mission mouse handler exists");
+
+        assert!(bridge.contains("arcane_community_quest_hit_test_navigation_row"));
+        assert!(bridge.contains("arcane_community_quest_select_row"));
+        assert!(bridge.contains("ARCANE_COMMUNITY_QUEST_SELECTED_TITLE_COLOR"));
+        assert!(bridge.contains("ARCANE_COMMUNITY_QUEST_COMPLETED_TEXT_COLOR"));
+        assert!(
+            handler.find("arcane_community_quest_select_row").unwrap()
+                < handler
+                    .find("g_community_quest_window_dragging = 1")
+                    .unwrap()
+        );
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 

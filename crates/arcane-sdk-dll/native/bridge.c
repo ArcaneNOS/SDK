@@ -9676,13 +9676,65 @@ static void arcane_community_quest_refresh_navigation_style(void)
         }
         arcane_community_quest_set_label_color(
             ARCANE_LEASE_OBJECT(row->title_label),
-            ARCANE_COMMUNITY_QUEST_NORMAL_TITLE_COLOR);
+            row_index == g_community_quest_selected_row
+                ? ARCANE_COMMUNITY_QUEST_SELECTED_TITLE_COLOR
+                : ARCANE_COMMUNITY_QUEST_NORMAL_TITLE_COLOR);
         arcane_community_quest_set_label_color(
             ARCANE_LEASE_OBJECT(row->progress_label),
             row->completed != 0
                 ? ARCANE_COMMUNITY_QUEST_COMPLETED_TEXT_COLOR
                 : ARCANE_COMMUNITY_QUEST_PROGRESS_TEXT_COLOR);
     }
+}
+
+static uint32_t arcane_community_quest_hit_test_navigation_row(
+    int32_t mouse_x,
+    int32_t mouse_y)
+{
+    uint32_t row_index;
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+
+    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    {
+        if (g_community_quest_rows[row_index].visible == 0)
+        {
+            continue;
+        }
+        if (!arcane_community_quest_read_widget_absolute_rect(
+                ARCANE_LEASE_OBJECT(g_community_quest_rows[row_index].panel),
+                &left,
+                &top,
+                &right,
+                &bottom))
+        {
+            continue;
+        }
+        if (mouse_x >= left && mouse_x < right && mouse_y >= top && mouse_y < bottom)
+        {
+            return row_index;
+        }
+    }
+    return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+}
+
+static void arcane_community_quest_select_row(uint32_t row_index)
+{
+    if (row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+        g_community_quest_rows[row_index].visible == 0)
+    {
+        return;
+    }
+    if (g_community_quest_selected_row == row_index)
+    {
+        return;
+    }
+    arcane_community_quest_clear_reward_buff_hover_info();
+    g_community_quest_selected_row = row_index;
+    arcane_community_quest_refresh_navigation_style();
+    arcane_community_quest_refresh_selected_detail();
 }
 
 static void arcane_community_quest_refresh_selected_detail(void)
@@ -10074,6 +10126,7 @@ __declspec(dllexport) int arcane_handle_community_quest_window_mouse_message(
     int32_t reward_top;
     int32_t native_mouse_x;
     int32_t native_mouse_y;
+    uint32_t navigation_row;
     uint32_t reward_row;
 
     __try
@@ -10120,6 +10173,18 @@ __declspec(dllexport) int arcane_handle_community_quest_window_mouse_message(
             {
                 arcane_set_community_quest_window_tab(1);
                 arcane_community_quest_native_tab_changed(1);
+                return 1;
+            }
+        }
+
+        if (message == 0x0201u)
+        {
+            navigation_row = arcane_community_quest_hit_test_navigation_row(
+                native_mouse_x,
+                native_mouse_y);
+            if (navigation_row != ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+            {
+                arcane_community_quest_select_row(navigation_row);
                 return 1;
             }
         }
