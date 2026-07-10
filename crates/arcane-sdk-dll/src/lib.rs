@@ -11163,6 +11163,20 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_split_journal_commits_rows_transactionally() {
+        let production = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(production.contains("arcane_begin_community_quest_window_update"));
+        assert!(production.contains("arcane_commit_community_quest_window_update"));
+        assert!(bridge.contains("arcane_community_quest_select_first_visible_row"));
+        assert!(bridge.contains("arcane_community_quest_refresh_selected_detail"));
+        assert!(bridge.contains("Waiting for mission data..."));
+        assert!(bridge.contains("g_community_quest_selected_row"));
+        assert!(bridge.contains("arcane_community_quest_copy_text"));
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 

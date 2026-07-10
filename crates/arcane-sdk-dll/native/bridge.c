@@ -292,6 +292,10 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_NAV_ROW_GAP 4
 #define ARCANE_COMMUNITY_QUEST_TAB_ACTIVE_TEXT_COLOR 0xFFFFFFFFu
 #define ARCANE_COMMUNITY_QUEST_TAB_INACTIVE_TEXT_COLOR 0xFFE5D7B7u
+#define ARCANE_COMMUNITY_QUEST_SELECTED_TITLE_COLOR 0xFFFFD46Au
+#define ARCANE_COMMUNITY_QUEST_NORMAL_TITLE_COLOR 0xFFFFFFFFu
+#define ARCANE_COMMUNITY_QUEST_PROGRESS_TEXT_COLOR 0xFF84A2FFu
+#define ARCANE_COMMUNITY_QUEST_COMPLETED_TEXT_COLOR 0xFFC8F6B0u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
@@ -639,6 +643,8 @@ static char g_community_quest_remaining_text[ARCANE_COMMUNITY_QUEST_TEXT_REMAINI
 static ArcaneCommunityQuestDetailReward g_community_quest_detail_reward = {0};
 
 static void arcane_community_quest_clear_reward_buff_hover_info(void);
+static void arcane_community_quest_refresh_navigation_style(void);
+static void arcane_community_quest_refresh_selected_detail(void);
 static uintptr_t arcane_community_quest_create_label(
     uintptr_t parent_widget,
     int16_t left,
@@ -9522,13 +9528,94 @@ __declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
     }
 }
 
+static void arcane_community_quest_copy_text(char* destination, size_t capacity, const char* source)
+{
+    size_t index;
+
+    if (destination == NULL || capacity == 0)
+    {
+        return;
+    }
+    if (source == NULL)
+    {
+        destination[0] = '\0';
+        return;
+    }
+    for (index = 0; index + 1 < capacity && source[index] != '\0'; ++index)
+    {
+        destination[index] = source[index];
+    }
+    destination[index] = '\0';
+}
+
+static uint32_t arcane_community_quest_select_first_visible_row(void)
+{
+    uint32_t row_index;
+
+    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    {
+        if (g_community_quest_rows[row_index].visible != 0)
+        {
+            return row_index;
+        }
+    }
+    return ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+}
+
 __declspec(dllexport) int arcane_begin_community_quest_window_update(
     uint32_t active_tab,
     const char* remaining)
 {
-    (void)active_tab;
-    (void)remaining;
-    return g_community_quest_window != 0 ? 1 : 0;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    uint32_t row_index;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0)
+        {
+            return 0;
+        }
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        g_community_quest_active_tab = active_tab != 0 ? 1 : 0;
+        arcane_set_community_quest_window_tab(g_community_quest_active_tab);
+        arcane_community_quest_copy_text(
+            g_community_quest_remaining_text,
+            sizeof(g_community_quest_remaining_text),
+            remaining);
+        arcane_community_quest_clear_reward_buff_hover_info();
+        g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+        g_community_quest_pressed_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
+
+        for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+        {
+            row = &g_community_quest_rows[row_index];
+            row->visible = 0;
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
+            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 0);
+        }
+
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 1);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_progress, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_remaining, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_gauge, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_reward_name, 0);
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_status, 0);
+        arcane_native_set_widget_visible(
+            set_visible_fn,
+            ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot),
+            0);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
 }
 
 __declspec(dllexport) int arcane_update_community_quest_window_row(
@@ -9542,21 +9629,136 @@ __declspec(dllexport) int arcane_update_community_quest_window_row(
     uint32_t reward_buff_card_id,
     int visible)
 {
-    (void)row_index;
-    (void)title;
-    (void)objective;
-    (void)progress;
-    (void)reward_name;
-    (void)progress_percent;
-    (void)completed;
-    (void)reward_buff_card_id;
-    (void)visible;
-    return g_community_quest_window != 0 ? 1 : 0;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0 ||
+            row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+        {
+            return 0;
+        }
+        row = &g_community_quest_rows[row_index];
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        row->visible = visible != 0 ? 1 : 0;
+        row->completed = completed != 0 ? 1 : 0;
+        row->progress_percent = progress_percent > 100 ? 100 : progress_percent;
+        row->reward_buff_card_id = reward_buff_card_id;
+        arcane_community_quest_copy_text(row->title, sizeof(row->title), title);
+        arcane_community_quest_copy_text(row->objective, sizeof(row->objective), objective);
+        arcane_community_quest_copy_text(row->progress, sizeof(row->progress), progress);
+        arcane_community_quest_copy_text(row->reward_name, sizeof(row->reward_name), reward_name);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->title_label), row->title);
+        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->progress_label), row->progress);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), row->visible);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), row->visible);
+        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), row->visible);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+static void arcane_community_quest_refresh_navigation_style(void)
+{
+    uint32_t row_index;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    for (row_index = 0; row_index < ARCANE_COMMUNITY_QUEST_ROW_COUNT; ++row_index)
+    {
+        row = &g_community_quest_rows[row_index];
+        if (row->visible == 0)
+        {
+            continue;
+        }
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->title_label),
+            ARCANE_COMMUNITY_QUEST_NORMAL_TITLE_COLOR);
+        arcane_community_quest_set_label_color(
+            ARCANE_LEASE_OBJECT(row->progress_label),
+            row->completed != 0
+                ? ARCANE_COMMUNITY_QUEST_COMPLETED_TEXT_COLOR
+                : ARCANE_COMMUNITY_QUEST_PROGRESS_TEXT_COLOR);
+    }
+}
+
+static void arcane_community_quest_refresh_selected_detail(void)
+{
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+    ArcaneCommunityQuestRowWidgets* row;
+
+    if (g_community_quest_selected_row >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
+    {
+        return;
+    }
+    row = &g_community_quest_rows[g_community_quest_selected_row];
+    if (row->visible == 0)
+    {
+        return;
+    }
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_community_quest_assign_label_text(g_community_quest_window_detail_title, row->title);
+    arcane_community_quest_assign_label_text(g_community_quest_window_detail_objective, row->objective);
+    arcane_community_quest_assign_label_text(g_community_quest_window_detail_progress, row->progress);
+    arcane_community_quest_assign_label_text(g_community_quest_window_detail_remaining, g_community_quest_remaining_text);
+    arcane_community_quest_assign_label_text(g_community_quest_window_detail_reward_name, row->reward_name);
+    arcane_community_quest_assign_label_text(
+        g_community_quest_window_detail_status,
+        g_community_quest_active_tab != 0
+            ? (row->completed != 0 ? "Contribution completed" : "Your contribution")
+            : (row->completed != 0 ? "Completed" : "In progress"));
+    arcane_community_quest_set_progress_percent(g_community_quest_window_detail_gauge, row->progress_percent);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_title, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_objective, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_progress, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_remaining, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_gauge, 1);
+    arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_detail_status, 1);
 }
 
 __declspec(dllexport) int arcane_commit_community_quest_window_update(void)
 {
-    return g_community_quest_window != 0 ? 1 : 0;
+    uintptr_t exe_base;
+    uintptr_t set_visible_fn;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 || g_community_quest_window == 0)
+        {
+            return 0;
+        }
+        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+        if (g_community_quest_selected_row >= ARCANE_COMMUNITY_QUEST_ROW_COUNT ||
+            g_community_quest_rows[g_community_quest_selected_row].visible == 0)
+        {
+            g_community_quest_selected_row = arcane_community_quest_select_first_visible_row();
+        }
+        if (g_community_quest_selected_row == ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW)
+        {
+            arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 1);
+            return 1;
+        }
+        arcane_native_set_widget_visible(set_visible_fn, g_community_quest_window_waiting_label, 0);
+        arcane_community_quest_refresh_navigation_style();
+        arcane_community_quest_refresh_selected_detail();
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
 }
 
 static uint32_t arcane_community_quest_hit_test_reward_slot(
