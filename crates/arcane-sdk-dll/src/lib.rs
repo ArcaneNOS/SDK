@@ -661,6 +661,7 @@ struct CommunityQuestNativeRuntimeState {
     player_state: RuntimeSnapshotCell<PlayerCharacterState>,
     active: AtomicBool,
     active_tab: AtomicU32,
+    render_pending: AtomicBool,
     last_native_button_click_ms: AtomicU64,
 }
 
@@ -681,6 +682,7 @@ impl CommunityQuestNativeRuntimeState {
         }
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
+        self.render_pending.store(false, Ordering::Release);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
         NATIVE_UI_COMMITS.request(UI_COMMIT_COMMUNITY);
@@ -693,6 +695,7 @@ impl CommunityQuestNativeRuntimeState {
         self.player_state.clear();
         self.active.store(false, Ordering::Release);
         self.active_tab.store(0, Ordering::Release);
+        self.render_pending.store(false, Ordering::Release);
         self.last_native_button_click_ms.store(0, Ordering::Release);
         COMMUNITY_QUEST_BUTTON_SYNC_FLAGS.store(u32::MAX, Ordering::Release);
         NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_COMMUNITY);
@@ -705,6 +708,7 @@ impl CommunityQuestNativeRuntimeState {
     fn close_for_screen_exit(&self) {
         self.active.store(false, Ordering::Release);
         self.pending_snapshot.clear();
+        self.render_pending.store(false, Ordering::Release);
         NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS | UI_COMMIT_COMMUNITY);
     }
 
@@ -765,6 +769,7 @@ impl CommunityQuestNativeRuntimeState {
 
     fn clear_active(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
+            self.render_pending.store(false, Ordering::Release);
             unsafe {
                 let _ = arcane_hide_existing_community_quest_window();
             }
@@ -865,6 +870,7 @@ impl CommunityQuestNativeRuntimeState {
             return;
         };
         self.pending_snapshot.replace(snapshot);
+        self.render_pending.store(true, Ordering::Release);
         NATIVE_UI_COMMITS.request(UI_COMMIT_COMMUNITY);
     }
 
@@ -873,11 +879,11 @@ impl CommunityQuestNativeRuntimeState {
         if !self.active() {
             return;
         }
+        if !self.render_pending.swap(false, Ordering::AcqRel) {
+            return;
+        }
         if let Some(snapshot) = self.pending_snapshot.get() {
             let _ = self.render_snapshot(snapshot);
-        } else if let Some(state) = self.state.get() {
-            let snapshot = state.snapshot();
-            let _ = self.render_snapshot(&snapshot);
         }
     }
 
@@ -10907,6 +10913,37 @@ preferred_base_address = 0x00400000
                 "arcane_set_community_quest_button_creation_enabled(player_in_world as i32)"
             ),
             "native creation must only be enabled after the runtime sees an in-world character",
+        );
+    }
+
+    #[test]
+    fn community_quest_rows_render_only_after_a_new_snapshot() {
+        let production_source = production_lib_source();
+        let runtime = production_source
+            .split("impl CommunityQuestNativeRuntimeState")
+            .nth(1)
+            .and_then(|chunk| chunk.split("#[derive(Clone, Debug)]\nstruct StatusTimerSnapshot").next())
+            .expect("community quest native runtime implementation should exist");
+        let recv = runtime
+            .split("fn handle_recv_packet(&self, packet: &str)")
+            .nth(1)
+            .and_then(|chunk| chunk.split("fn commit_ui(&self)").next())
+            .expect("community quest receive handler should exist");
+        let commit = runtime
+            .split("fn commit_ui(&self)")
+            .nth(1)
+            .and_then(|chunk| chunk.split("fn commit_close(&self)").next())
+            .expect("community quest UI commit should exist");
+
+        assert!(
+            production_source.contains("render_pending: AtomicBool")
+                && recv.contains("self.render_pending.store(true, Ordering::Release);")
+                && commit.contains("self.render_pending.swap(false, Ordering::AcqRel)"),
+            "community quest row rendering must consume a one-shot dirty flag set by cqst packets",
+        );
+        assert!(
+            !commit.contains("else if let Some(state) = self.state.get()"),
+            "the per-message button sync must not rebuild rows from the cached state when no new cqst snapshot exists",
         );
     }
 
