@@ -248,6 +248,15 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_SLOT_MOUSE_RELEASE_RVA 0x0033EF5Cu
 #define ARCANE_COMMUNITY_QUEST_PANEL_SET_MODE_RVA 0x000A4D98u
 #define ARCANE_COMMUNITY_QUEST_PANEL_SET_STRETCH_RVA 0x000A5344u
+#define ARCANE_TEW_GAUGE_CLASS_RVA 0x00214DF4u
+#define ARCANE_TEW_GAUGE_CTOR_RVA 0x00218C14u
+#define ARCANE_TEW_GAUGE_SHEET 0x5F000030u
+#define ARCANE_TEW_GAUGE_TRACK_DESC_PTR_RVA 0x0038CDECu
+#define ARCANE_TEW_GAUGE_FILL_DESC_PTR_RVA 0x0038D4C4u
+#define ARCANE_TEW_GAUGE_SET_TRACK_RVA 0x000A70E8u
+#define ARCANE_TEW_GAUGE_SET_FILL_RVA 0x000A70F8u
+#define ARCANE_TEW_GAUGE_SET_MAX_RVA 0x000A724Cu
+#define ARCANE_TEW_GAUGE_SET_VALUE_RVA 0x000A7410u
 #define ARCANE_COMMUNITY_QUEST_FRAME_SHEET 0x5F000041u
 #define ARCANE_COMMUNITY_QUEST_FRAME_DESC_PTR_RVA 0x0038E4E0u
 #define ARCANE_COMMUNITY_QUEST_FRAME_STRETCH_PTR_RVA 0x0038F9ECu
@@ -5138,6 +5147,106 @@ static uintptr_t arcane_community_quest_create_panel(
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
     arcane_native_set_widget_visible(set_visible_fn, panel, 1);
     return panel;
+}
+
+static uintptr_t arcane_community_quest_create_progress_gauge(
+    uintptr_t parent,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom)
+{
+    uintptr_t exe_base;
+    uintptr_t gauge;
+    uintptr_t track_descriptor_slot;
+    uintptr_t fill_descriptor_slot;
+    uintptr_t track_descriptor;
+    uintptr_t fill_descriptor;
+    uintptr_t set_track_fn;
+    uintptr_t set_fill_fn;
+    uintptr_t set_max_fn;
+
+    gauge = arcane_community_quest_construct_widget(
+        ARCANE_TEW_GAUGE_CLASS_RVA,
+        ARCANE_TEW_GAUGE_CTOR_RVA,
+        parent);
+    if (gauge == 0)
+    {
+        return 0;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+    track_descriptor_slot = exe_base + ARCANE_TEW_GAUGE_TRACK_DESC_PTR_RVA;
+    fill_descriptor_slot = exe_base + ARCANE_TEW_GAUGE_FILL_DESC_PTR_RVA;
+    set_track_fn = exe_base + ARCANE_TEW_GAUGE_SET_TRACK_RVA;
+    set_fill_fn = exe_base + ARCANE_TEW_GAUGE_SET_FILL_RVA;
+    set_max_fn = exe_base + ARCANE_TEW_GAUGE_SET_MAX_RVA;
+    if (!arcane_native_pointer_is_readable_object(track_descriptor_slot, sizeof(uintptr_t)) ||
+        !arcane_native_pointer_is_readable_object(fill_descriptor_slot, sizeof(uintptr_t)) ||
+        !arcane_native_pointer_is_executable(set_track_fn) ||
+        !arcane_native_pointer_is_executable(set_fill_fn) ||
+        !arcane_native_pointer_is_executable(set_max_fn))
+    {
+        return 0;
+    }
+    track_descriptor = *(uintptr_t*)track_descriptor_slot;
+    fill_descriptor = *(uintptr_t*)fill_descriptor_slot;
+    if (track_descriptor == 0 || fill_descriptor == 0)
+    {
+        return 0;
+    }
+
+    arcane_community_quest_set_bounds(gauge, left, top, right, bottom);
+    *(uint32_t*)(gauge + 0x51) = ARCANE_TEW_GAUGE_SHEET;
+    __asm
+    {
+        mov eax, gauge
+        mov edx, track_descriptor
+        call set_track_fn
+        mov eax, gauge
+        mov edx, fill_descriptor
+        call set_fill_fn
+        mov eax, gauge
+        mov edx, 100
+        call set_max_fn
+    }
+    return gauge;
+}
+
+static void arcane_community_quest_set_progress_percent(uintptr_t gauge, uint32_t percent)
+{
+    uintptr_t exe_base;
+    uintptr_t set_value_fn;
+
+    if (gauge == 0)
+    {
+        return;
+    }
+    if (percent > 100)
+    {
+        percent = 100;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+    set_value_fn = exe_base + ARCANE_TEW_GAUGE_SET_VALUE_RVA;
+    if (!arcane_native_pointer_is_executable(set_value_fn))
+    {
+        return;
+    }
+    __asm
+    {
+        mov eax, gauge
+        mov edx, percent
+        call set_value_fn
+    }
 }
 
 static void arcane_gold_eater_apply_image_panel(uintptr_t panel, uint32_t sheet)

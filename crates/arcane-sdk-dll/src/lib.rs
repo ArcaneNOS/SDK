@@ -11017,6 +11017,23 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn community_quest_split_journal_uses_stock_sp_gauge_contract() {
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_CLASS_RVA 0x00214DF4u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_CTOR_RVA 0x00218C14u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_SHEET 0x5F000030u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_TRACK_DESC_PTR_RVA 0x0038CDECu"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_FILL_DESC_PTR_RVA 0x0038D4C4u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_SET_TRACK_RVA 0x000A70E8u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_SET_FILL_RVA 0x000A70F8u"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_SET_MAX_RVA 0x000A724Cu"));
+        assert!(bridge.contains("ARCANE_TEW_GAUGE_SET_VALUE_RVA 0x000A7410u"));
+        assert!(bridge.contains("arcane_community_quest_create_progress_gauge"));
+        assert!(bridge.contains("arcane_community_quest_set_progress_percent"));
+    }
+
+    #[test]
     fn community_quest_window_uses_tnt_icon_widget_for_reward_slots() {
         let bridge_source = include_str!("../native/bridge.c");
 
