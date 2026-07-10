@@ -14,8 +14,8 @@ use arcane_sdk_bindings::{
 use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState};
 use arcane_sdk_features::{
     BattlePassMissionRow as BattlePassStateMissionRow, BattlePassState, BattlePassTemplateCatalog,
-    CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState, CommunityQuestType,
-    NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
+    CommunityQuestRewardType, CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState,
+    CommunityQuestType, NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
     install_core_features,
 };
 use arcane_sdk_runtime::packet::{PacketDecoder, PacketEnvelope};
@@ -907,24 +907,33 @@ impl CommunityQuestNativeRuntimeState {
     }
 
     fn render_snapshot(&self, snapshot: &CommunityQuestSnapshot) -> bool {
-        let remaining = community_quest_remaining_text(snapshot.remaining_minutes);
         let active_tab = self.active_tab.load(Ordering::Acquire).min(1);
+        let Ok(remaining) = CString::new(community_quest_remaining_text(snapshot.remaining_minutes))
+        else {
+            return false;
+        };
         unsafe {
             if arcane_set_community_quest_window_visible(1) == 0 {
                 log::warn!("Community quest native window create/show failed");
                 return false;
             }
-            let _ = arcane_set_community_quest_window_tab(active_tab);
-            let _ = arcane_clear_community_quest_window_rows();
+            if arcane_begin_community_quest_window_update(active_tab, remaining.as_ptr()) == 0 {
+                return false;
+            }
         }
 
         for (index, row) in snapshot.rows.iter().take(3).enumerate() {
-            let title = community_quest_row_description(row);
-            let progress = community_quest_row_progress(row, active_tab, &remaining);
-            let Ok(title) = CString::new(title.replace('\0', " ")) else {
+            let view = community_quest_native_row_view(row, active_tab);
+            let Ok(title) = CString::new(view.title) else {
                 continue;
             };
-            let Ok(progress) = CString::new(progress.replace('\0', " ")) else {
+            let Ok(objective) = CString::new(view.objective) else {
+                continue;
+            };
+            let Ok(progress) = CString::new(view.progress_text) else {
+                continue;
+            };
+            let Ok(reward_name) = CString::new(view.reward_name) else {
                 continue;
             };
 
@@ -932,17 +941,18 @@ impl CommunityQuestNativeRuntimeState {
                 let _ = arcane_update_community_quest_window_row(
                     index as u32,
                     title.as_ptr(),
+                    objective.as_ptr(),
                     progress.as_ptr(),
-                    if active_tab == 1 {
-                        0
-                    } else {
-                        row.reward_buff_card_id.max(0) as u32
-                    },
+                    reward_name.as_ptr(),
+                    view.progress_percent,
+                    view.completed as i32,
+                    view.reward_buff_card_id,
                     1,
                 );
             }
         }
-        true
+
+        unsafe { arcane_commit_community_quest_window_update() != 0 }
     }
 }
 
@@ -3050,15 +3060,23 @@ unsafe extern "C" {
     fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
     fn arcane_hide_existing_community_quest_window() -> i32;
     fn arcane_set_community_quest_window_visible(visible: i32) -> i32;
-    fn arcane_set_community_quest_window_tab(tab_index: u32) -> i32;
     fn arcane_clear_community_quest_window_rows() -> i32;
+    fn arcane_begin_community_quest_window_update(
+        active_tab: u32,
+        remaining: *const c_char,
+    ) -> i32;
     fn arcane_update_community_quest_window_row(
         row_index: u32,
         title: *const c_char,
+        objective: *const c_char,
         progress: *const c_char,
+        reward_name: *const c_char,
+        progress_percent: u32,
+        completed: i32,
         reward_buff_card_id: u32,
         visible: i32,
     ) -> i32;
+    fn arcane_commit_community_quest_window_update() -> i32;
     fn arcane_try_create_status_timer_button_from_live_ui() -> i32;
     fn arcane_try_sync_status_timer_button_bounds() -> i32;
     fn arcane_set_status_timer_button_creation_enabled(enabled: i32) -> i32;
@@ -6771,43 +6789,91 @@ fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &s
     NATIVE_UI_COMMITS.request(UI_COMMIT_CLOSE_TRANSITIONS);
 }
 
-fn community_quest_row_description(row: &CommunityQuestRow) -> &'static str {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommunityQuestNativeRowView {
+    title: &'static str,
+    objective: &'static str,
+    progress_text: String,
+    progress_percent: u32,
+    completed: bool,
+    reward_buff_card_id: u32,
+    reward_name: &'static str,
+}
+
+fn community_quest_row_title(row: &CommunityQuestRow) -> &'static str {
     match row.quest_type {
-        CommunityQuestType::KillMonsters => "Kill Monsters - Defeat monsters within +/- 10 levels.",
-        CommunityQuestType::CompleteQuests => "Complete Quests - Complete quests together.",
-        CommunityQuestType::CompleteRaids => "Complete Raids - Complete raids together.",
+        CommunityQuestType::KillMonsters => "Kill Monsters",
+        CommunityQuestType::CompleteQuests => "Complete Quests",
+        CommunityQuestType::CompleteRaids => "Complete Raids",
         CommunityQuestType::Unknown(_) => "Community Mission",
     }
 }
 
-fn community_quest_row_progress(
+fn community_quest_row_objective(row: &CommunityQuestRow) -> &'static str {
+    match row.quest_type {
+        CommunityQuestType::KillMonsters => "Defeat monsters within +/- 10 levels.",
+        CommunityQuestType::CompleteQuests => "Complete quests together.",
+        CommunityQuestType::CompleteRaids => "Complete raids together.",
+        CommunityQuestType::Unknown(_) => "Complete the active community objective.",
+    }
+}
+
+fn community_quest_progress_percent(current: i32, target: i32) -> u32 {
+    let target = target.max(1) as i64;
+    let current = i64::from(current.max(0)).min(target);
+    ((current * 100) / target) as u32
+}
+
+fn community_quest_reward_name(row: &CommunityQuestRow) -> &'static str {
+    match row.reward_type {
+        CommunityQuestRewardType::ExperienceBoost => "Community Experience Boost",
+        CommunityQuestRewardType::DoubleDropChance => "Community Item Drop Boost",
+        CommunityQuestRewardType::DoubleRaidBoxChance => "Community Raid Box Boost",
+        CommunityQuestRewardType::Unknown(_) => "Community reward",
+    }
+}
+
+fn community_quest_native_row_view(
     row: &CommunityQuestRow,
     active_tab: u32,
-    remaining: &str,
-) -> String {
+) -> CommunityQuestNativeRowView {
     if active_tab == 1 {
         let required = row.personal_required_contribution.max(1);
         let contribution = row.personal_contribution_value.clamp(0, required);
-        let percent = row.personal_contribution_percent.clamp(0, 100);
-        if percent >= 100 {
-            return format!(
-                "Contribution: Completed ({contribution}/{required})    Time remaining: {remaining}"
-            );
-        }
-        return format!(
-            "Contribution: {percent}% ({contribution}/{required})    Time remaining: {remaining}"
-        );
+        let percent = row.personal_contribution_percent.clamp(0, 100) as u32;
+        let completed = percent >= 100;
+        return CommunityQuestNativeRowView {
+            title: community_quest_row_title(row),
+            objective: community_quest_row_objective(row),
+            progress_text: if completed {
+                format!("Contribution completed ({contribution} / {required})")
+            } else {
+                format!("{percent}% ({contribution} / {required})")
+            },
+            progress_percent: percent,
+            completed,
+            reward_buff_card_id: 0,
+            reward_name: "",
+        };
     }
 
-    if row.completed {
-        return format!("Completed    Time remaining: {remaining}");
+    CommunityQuestNativeRowView {
+        title: community_quest_row_title(row),
+        objective: community_quest_row_objective(row),
+        progress_text: if row.completed {
+            "Completed".to_owned()
+        } else {
+            format!("{} / {}", row.current_value.max(0), row.target_value.max(1))
+        },
+        progress_percent: if row.completed {
+            100
+        } else {
+            community_quest_progress_percent(row.current_value, row.target_value)
+        },
+        completed: row.completed,
+        reward_buff_card_id: row.reward_buff_card_id.max(0) as u32,
+        reward_name: community_quest_reward_name(row),
     }
-
-    format!(
-        "({}/{})    Time remaining: {remaining}",
-        row.current_value.max(0),
-        row.target_value.max(1)
-    )
 }
 
 fn community_quest_remaining_text(remaining_minutes: i32) -> String {
@@ -10945,6 +11011,47 @@ preferred_base_address = 0x00400000
             !commit.contains("else if let Some(state) = self.state.get()"),
             "the per-message button sync must not rebuild rows from the cached state when no new cqst snapshot exists",
         );
+    }
+
+    fn community_quest_native_view_test_row() -> CommunityQuestRow {
+        CommunityQuestRow {
+            quest_type: CommunityQuestType::KillMonsters,
+            current_value: 250,
+            target_value: 100,
+            completed: false,
+            contributed_today: true,
+            active_buff: false,
+            personal_contribution_value: 4,
+            personal_required_contribution: 10,
+            personal_contribution_percent: 40,
+            reward_type: arcane_sdk_features::CommunityQuestRewardType::ExperienceBoost,
+            reward_value: 10,
+            reward_buff_card_id: 5023,
+        }
+    }
+
+    #[test]
+    fn community_quest_task_view_clamps_progress_and_keeps_reward() {
+        let view = community_quest_native_row_view(&community_quest_native_view_test_row(), 0);
+
+        assert_eq!(view.title, "Kill Monsters");
+        assert_eq!(view.objective, "Defeat monsters within +/- 10 levels.");
+        assert_eq!(view.progress_text, "250 / 100");
+        assert_eq!(view.progress_percent, 100);
+        assert!(!view.completed);
+        assert_eq!(view.reward_buff_card_id, 5023);
+        assert_eq!(view.reward_name, "Community Experience Boost");
+    }
+
+    #[test]
+    fn community_quest_personal_view_hides_reward_and_uses_contribution() {
+        let view = community_quest_native_row_view(&community_quest_native_view_test_row(), 1);
+
+        assert_eq!(view.progress_text, "40% (4 / 10)");
+        assert_eq!(view.progress_percent, 40);
+        assert!(!view.completed);
+        assert_eq!(view.reward_buff_card_id, 0);
+        assert_eq!(view.reward_name, "");
     }
 
     #[test]

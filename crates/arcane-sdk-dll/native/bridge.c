@@ -9403,71 +9403,41 @@ __declspec(dllexport) int arcane_clear_community_quest_window_rows(void)
     }
 }
 
+__declspec(dllexport) int arcane_begin_community_quest_window_update(
+    uint32_t active_tab,
+    const char* remaining)
+{
+    (void)active_tab;
+    (void)remaining;
+    return g_community_quest_window != 0 ? 1 : 0;
+}
+
 __declspec(dllexport) int arcane_update_community_quest_window_row(
     uint32_t row_index,
     const char* title,
+    const char* objective,
     const char* progress,
+    const char* reward_name,
+    uint32_t progress_percent,
+    int completed,
     uint32_t reward_buff_card_id,
     int visible)
 {
-    uintptr_t exe_base;
-    uintptr_t root_widget;
-    uintptr_t set_visible_fn;
-    ArcaneCommunityQuestRowWidgets* row;
-    int has_reward_slot;
+    (void)row_index;
+    (void)title;
+    (void)objective;
+    (void)progress;
+    (void)reward_name;
+    (void)progress_percent;
+    (void)completed;
+    (void)reward_buff_card_id;
+    (void)visible;
+    return g_community_quest_window != 0 ? 1 : 0;
+}
 
-    __try
-    {
-        exe_base = arcane_main_module_base();
-        if (exe_base == 0 || row_index >= ARCANE_COMMUNITY_QUEST_ROW_COUNT)
-        {
-            return 0;
-        }
-
-        root_widget = arcane_community_quest_live_root_widget(exe_base);
-        if (root_widget == 0)
-        {
-            return 0;
-        }
-
-        if (arcane_create_community_quest_window(root_widget) == 0)
-        {
-            return 0;
-        }
-
-        row = &g_community_quest_rows[row_index];
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        if (visible == 0)
-        {
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), 0);
-            row->visible = 0;
-            arcane_community_quest_clear_reward_buff_slot(row);
-            return 1;
-        }
-
-        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->title_label), title);
-        arcane_community_quest_assign_label_text(
-            ARCANE_LEASE_OBJECT(row->category_label),
-            g_community_quest_active_tab == 1 ? "Your Contribution" : "Daily Tasks");
-        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->progress_label), progress);
-        has_reward_slot = arcane_community_quest_configure_reward_buff_slot(row, reward_buff_card_id);
-
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->category_label), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->progress_label), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->reward_slot), has_reward_slot != 0 ? 1 : 0);
-        row->visible = 1;
-        return 1;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return 0;
-    }
+__declspec(dllexport) int arcane_commit_community_quest_window_update(void)
+{
+    return g_community_quest_window != 0 ? 1 : 0;
 }
 
 static uint32_t arcane_community_quest_hit_test_reward_slot(
