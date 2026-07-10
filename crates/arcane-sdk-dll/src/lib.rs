@@ -169,6 +169,7 @@ const COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const SPECIALIST_BUILD_SET_NATIVE_BUTTON_CLICK_DEBOUNCE_MS: u64 = 150;
 const STATUS_TIMER_RENDER_ROW_COUNT: usize = 4;
+const STATUS_TIMER_NATIVE_ROW_CAPACITY: usize = 8;
 const NOS0577_SECRET_OBFUSCATED: &[u8] = &[
     0x95, 0xE1, 0xCD, 0x24, 0x0E, 0x5A, 0xF7, 0x9F, 0xE3, 0xD8, 0x76, 0x28, 0x0F, 0xE0, 0xDF, 0xE8,
     0xD0, 0x37, 0x7B, 0x46, 0xA4, 0x8E, 0xFE, 0xC8, 0x13, 0x75, 0x1B, 0xA9, 0x8D, 0xF1, 0x8F, 0x0A,
@@ -972,6 +973,130 @@ struct StatusTimerSnapshot {
     received_at: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusTimerEventKey {
+    InstantCombat,
+    Act4,
+    ZenasTimeSpace,
+    EreniaTimeSpace,
+    Future(u32),
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusTimerAgendaPhase {
+    NotRunning = 0,
+    StartsIn = 1,
+    Starting = 2,
+    RaidEndsIn = 3,
+    RaidEnding = 4,
+    EndsIn = 5,
+    Ending = 6,
+    OpensIn = 7,
+    Opening = 8,
+    NoActiveRaid = 9,
+}
+
+impl StatusTimerAgendaPhase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NotRunning => "Not running",
+            Self::StartsIn => "Starts in",
+            Self::Starting => "Starting",
+            Self::RaidEndsIn => "Raid ends in",
+            Self::RaidEnding => "Raid ending",
+            Self::EndsIn => "Ends in",
+            Self::Ending => "Ending",
+            Self::OpensIn => "Opens in",
+            Self::Opening => "Opening",
+            Self::NoActiveRaid => "No active raid",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusTimerAgendaRow {
+    key: StatusTimerEventKey,
+    title: &'static str,
+    detail: String,
+    countdown: String,
+    phase: StatusTimerAgendaPhase,
+    remaining_seconds: Option<i32>,
+    inactive: bool,
+    highlighted: bool,
+}
+
+impl StatusTimerAgendaRow {
+    fn timed(
+        key: StatusTimerEventKey,
+        title: &'static str,
+        detail: String,
+        seconds: i32,
+        pending_phase: StatusTimerAgendaPhase,
+        now_phase: StatusTimerAgendaPhase,
+    ) -> Self {
+        if seconds < 0 {
+            return Self::inactive(key, title, detail, StatusTimerAgendaPhase::NotRunning);
+        }
+        Self {
+            key,
+            title,
+            detail,
+            countdown: if seconds == 0 {
+                "Now".to_owned()
+            } else {
+                format_status_timer_seconds(seconds)
+            },
+            phase: if seconds == 0 {
+                now_phase
+            } else {
+                pending_phase
+            },
+            remaining_seconds: Some(seconds),
+            inactive: false,
+            highlighted: false,
+        }
+    }
+
+    fn inactive(
+        key: StatusTimerEventKey,
+        title: &'static str,
+        detail: String,
+        phase: StatusTimerAgendaPhase,
+    ) -> Self {
+        Self {
+            key,
+            title,
+            detail,
+            countdown: "-".to_owned(),
+            phase,
+            remaining_seconds: None,
+            inactive: true,
+            highlighted: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn test_row(key: StatusTimerEventKey, remaining_seconds: Option<i32>) -> Self {
+        Self {
+            key,
+            title: "Test",
+            detail: String::new(),
+            countdown: remaining_seconds
+                .map(format_status_timer_seconds)
+                .unwrap_or_else(|| "-".to_owned()),
+            phase: if remaining_seconds.is_some() {
+                StatusTimerAgendaPhase::StartsIn
+            } else {
+                StatusTimerAgendaPhase::NotRunning
+            },
+            remaining_seconds,
+            inactive: remaining_seconds.is_none(),
+            highlighted: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StatusTimerRenderRow {
     title: &'static str,
@@ -1362,6 +1487,122 @@ fn status_remaining_seconds(initial_seconds: i32, received_at: Instant, now: Ins
         .as_secs()
         .min(i32::MAX as u64) as i32;
     initial_seconds.saturating_sub(elapsed)
+}
+
+fn status_timer_mark_nearest_transition(rows: &mut [StatusTimerAgendaRow]) {
+    let nearest = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| row.remaining_seconds.map(|seconds| (seconds, index)))
+        .min_by_key(|(seconds, index)| (*seconds, *index))
+        .map(|(_, index)| index);
+
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.highlighted = nearest == Some(index);
+    }
+}
+
+fn status_timer_act6_agenda_row(
+    key: StatusTimerEventKey,
+    title: &'static str,
+    state: i32,
+    seconds: i32,
+) -> StatusTimerAgendaRow {
+    match state {
+        2 => StatusTimerAgendaRow::timed(
+            key,
+            title,
+            "PvP event running".to_owned(),
+            seconds,
+            StatusTimerAgendaPhase::EndsIn,
+            StatusTimerAgendaPhase::Ending,
+        ),
+        1 => StatusTimerAgendaRow::timed(
+            key,
+            title,
+            "Audience phase".to_owned(),
+            seconds,
+            StatusTimerAgendaPhase::OpensIn,
+            StatusTimerAgendaPhase::Opening,
+        ),
+        _ => StatusTimerAgendaRow::inactive(
+            key,
+            title,
+            "PvP event".to_owned(),
+            StatusTimerAgendaPhase::NotRunning,
+        ),
+    }
+}
+
+fn status_timer_agenda_rows(
+    snapshot: &StatusTimerSnapshot,
+    now: Instant,
+) -> Vec<StatusTimerAgendaRow> {
+    let instant_seconds = status_remaining_seconds(
+        snapshot.instant_combat_seconds,
+        snapshot.received_at,
+        now,
+    );
+    let raid_seconds = status_remaining_seconds(
+        snapshot.act4_raid_seconds,
+        snapshot.received_at,
+        now,
+    );
+    let angel = snapshot.act4_angel_percent.clamp(0, 100);
+    let demon = snapshot.act4_demon_percent.clamp(0, 100);
+    let element = match snapshot.act4_raid_element.as_str() {
+        "" | "-" | "0" | "Nothing" | "None" => None,
+        other => Some(other),
+    };
+    let act4_detail = if raid_seconds >= 0 {
+        match element {
+            Some(element) => format!("Angel {angel}% | Demon {demon}% | {element}"),
+            None => format!("Angel {angel}% | Demon {demon}% | Raid"),
+        }
+    } else {
+        format!("Angel {angel}% | Demon {demon}%")
+    };
+
+    let mut rows = Vec::with_capacity(STATUS_TIMER_NATIVE_ROW_CAPACITY);
+    rows.push(StatusTimerAgendaRow::timed(
+        StatusTimerEventKey::InstantCombat,
+        "Instant Combat",
+        "Next scheduled event".to_owned(),
+        instant_seconds,
+        StatusTimerAgendaPhase::StartsIn,
+        StatusTimerAgendaPhase::Starting,
+    ));
+    rows.push(if raid_seconds < 0 {
+        StatusTimerAgendaRow::inactive(
+            StatusTimerEventKey::Act4,
+            "Act 4",
+            act4_detail,
+            StatusTimerAgendaPhase::NoActiveRaid,
+        )
+    } else {
+        StatusTimerAgendaRow::timed(
+            StatusTimerEventKey::Act4,
+            "Act 4",
+            act4_detail,
+            raid_seconds,
+            StatusTimerAgendaPhase::RaidEndsIn,
+            StatusTimerAgendaPhase::RaidEnding,
+        )
+    });
+    rows.push(status_timer_act6_agenda_row(
+        StatusTimerEventKey::ZenasTimeSpace,
+        "Zenas Time Space",
+        snapshot.zenas_pvp_state,
+        status_remaining_seconds(snapshot.zenas_pvp_seconds, snapshot.received_at, now),
+    ));
+    rows.push(status_timer_act6_agenda_row(
+        StatusTimerEventKey::EreniaTimeSpace,
+        "Erenia Time Space",
+        snapshot.erenia_pvp_state,
+        status_remaining_seconds(snapshot.erenia_pvp_seconds, snapshot.received_at, now),
+    ));
+    status_timer_mark_nearest_transition(&mut rows);
+    rows
 }
 
 fn format_status_timer_seconds(seconds: i32) -> String {
@@ -10428,6 +10669,85 @@ preferred_base_address = 0x00400000
                 .contains("arcane_community_quest_pack_shortcut_custom_button_rect(rect);"),
             "community quest button placement must keep the BP-relative rect instead of replacing it with fixed shortcut-bar coordinates",
         );
+    }
+
+    fn status_timer_agenda_test_snapshot(received_at: Instant) -> StatusTimerSnapshot {
+        StatusTimerSnapshot {
+            instant_combat_seconds: 120,
+            act4_angel_percent: 20,
+            act4_demon_percent: 80,
+            act4_raid_element: "Hatus".to_owned(),
+            act4_raid_seconds: 840,
+            zenas_pvp_state: 2,
+            zenas_pvp_seconds: 1440,
+            erenia_pvp_state: 1,
+            erenia_pvp_seconds: 2640,
+            received_at,
+        }
+    }
+
+    #[test]
+    fn status_timer_agenda_keeps_stable_order_and_highlights_nearest_transition() {
+        let received_at = Instant::now();
+        let rows = status_timer_agenda_rows(
+            &status_timer_agenda_test_snapshot(received_at),
+            received_at,
+        );
+
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].key, StatusTimerEventKey::InstantCombat);
+        assert_eq!(rows[1].key, StatusTimerEventKey::Act4);
+        assert_eq!(rows[2].key, StatusTimerEventKey::ZenasTimeSpace);
+        assert_eq!(rows[3].key, StatusTimerEventKey::EreniaTimeSpace);
+        assert_eq!(rows[0].countdown, "2m 00s");
+        assert_eq!(rows[0].phase.label(), "Starts in");
+        assert!(rows[0].highlighted);
+        assert!(rows[1..].iter().all(|row| !row.highlighted));
+        assert_eq!(rows[1].detail, "Angel 20% | Demon 80% | Hatus");
+    }
+
+    #[test]
+    fn status_timer_agenda_keeps_inactive_rows_visible_without_highlight() {
+        let received_at = Instant::now();
+        let snapshot = StatusTimerSnapshot {
+            instant_combat_seconds: -1,
+            act4_angel_percent: 101,
+            act4_demon_percent: -5,
+            act4_raid_element: "Morcos".to_owned(),
+            act4_raid_seconds: -1,
+            zenas_pvp_state: 0,
+            zenas_pvp_seconds: -1,
+            erenia_pvp_state: 0,
+            erenia_pvp_seconds: -1,
+            received_at,
+        };
+
+        let rows = status_timer_agenda_rows(&snapshot, received_at);
+
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.inactive));
+        assert!(rows.iter().all(|row| !row.highlighted));
+        assert!(rows.iter().all(|row| row.countdown == "-"));
+        assert_eq!(rows[0].phase, StatusTimerAgendaPhase::NotRunning);
+        assert_eq!(rows[1].detail, "Angel 100% | Demon 0%");
+        assert_eq!(rows[1].phase, StatusTimerAgendaPhase::NoActiveRaid);
+    }
+
+    #[test]
+    fn status_timer_agenda_highlight_is_generic_for_future_rows_and_stable_ties() {
+        let mut rows = vec![
+            StatusTimerAgendaRow::test_row(StatusTimerEventKey::InstantCombat, Some(30)),
+            StatusTimerAgendaRow::test_row(StatusTimerEventKey::Act4, Some(30)),
+            StatusTimerAgendaRow::test_row(StatusTimerEventKey::Future(5), Some(10)),
+            StatusTimerAgendaRow::test_row(StatusTimerEventKey::Future(6), None),
+            StatusTimerAgendaRow::test_row(StatusTimerEventKey::Future(7), Some(10)),
+        ];
+
+        status_timer_mark_nearest_transition(&mut rows);
+
+        assert_eq!(rows.len(), 5);
+        assert!(rows[2].highlighted);
+        assert!(!rows[4].highlighted, "stable order must break equal-time ties");
     }
 
     #[test]
