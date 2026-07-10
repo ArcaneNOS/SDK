@@ -979,6 +979,7 @@ enum StatusTimerEventKey {
     Act4,
     ZenasTimeSpace,
     EreniaTimeSpace,
+    #[cfg(test)]
     Future(u32),
 }
 
@@ -1095,12 +1096,6 @@ impl StatusTimerAgendaRow {
             highlighted: false,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct StatusTimerRenderRow {
-    title: &'static str,
-    value: String,
 }
 
 #[derive(Default)]
@@ -1296,17 +1291,9 @@ impl StatusTimerNativeRuntimeState {
             if arcane_set_status_timer_window_visible(1) == 0 {
                 return false;
             }
-            let _ = arcane_clear_status_timer_window_rows();
+            arcane_begin_status_timer_window_update(STATUS_TIMER_RENDER_ROW_COUNT as u32, 1) != 0
+                && arcane_commit_status_timer_window_update() != 0
         }
-        if let (Ok(title), Ok(value)) = (
-            CString::new("Loading"),
-            CString::new("Waiting for server timers..."),
-        ) {
-            unsafe {
-                let _ = arcane_update_status_timer_window_row(0, title.as_ptr(), value.as_ptr(), 1);
-            }
-        }
-        true
     }
 
     fn render_current_snapshot(&self) -> bool {
@@ -1317,30 +1304,50 @@ impl StatusTimerNativeRuntimeState {
     }
 
     fn render_snapshot(&self, snapshot: &StatusTimerSnapshot, now: Instant) -> bool {
+        let rows = status_timer_agenda_rows(snapshot, now);
+        if rows.len() > STATUS_TIMER_NATIVE_ROW_CAPACITY {
+            return false;
+        }
         unsafe {
-            if arcane_set_status_timer_window_visible(1) == 0 {
+            if arcane_set_status_timer_window_visible(1) == 0
+                || arcane_begin_status_timer_window_update(rows.len() as u32, 0) == 0
+            {
                 return false;
             }
-            let _ = arcane_clear_status_timer_window_rows();
         }
 
-        for (index, row) in status_timer_render_rows(snapshot, now).iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
             let Ok(title) = CString::new(row.title) else {
-                continue;
+                return false;
             };
-            let Ok(value) = CString::new(row.value.replace('\0', " ")) else {
-                continue;
+            let Ok(detail) = CString::new(row.detail.replace('\0', " ")) else {
+                return false;
+            };
+            let Ok(countdown) = CString::new(row.countdown.replace('\0', " ")) else {
+                return false;
+            };
+            let Ok(phase) = CString::new(row.phase.label()) else {
+                return false;
             };
             unsafe {
-                let _ = arcane_update_status_timer_window_row(
+                if arcane_update_status_timer_window_row(
                     index as u32,
                     title.as_ptr(),
-                    value.as_ptr(),
+                    detail.as_ptr(),
+                    countdown.as_ptr(),
+                    phase.as_ptr(),
+                    row.phase as u32,
+                    row.highlighted as i32,
+                    row.inactive as i32,
                     1,
-                );
+                ) == 0
+                {
+                    return false;
+                }
             }
         }
-        true
+
+        unsafe { arcane_commit_status_timer_window_update() != 0 }
     }
 
     // Re-render the status-timer window from the client MAIN THREAD. Driven by the recv-packet
@@ -1396,85 +1403,6 @@ fn decode_status_timer_packet(packet: &str, received_at: Instant) -> Option<Stat
         erenia_pvp_seconds,
         received_at,
     })
-}
-
-fn status_timer_render_rows(
-    snapshot: &StatusTimerSnapshot,
-    now: Instant,
-) -> [StatusTimerRenderRow; STATUS_TIMER_RENDER_ROW_COUNT] {
-    [
-        StatusTimerRenderRow {
-            title: "Instant Combat",
-            value: format_status_timer_event_state(
-                "Starts in",
-                status_remaining_seconds(
-                    snapshot.instant_combat_seconds,
-                    snapshot.received_at,
-                    now,
-                ),
-            ),
-        },
-        StatusTimerRenderRow {
-            title: "Act 4",
-            value: format_status_act4_row(snapshot, now),
-        },
-        StatusTimerRenderRow {
-            title: "Zenas Time Space",
-            value: format_act6_pvp_row(
-                snapshot.zenas_pvp_state,
-                status_remaining_seconds(snapshot.zenas_pvp_seconds, snapshot.received_at, now),
-            ),
-        },
-        StatusTimerRenderRow {
-            title: "Erenia Time Space",
-            value: format_act6_pvp_row(
-                snapshot.erenia_pvp_state,
-                status_remaining_seconds(snapshot.erenia_pvp_seconds, snapshot.received_at, now),
-            ),
-        },
-    ]
-}
-
-// Renders an Act6 PvP-timespace row. `state` mirrors the server encoding:
-// 2 = PvP timespace live ("Ends in"), 1 = audience running so the PvP opens once it ends
-// ("Opens in"), anything else = inactive ("Not running").
-fn format_act6_pvp_row(state: i32, seconds: i32) -> String {
-    match state {
-        2 => {
-            if seconds <= 0 {
-                "Ending now".to_string()
-            } else {
-                format!("Ends in {}", format_status_timer_seconds(seconds))
-            }
-        }
-        1 => {
-            if seconds <= 0 {
-                "Opening now".to_string()
-            } else {
-                format!("Opens in {}", format_status_timer_seconds(seconds))
-            }
-        }
-        _ => "Not running".to_string(),
-    }
-}
-
-fn format_status_act4_row(snapshot: &StatusTimerSnapshot, now: Instant) -> String {
-    let angel = snapshot.act4_angel_percent.clamp(0, 100);
-    let demon = snapshot.act4_demon_percent.clamp(0, 100);
-    let raid_seconds =
-        status_remaining_seconds(snapshot.act4_raid_seconds, snapshot.received_at, now);
-    if raid_seconds < 0 {
-        return format!("Angel {angel}% / Demon {demon}% - no active raid");
-    }
-
-    let element = match snapshot.act4_raid_element.as_str() {
-        "" | "-" | "0" | "Nothing" | "None" => "Raid",
-        other => other,
-    };
-    format!(
-        "Angel {angel}% / Demon {demon}% - {element} ends in {}",
-        format_status_timer_seconds(raid_seconds)
-    )
 }
 
 fn status_remaining_seconds(initial_seconds: i32, received_at: Instant, now: Instant) -> i32 {
@@ -1623,16 +1551,6 @@ fn format_status_timer_seconds(seconds: i32) -> String {
     } else {
         format!("{seconds}s")
     }
-}
-
-fn format_status_timer_event_state(prefix: &str, seconds: i32) -> String {
-    if seconds < 0 {
-        return "Not running".to_string();
-    }
-    if seconds == 0 {
-        return "Ending now".to_string();
-    }
-    format!("{prefix} {}", format_status_timer_seconds(seconds))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3324,13 +3242,19 @@ unsafe extern "C" {
     fn arcane_set_status_timer_button_visible(visible: i32) -> i32;
     fn arcane_hide_existing_status_timer_window() -> i32;
     fn arcane_set_status_timer_window_visible(visible: i32) -> i32;
-    fn arcane_clear_status_timer_window_rows() -> i32;
+    fn arcane_begin_status_timer_window_update(visible_row_count: u32, loading: i32) -> i32;
     fn arcane_update_status_timer_window_row(
         row_index: u32,
         title: *const c_char,
-        value: *const c_char,
+        detail: *const c_char,
+        countdown: *const c_char,
+        phase: *const c_char,
+        phase_kind: u32,
+        highlighted: i32,
+        inactive: i32,
         visible: i32,
     ) -> i32;
+    fn arcane_commit_status_timer_window_update() -> i32;
     fn arcane_set_gold_eater_window_visible(visible: i32) -> i32;
     fn arcane_clear_gold_eater_rewards() -> i32;
     fn arcane_update_gold_eater_reward(
@@ -10751,6 +10675,19 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn status_timer_runtime_uses_structured_agenda_transaction() {
+        let source = production_lib_source();
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(source.contains("status_timer_agenda_rows(snapshot, now)"));
+        assert!(source.contains("arcane_begin_status_timer_window_update"));
+        assert!(source.contains("arcane_commit_status_timer_window_update"));
+        assert!(bridge.contains("arcane_begin_status_timer_window_update"));
+        assert!(bridge.contains("arcane_commit_status_timer_window_update"));
+        assert!(!source.contains("arcane_clear_status_timer_window_rows();"));
+    }
+
+    #[test]
     fn status_timer_packet_decodes_first_slice_and_ignores_deferred_timers() {
         let received_at = Instant::now();
         let snapshot = decode_status_timer_packet(
@@ -10759,29 +10696,16 @@ preferred_base_address = 0x00400000
         )
         .expect("arc_tmr packet should decode");
 
-        let rows = status_timer_render_rows(&snapshot, received_at + Duration::from_secs(60));
+        let rows = status_timer_agenda_rows(&snapshot, received_at + Duration::from_secs(60));
 
-        assert_eq!(
-            rows,
-            [
-                StatusTimerRenderRow {
-                    title: "Instant Combat",
-                    value: "Starts in 2m 00s".to_string(),
-                },
-                StatusTimerRenderRow {
-                    title: "Act 4",
-                    value: "Angel 20% / Demon 80% - Hatus ends in 14m 00s".to_string(),
-                },
-                StatusTimerRenderRow {
-                    title: "Zenas Time Space",
-                    value: "Ends in 24m 00s".to_string(),
-                },
-                StatusTimerRenderRow {
-                    title: "Erenia Time Space",
-                    value: "Opens in 44m 00s".to_string(),
-                },
-            ],
-        );
+        assert_eq!(rows[0].countdown, "2m 00s");
+        assert_eq!(rows[0].phase, StatusTimerAgendaPhase::StartsIn);
+        assert_eq!(rows[1].detail, "Angel 20% | Demon 80% | Hatus");
+        assert_eq!(rows[1].countdown, "14m 00s");
+        assert_eq!(rows[2].countdown, "24m 00s");
+        assert_eq!(rows[2].phase, StatusTimerAgendaPhase::EndsIn);
+        assert_eq!(rows[3].countdown, "44m 00s");
+        assert_eq!(rows[3].phase, StatusTimerAgendaPhase::OpensIn);
         assert!(
             rows.iter()
                 .all(|row| !matches!(row.title, "Amarok" | "Asgobas IC" | "Clol")),
@@ -10796,14 +10720,12 @@ preferred_base_address = 0x00400000
             decode_status_timer_packet("arc_tmr -1 101 -5 Morcos -1 0 -1 0 -1 -1", received_at)
                 .expect("arc_tmr packet should decode");
 
-        let rows = status_timer_render_rows(&snapshot, received_at);
+        let rows = status_timer_agenda_rows(&snapshot, received_at);
 
-        assert_eq!(rows[0].value, "Not running");
-        assert_eq!(rows[1].value, "Angel 100% / Demon 0% - no active raid");
-        assert_eq!(rows[2].title, "Zenas Time Space");
-        assert_eq!(rows[2].value, "Not running");
-        assert_eq!(rows[3].title, "Erenia Time Space");
-        assert_eq!(rows[3].value, "Not running");
+        assert!(rows.iter().all(|row| row.inactive));
+        assert!(rows.iter().all(|row| row.countdown == "-"));
+        assert_eq!(rows[1].detail, "Angel 100% | Demon 0%");
+        assert_eq!(rows[1].phase, StatusTimerAgendaPhase::NoActiveRaid);
     }
 
     #[test]

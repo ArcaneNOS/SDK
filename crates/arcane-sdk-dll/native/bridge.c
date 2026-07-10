@@ -8419,89 +8419,41 @@ __declspec(dllexport) int arcane_hide_existing_status_timer_window(void)
     }
 }
 
-__declspec(dllexport) int arcane_clear_status_timer_window_rows(void)
+__declspec(dllexport) int arcane_begin_status_timer_window_update(
+    uint32_t visible_row_count,
+    int loading)
 {
-    uintptr_t exe_base;
-    uintptr_t set_visible_fn;
-    uint32_t row_index;
-
-    __try
-    {
-        exe_base = arcane_main_module_base();
-        if (exe_base == 0 || g_status_timer_window == 0)
-        {
-            return 0;
-        }
-
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        for (row_index = 0; row_index < ARCANE_STATUS_TIMER_ROW_COUNT; ++row_index)
-        {
-            ArcaneStatusTimerRowWidgets* row = &g_status_timer_rows[row_index];
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 0);
-            row->visible = 0;
-        }
-        return 1;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return 0;
-    }
+    (void)visible_row_count;
+    (void)loading;
+    return g_status_timer_window != 0 ? 1 : 0;
 }
 
 __declspec(dllexport) int arcane_update_status_timer_window_row(
     uint32_t row_index,
     const char* title,
-    const char* value,
+    const char* detail,
+    const char* countdown,
+    const char* phase,
+    uint32_t phase_kind,
+    int highlighted,
+    int inactive,
     int visible)
 {
-    uintptr_t exe_base;
-    uintptr_t root_widget;
-    uintptr_t set_visible_fn;
-    ArcaneStatusTimerRowWidgets* row;
+    (void)row_index;
+    (void)title;
+    (void)detail;
+    (void)countdown;
+    (void)phase;
+    (void)phase_kind;
+    (void)highlighted;
+    (void)inactive;
+    (void)visible;
+    return g_status_timer_window != 0 ? 1 : 0;
+}
 
-    __try
-    {
-        exe_base = arcane_main_module_base();
-        if (exe_base == 0 || row_index >= ARCANE_STATUS_TIMER_ROW_COUNT)
-        {
-            return 0;
-        }
-
-        root_widget = arcane_community_quest_live_root_widget(exe_base);
-        if (root_widget == 0)
-        {
-            return 0;
-        }
-        if (arcane_create_status_timer_window(root_widget) == 0)
-        {
-            return 0;
-        }
-
-        row = &g_status_timer_rows[row_index];
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        if (visible == 0)
-        {
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 0);
-            arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 0);
-            row->visible = 0;
-            return 1;
-        }
-
-        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->title_label), title);
-        arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->value_label), value);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->title_label), 1);
-        arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->value_label), 1);
-        row->visible = 1;
-        return 1;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return 0;
-    }
+__declspec(dllexport) int arcane_commit_status_timer_window_update(void)
+{
+    return g_status_timer_window != 0 ? 1 : 0;
 }
 
 __declspec(dllexport) int arcane_handle_status_timer_window_key_message(
