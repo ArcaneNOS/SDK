@@ -299,6 +299,9 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_FIELD_OFFSET 0x88u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET 0x72u
 #define ARCANE_COMMUNITY_QUEST_LABEL_TEXT_RECT_OFFSET 0x80u
+#define ARCANE_NATIVE_CAPTION_TITLE_TEXT_SCALE 2
+#define ARCANE_NATIVE_CAPTION_TITLE_TEXT_FONT 4
+#define ARCANE_NATIVE_CAPTION_TITLE_TEXT_ALIGNMENT 1
 #define ARCANE_SLINFO_TRANSPORT_ID_OFFSET 0x1A0u
 #define ARCANE_SLINFO_POINT_PAGE_REFRESH_RVA 0x00368EB0u
 #define ARCANE_SLINFO_STOCK_PAGE_ROOT_CHILD_FIRST_OFFSET 0x10Cu
@@ -5834,6 +5837,21 @@ static void arcane_community_quest_set_label_color(uintptr_t label, uint32_t col
     *(uint32_t*)(style + 2) = color;
 }
 
+static void arcane_native_style_window_caption_title(uintptr_t label)
+{
+    uint8_t* style;
+
+    if (label == 0)
+    {
+        return;
+    }
+
+    style = (uint8_t*)(label + ARCANE_COMMUNITY_QUEST_LABEL_TEXT_STYLE_OFFSET);
+    style[0] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_SCALE;
+    style[1] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_FONT;
+    style[10] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_ALIGNMENT;
+}
+
 static void arcane_specialist_build_set_reset_selector(ArcaneSpecialistBuildSetSelector* selector)
 {
     if (selector == NULL)
@@ -7574,6 +7592,7 @@ static uintptr_t arcane_create_community_quest_window(uintptr_t root_widget)
         24,
         0xFFFFFFFFu,
         "Community mission");
+    arcane_native_style_window_caption_title(g_community_quest_window_title);
 
     close_button = arcane_community_quest_construct_widget(
         ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA,
@@ -8368,7 +8387,7 @@ static uintptr_t arcane_create_status_timer_window(uintptr_t root_widget)
     {
         return 0;
     }
-    arcane_status_timer_style_large_label_text(g_status_timer_window_title);
+    arcane_native_style_window_caption_title(g_status_timer_window_title);
     arcane_native_set_widget_interactive(g_status_timer_window_title, 0);
 
     close_button = arcane_community_quest_construct_widget(

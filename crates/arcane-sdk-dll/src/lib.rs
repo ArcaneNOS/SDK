@@ -10843,6 +10843,74 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn native_caption_titles_use_stock_font_and_left_vertical_alignment() {
+        let bridge = include_str!("../native/bridge.c").replace("\r\n", "\n");
+
+        for expected in [
+            "ARCANE_NATIVE_CAPTION_TITLE_TEXT_SCALE 2",
+            "ARCANE_NATIVE_CAPTION_TITLE_TEXT_FONT 4",
+            "ARCANE_NATIVE_CAPTION_TITLE_TEXT_ALIGNMENT 1",
+        ] {
+            assert!(
+                bridge.contains(expected),
+                "missing native caption title contract: {expected}",
+            );
+        }
+
+        let title_style = bridge
+            .split("static void arcane_native_style_window_caption_title")
+            .nth(1)
+            .and_then(|section| section.split("static void").next())
+            .expect("dedicated native caption title style helper should exist");
+        assert!(title_style.contains("style[0] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_SCALE;"));
+        assert!(title_style.contains("style[1] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_FONT;"));
+        assert!(title_style.contains("style[10] = ARCANE_NATIVE_CAPTION_TITLE_TEXT_ALIGNMENT;"));
+
+        let community_title = bridge
+            .split("g_community_quest_window_title = arcane_community_quest_create_label(")
+            .nth(1)
+            .and_then(|section| section.split("close_button =").next())
+            .expect("Community Mission caption title construction should exist");
+        assert!(community_title.contains("g_community_quest_window,\n        8,\n        5,"));
+        assert!(community_title.contains("ARCANE_COMMUNITY_QUEST_WINDOW_WIDTH - 34,\n        24,"));
+        assert!(
+            community_title.contains(
+                "arcane_native_style_window_caption_title(g_community_quest_window_title);"
+            )
+        );
+
+        let status_title = bridge
+            .split("g_status_timer_window_title = arcane_community_quest_create_label(")
+            .nth(1)
+            .and_then(|section| section.split("close_button =").next())
+            .expect("Event Timers caption title construction should exist");
+        assert!(status_title.contains("g_status_timer_window,\n        12, 5,"));
+        assert!(status_title.contains("ARCANE_STATUS_TIMER_WINDOW_WIDTH - 34, 28,"));
+        assert!(
+            status_title
+                .contains("arcane_native_style_window_caption_title(g_status_timer_window_title);")
+        );
+        assert!(
+            !status_title.contains(
+                "arcane_status_timer_style_large_label_text(g_status_timer_window_title);"
+            )
+        );
+
+        let body_style = bridge
+            .split("static void arcane_status_timer_style_large_label_text")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static void arcane_status_timer_style_countdown_text")
+                    .next()
+            })
+            .expect("Event Timers body-label helper should exist");
+        assert!(body_style.contains("style[0] = ARCANE_STATUS_TIMER_TEXT_SCALE;"));
+        assert!(body_style.contains("style[1] = ARCANE_STATUS_TIMER_TEXT_FONT;"));
+        assert!(body_style.contains("style[10] = ARCANE_STATUS_TIMER_TEXT_SHADOW_MODE;"));
+    }
+
+    #[test]
     fn status_timer_window_disables_native_resize_border() {
         let bridge = include_str!("../native/bridge.c");
         let status_header = bridge
