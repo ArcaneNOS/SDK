@@ -288,6 +288,7 @@ static MOTION_RUNTIME: Lazy<MotionRuntimeState> = Lazy::new(MotionRuntimeState::
 static EVENT_RUNTIME: Lazy<EventRuntimeState> = Lazy::new(EventRuntimeState::default);
 static PACKET_CAPTURE_RUNTIME: Lazy<PacketCaptureRuntimeState> =
     Lazy::new(PacketCaptureRuntimeState::default);
+static UPGRADE_BOOSTER_ENABLED: AtomicBool = AtomicBool::new(false);
 static SPACE_TARGET_BLOCKS: Lazy<ParkingMutex<BTreeSet<(i32, i32)>>> =
     Lazy::new(|| ParkingMutex::new(BTreeSet::new()));
 // Server-pushed id list of the Act4 faction guard monsters (Libel/Harpago) the client may talk to.
@@ -3489,6 +3490,10 @@ unsafe extern "C" {
     fn arcane_packet_send_hook();
     fn arcane_packet_recv_hook();
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
+    fn arcane_install_upgrade_booster_ui() -> i32;
+    fn arcane_sync_upgrade_booster_ui_now() -> i32;
+    fn arcane_upgrade_booster_button_is_active() -> i32;
+    fn arcane_upgrade_booster_button_reset_active();
     fn arcane_try_sync_community_quest_button_bounds() -> i32;
     fn arcane_set_community_quest_button_creation_enabled(enabled: i32) -> i32;
     fn arcane_set_community_quest_button_visible(visible: i32) -> i32;
@@ -4399,6 +4404,9 @@ unsafe extern "system" fn arcane_thread_message_filter(
         );
         let thread_id = unsafe { GetCurrentThreadId() };
         apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));
+        unsafe {
+            let _ = arcane_sync_upgrade_booster_ui_now();
+        }
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -4873,6 +4881,21 @@ impl ArcaneHost {
         LayoutValidator::new(verified_client.manifest())
             .validate_ported_core_layouts()
             .context("ported layout validation failed")?;
+
+        if config.features.ui.enabled {
+            let installed = unsafe { arcane_install_upgrade_booster_ui() } != 0;
+            let message = if installed {
+                "show phase upgrade booster UI hook installed"
+            } else {
+                "show phase upgrade booster UI hook unavailable"
+            };
+            bootstrap_log!(&bootstrap_log_path, message);
+            if installed {
+                log::info!("{message}");
+            } else {
+                log::warn!("{message}");
+            }
+        }
 
         let nos0577_send_hooks = install_nos0577_send_callsite_hooks(verified_client.as_ref())?;
         bootstrap_log!(
@@ -6843,6 +6866,59 @@ fn packet_token_spans(packet: &str) -> Vec<Range<usize>> {
     spans
 }
 
+fn rewrite_upgrade_booster_packet(raw: &str, enabled: bool) -> Option<String> {
+    let token_spans = packet_token_spans(raw);
+    if token_spans.len() < 4 || &raw[token_spans[0].clone()] != "up_gr" {
+        return None;
+    }
+
+    let upgrade_type = raw[token_spans[1].clone()].parse::<u8>().ok()?;
+    if !matches!(upgrade_type, 1 | 9 | 20 | 25 | 26 | 43) {
+        return None;
+    }
+
+    const BOOSTER_TOKEN_INDEX: usize = 7;
+    let booster_flag = if enabled { "1" } else { "0" };
+
+    // The upgrade callsite and generic transport hooks both see this packet. Once the
+    // dedicated flag has been appended, the second pass must preserve the first result.
+    if token_spans.len() > BOOSTER_TOKEN_INDEX {
+        return Some(raw.to_owned());
+    }
+
+    let mut rewritten = raw.to_owned();
+    let mut token_count = token_spans.len();
+    while token_count <= BOOSTER_TOKEN_INDEX {
+        if !rewritten
+            .as_bytes()
+            .last()
+            .is_some_and(|byte| is_nos0577_separator(*byte))
+        {
+            rewritten.push(' ');
+        }
+        rewritten.push_str(if token_count == BOOSTER_TOKEN_INDEX {
+            booster_flag
+        } else {
+            "0"
+        });
+        token_count += 1;
+    }
+
+    Some(rewritten)
+}
+
+fn is_upgrade_booster_packet(raw: &str) -> bool {
+    let token_spans = packet_token_spans(raw);
+    if token_spans.len() < 4 || &raw[token_spans[0].clone()] != "up_gr" {
+        return false;
+    }
+
+    raw[token_spans[1].clone()]
+        .parse::<u8>()
+        .ok()
+        .is_some_and(|upgrade_type| matches!(upgrade_type, 1 | 9 | 20 | 25 | 26 | 43))
+}
+
 fn is_nos0577_separator(byte: u8) -> bool {
     byte == b' ' || byte == b'\x0B'
 }
@@ -7821,6 +7897,22 @@ pub extern "C" fn arcane_raid_box_drop_native_window_closed() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn arcane_upgrade_booster_native_toggle_clicked() -> i32 {
+    let enabled = UPGRADE_BOOSTER_ENABLED.fetch_xor(true, Ordering::AcqRel) ^ true;
+    i32::from(enabled)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_upgrade_booster_native_is_enabled() -> i32 {
+    i32::from(UPGRADE_BOOSTER_ENABLED.load(Ordering::Acquire))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn arcane_upgrade_booster_native_reset() {
+    UPGRADE_BOOSTER_ENABLED.store(false, Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn arcane_rewrite_sent_packet(packet: *mut c_char) -> i32 {
     if packet.is_null() {
         return 0;
@@ -7875,9 +7967,21 @@ pub extern "C" fn arcane_rewrite_sent_packet_alloc(packet: *const c_char) -> *mu
     let Some(raw) = c_string(packet) else {
         return std::ptr::null_mut();
     };
-    let Some(rewritten) = HOST.rewrite_nos0577_attestation(&raw) else {
-        return std::ptr::null_mut();
-    };
+    let mut rewritten = HOST
+        .rewrite_nos0577_attestation(&raw)
+        .unwrap_or_else(|| raw.clone());
+
+    if is_upgrade_booster_packet(&rewritten) {
+        let enabled = UPGRADE_BOOSTER_ENABLED.swap(false, Ordering::AcqRel);
+        let button_active = unsafe { arcane_upgrade_booster_button_is_active() != 0 };
+        unsafe { arcane_upgrade_booster_button_reset_active() };
+        if let Some(upgrade_packet) =
+            rewrite_upgrade_booster_packet(&rewritten, enabled && button_active)
+        {
+            rewritten = upgrade_packet;
+        }
+    }
+
     if rewritten == raw {
         return std::ptr::null_mut();
     }
@@ -7943,6 +8047,7 @@ pub extern "C" fn arcane_on_target_apply(visual_type: i32, entity_id: i32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn arcane_on_client_connection_closing() {
+    UPGRADE_BOOSTER_ENABLED.store(false, Ordering::Release);
     close_native_windows_for_confirmed_screen_exit();
 }
 
@@ -10995,6 +11100,133 @@ preferred_base_address = 0x00400000
             nos0577_attestation_proof(packet, &spans, "0011223344556677").as_deref(),
             Some("118592bdf40876d8")
         );
+    }
+
+    #[test]
+    fn upgrade_booster_rewrite_appends_dedicated_data6_flag() {
+        assert_eq!(
+            rewrite_upgrade_booster_packet("up_gr 9 1 42", true).as_deref(),
+            Some("up_gr 9 1 42 0 0 0 1")
+        );
+        assert_eq!(
+            rewrite_upgrade_booster_packet("up_gr 43 3 7\x0B", true).as_deref(),
+            Some("up_gr 43 3 7\x0B0 0 0 1")
+        );
+    }
+
+    #[test]
+    fn upgrade_booster_rewrite_preserves_stock_fields_and_existing_data6() {
+        assert_eq!(
+            rewrite_upgrade_booster_packet("up_gr 20 3 7 1 88 99 0 123", true).as_deref(),
+            Some("up_gr 20 3 7 1 88 99 0 123")
+        );
+        assert_eq!(
+            rewrite_upgrade_booster_packet("up_gr 25 0 62 1 0 0 1", false).as_deref(),
+            Some("up_gr 25 0 62 1 0 0 1")
+        );
+    }
+
+    #[test]
+    fn upgrade_booster_rewrite_is_idempotent_across_both_send_hooks() {
+        let first_pass = rewrite_upgrade_booster_packet("up_gr 25 0 62 1 0", true)
+            .expect("the upgrade callsite pass should append the booster field");
+        let second_pass = rewrite_upgrade_booster_packet(&first_pass, false)
+            .expect("the generic transport pass should recognize the upgrade packet");
+
+        assert_eq!(first_pass, "up_gr 25 0 62 1 0 0 1");
+        assert_eq!(second_pass, first_pass);
+    }
+
+    #[test]
+    fn upgrade_booster_rewrite_keeps_inactive_flag_across_both_send_hooks() {
+        let first_pass = rewrite_upgrade_booster_packet("up_gr 25 0 62 1 0", false)
+            .expect("the upgrade callsite pass should append the inactive booster field");
+        let second_pass = rewrite_upgrade_booster_packet(&first_pass, false)
+            .expect("the generic transport pass should recognize the upgrade packet");
+
+        assert_eq!(first_pass, "up_gr 25 0 62 1 0 0 0");
+        assert_eq!(second_pass, first_pass);
+    }
+
+    #[test]
+    fn upgrade_booster_rewrite_writes_disabled_flag_and_ignores_unrelated_packets() {
+        assert_eq!(
+            rewrite_upgrade_booster_packet("up_gr 25 0 62 1 0", false).as_deref(),
+            Some("up_gr 25 0 62 1 0 0 0")
+        );
+        assert!(rewrite_upgrade_booster_packet("up_gr 83 1 42", true).is_none());
+        assert!(rewrite_upgrade_booster_packet("u_s 1 2 3", true).is_none());
+        assert!(is_upgrade_booster_packet("up_gr 9 1 42"));
+        assert!(!is_upgrade_booster_packet("up_gr 83 1 42"));
+        assert!(!is_upgrade_booster_packet("u_s 1 2 3"));
+    }
+
+    #[test]
+    fn upgrade_booster_native_ui_uses_verified_upgrade_widget_layout() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for contract in [
+            "#define ARCANE_UPGRADE_WIDGET_GLOBAL_RVA 0x0051E110u",
+            "#define ARCANE_UPGRADE_WIDGET_VTABLE_RVA 0x0028E178u",
+            "#define ARCANE_UPGRADE_WIDGET_OPEN_VTABLE_OFFSET 0x48u",
+            "#define ARCANE_UPGRADE_WIDGET_SELECTED_SLOT_OFFSET 0xD8u",
+            "#define ARCANE_UPGRADE_WIDGET_STOCK_BUTTON_OFFSET 0x124u",
+            "#define ARCANE_UPGRADE_WIDGET_BUSY_OFFSET 0x12Du",
+            "#define ARCANE_UPGRADE_PACKET_SEND_CALLSITE_RVA 0x003313EBu",
+            "#define ARCANE_UPGRADE_PACKET_SEND_RVA 0x000EB078u",
+            "#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA 0x0051DE58u",
+            "#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_VTABLE_RVA 0x0028D410u",
+            "arcane_upgrade_widget_open_hook",
+            "arcane_equipment_upgrade_widget_open_hook",
+            "arcane_upgrade_widget_draw_hook",
+            "arcane_upgrade_booster_packet_send_call_hook",
+            "arcane_install_upgrade_booster_packet_send_hook",
+            "arcane_sync_upgrade_booster_ui_now",
+            "arcane_upgrade_card_find_direct_child_by_bounds",
+            "#define ARCANE_UPGRADE_BOOSTER_INFO_COLOR 0xFFF38C30u",
+            "Success chance x1.30",
+            "Possible boost: +30%",
+        ] {
+            assert!(
+                bridge.contains(contract),
+                "missing native upgrade contract: {contract}"
+            );
+        }
+
+        assert!(include_str!("lib.rs").contains("let _ = arcane_sync_upgrade_booster_ui_now();"));
+    }
+
+    #[test]
+    fn upgrade_booster_toggle_rejects_foreign_button_callbacks() {
+        let bridge = include_str!("../native/bridge.c");
+
+        for contract in [
+            "callback_parent != g_upgrade_booster_owner",
+            "callback_button != g_upgrade_booster_toggle_button",
+            "arcane_upgrade_booster_click_is_current(",
+            "*(uintptr_t*)(callback_button + 0xB8)",
+            "*(uintptr_t*)(callback_button + 0xBC) != g_upgrade_booster_owner",
+            "mov dword ptr [g_upgrade_booster_click_parent_lease], eax",
+            "mov dword ptr [g_upgrade_booster_click_button_lease], edx",
+        ] {
+            assert!(
+                bridge.contains(contract),
+                "missing guarded booster click contract: {contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_booster_packet_requires_active_rendered_button_state() {
+        let source = include_str!("lib.rs");
+        let bridge = include_str!("../native/bridge.c");
+
+        assert!(source.contains("enabled && button_active"));
+        assert!(source.contains("UPGRADE_BOOSTER_ENABLED.swap(false, Ordering::AcqRel)"));
+        assert!(bridge.contains(
+            "g_upgrade_booster_button_active = enabled != 0 && available != 0 ? 1 : 0;"
+        ));
+        assert!(bridge.contains("arcane_upgrade_booster_button_reset_active"));
     }
 
     #[test]

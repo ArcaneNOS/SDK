@@ -1461,14 +1461,11 @@ impl CompanionSkillBarBindings {
     fn companion_composite_label_line_count(&self, labels: usize) -> Option<usize> {
         let line_count = self
             .client
-            .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)?;
-        if !(0..=64).contains(&line_count) {
-            return None;
-        }
+            .try_read_value::<u16>(labels + LABELS_LINE_COUNT_OFFSET)?;
         let positions = self
             .client
             .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
-        (positions != 0).then_some(line_count as usize)
+        validated_composite_label_line_count(line_count, positions)
     }
 
     fn write_companion_label_line_position(
@@ -2580,6 +2577,7 @@ const STANDARD_INFO_PET_STAT_ICONS_OFFSET: usize = 0x734;
 
 const LABELS_LINE_COUNT_OFFSET: usize = 0x72;
 const LABELS_TEXT_POSITIONS_OFFSET: usize = 0x8C;
+const MAX_COMPOSITE_LABEL_LINE_COUNT: u16 = 64;
 
 const STANDARD_INFO_PLAYER_RESISTANCE_ICON_START_INDEX: usize = 11;
 const STANDARD_INFO_PLAYER_STAT_ICON_COUNT_BEFORE_RESISTANCE: usize = 11;
@@ -4137,10 +4135,13 @@ impl StandardInfoBindings {
     }
 
     fn line_count(&self, labels: usize) -> Option<usize> {
-        let line_count =
-            self.client
-                .try_read_value::<i16>(labels + LABELS_LINE_COUNT_OFFSET)? as usize;
-        Some(line_count)
+        let line_count = self
+            .client
+            .try_read_value::<u16>(labels + LABELS_LINE_COUNT_OFFSET)?;
+        let positions = self
+            .client
+            .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
+        validated_composite_label_line_count(line_count, positions)
     }
 
     fn read_text_position(&self, labels: usize, index: usize) -> Option<TextPosition> {
@@ -4164,6 +4165,10 @@ impl StandardInfoBindings {
         index: usize,
         position: TextPosition,
     ) -> Option<()> {
+        let line_count = self.line_count(labels)?;
+        if index >= line_count {
+            return None;
+        }
         let positions = self
             .client
             .try_read_value::<usize>(labels + LABELS_TEXT_POSITIONS_OFFSET)?;
@@ -4778,6 +4783,10 @@ impl StandardInfoBindings {
     }
 }
 
+fn validated_composite_label_line_count(line_count: u16, positions: usize) -> Option<usize> {
+    (line_count <= MAX_COMPOSITE_LABEL_LINE_COUNT && positions != 0).then_some(line_count as usize)
+}
+
 unsafe fn patch_memory(address: usize, bytes: &[u8]) -> bool {
     let mut old_protect = 0;
     if unsafe {
@@ -4811,6 +4820,15 @@ unsafe fn patch_memory(address: usize, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_label_line_count_rejects_unbounded_ui_work() {
+        assert_eq!(validated_composite_label_line_count(30, 0x1000), Some(30));
+        assert_eq!(validated_composite_label_line_count(64, 0x1000), Some(64));
+        assert_eq!(validated_composite_label_line_count(65, 0x1000), None);
+        assert_eq!(validated_composite_label_line_count(u16::MAX, 0x1000), None);
+        assert_eq!(validated_composite_label_line_count(30, 0), None);
+    }
 
     #[test]
     fn standard_info_hook_rejects_unresolved_widget_pointers() {

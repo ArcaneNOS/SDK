@@ -459,6 +459,18 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_payload_config_keeps_complete_ui_features_enabled() {
+        let config_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/arcane-sdk.toml");
+        let config = SdkConfig::load(config_path).expect("checked-in SDK config should parse");
+
+        assert!(config.features.map.enabled);
+        assert!(config.features.ui.enabled);
+        assert!(config.features.ui.companion_skill_bar_merge_enabled);
+        assert!(config.addons.ranked_widget.enabled);
+    }
+
+    #[test]
     fn checked_in_payload_config_uses_runtime_hardening() {
         let config_path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/arcane-sdk.toml");

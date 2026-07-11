@@ -43,7 +43,7 @@ upgrade_bar_timing_enabled = true
 companion_skill_bar_merge_enabled = true
 
 [addons.ranked_widget]
-enabled = false
+enabled = true
 
 [addons.motion_emote]
 enabled = true

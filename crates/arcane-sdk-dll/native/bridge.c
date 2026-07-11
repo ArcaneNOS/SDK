@@ -55,10 +55,18 @@ extern void arcane_gold_eater_native_window_closed(void);
 extern void arcane_raid_box_drop_native_window_closed(void);
 extern void arcane_on_client_connection_closing(void);
 extern int arcane_sync_companion_skill_bar_layout_now(void);
+extern int arcane_upgrade_booster_native_toggle_clicked(void);
+extern int arcane_upgrade_booster_native_is_enabled(void);
+extern void arcane_upgrade_booster_native_reset(void);
 
 void arcane_community_quest_button_click_handler(void);
 void arcane_community_quest_button_create_hook(void);
 void arcane_community_quest_shortcut_draw_hook(void);
+void arcane_upgrade_widget_open_hook(void);
+void arcane_equipment_upgrade_widget_open_hook(void);
+void arcane_upgrade_widget_draw_hook(void);
+void arcane_upgrade_booster_button_click_handler(void);
+void arcane_upgrade_booster_packet_send_call_hook(void);
 void arcane_community_quest_button_noop_handler(void);
 void arcane_community_quest_window_close_handler(void);
 void arcane_status_timer_button_click_handler(void);
@@ -238,6 +246,57 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_TEW_TEXT_BUTTON_CTOR_RVA 0x000A5560u
 #define ARCANE_TEW_GRAPHIC_BUTTON_CLASS_RVA 0x0009E7DCu
 #define ARCANE_TEW_GRAPHIC_BUTTON_CTOR_RVA 0x000A57C0u
+#define ARCANE_UPGRADE_WIDGET_GLOBAL_RVA 0x0051E110u
+#define ARCANE_UPGRADE_WIDGET_VTABLE_RVA 0x0028E178u
+#define ARCANE_UPGRADE_WIDGET_OPEN_VTABLE_OFFSET 0x48u
+#define ARCANE_UPGRADE_WIDGET_INSTANCE_SIZE 0x148u
+#define ARCANE_UPGRADE_WIDGET_SELECTED_SLOT_OFFSET 0xD8u
+#define ARCANE_UPGRADE_WIDGET_STOCK_BUTTON_OFFSET 0x124u
+#define ARCANE_UPGRADE_WIDGET_BUSY_OFFSET 0x12Du
+#define ARCANE_UPGRADE_WIDGET_BACKGROUND_OFFSET 0xD4u
+#define ARCANE_UPGRADE_WIDGET_DRAW_VTABLE_OFFSET 0x00u
+#define ARCANE_UPGRADE_PACKET_SEND_CALLSITE_RVA 0x003313EBu
+#define ARCANE_UPGRADE_PACKET_SEND_RVA 0x000EB078u
+#define ARCANE_UPGRADE_WIDGET_WIDTH 380
+#define ARCANE_UPGRADE_WIDGET_STOCK_HEIGHT 294
+#define ARCANE_UPGRADE_WIDGET_HEIGHT 385
+#define ARCANE_UPGRADE_BOOSTER_PANEL_LEFT 8
+#define ARCANE_UPGRADE_BOOSTER_PANEL_TOP 258
+#define ARCANE_UPGRADE_BOOSTER_PANEL_RIGHT 372
+#define ARCANE_UPGRADE_BOOSTER_PANEL_BOTTOM 333
+#define ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_LEFT 128
+#define ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_TOP 342
+#define ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT 252
+#define ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM 375
+#define ARCANE_UPGRADE_STOCK_MAIN_BUTTON_LEFT 127
+#define ARCANE_UPGRADE_STOCK_MAIN_BUTTON_TOP 254
+#define ARCANE_UPGRADE_STOCK_MAIN_BUTTON_RIGHT 255
+#define ARCANE_UPGRADE_STOCK_MAIN_BUTTON_BOTTOM 286
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA 0x0051DE58u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_VTABLE_RVA 0x0028D410u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_INSTANCE_SIZE 0x22Cu
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_TYPE_OFFSET 0x64u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_SELECTED_SLOT_OFFSET 0xCCu
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_SELECTED_STATE_OFFSET 0xE0u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_STOCK_BUTTON_OFFSET 0x220u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_BUSY_OFFSET 0x228u
+#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_HEIGHT 385
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_LEFT 17
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_TOP 258
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_RIGHT 394
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_BOTTOM 330
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_LEFT 145
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_TOP 341
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT 269
+#define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM 374
+#define ARCANE_UPGRADE_BOOSTER_TEXT_COLOR 0xFFF3E9D1u
+#define ARCANE_UPGRADE_BOOSTER_DETAIL_COLOR 0xFFD5C7ACu
+#define ARCANE_UPGRADE_BOOSTER_ACCENT_COLOR 0xFFFFD274u
+#define ARCANE_UPGRADE_BOOSTER_INFO_COLOR 0xFFF38C30u
+#define ARCANE_UPGRADE_BOOSTER_PANEL_TINT 0xFF302A23u
+#define ARCANE_UPGRADE_BOOSTER_BUTTON_IDLE_TINT 0xFF77623Du
+#define ARCANE_UPGRADE_BOOSTER_BUTTON_ACTIVE_TINT 0xFF4D865Eu
+#define ARCANE_UPGRADE_BOOSTER_BUTTON_DISABLED_TINT 0xFF55514Bu
 #define ARCANE_TEW_FORM_ENABLE_MOVE_RVA 0x000A65F4u
 #define ARCANE_TEW_FORM_SHOW_MODAL_COVER_RVA 0x000A6D1Cu
 #define ARCANE_TEW_FORM_SET_VISIBLE_RVA 0x000A6DE8u
@@ -601,6 +660,33 @@ static ArcaneNativeLease g_community_quest_battle_pass_button_lease = {0};
 #define g_community_quest_battle_pass_button ARCANE_LEASE_OBJECT(g_community_quest_battle_pass_button_lease)
 static uintptr_t g_community_quest_shortcut_draw_original = 0;
 static uint8_t g_community_quest_shortcut_draw_hook_installed = 0;
+static uintptr_t g_upgrade_widget_open_original = 0;
+static uint8_t g_upgrade_widget_open_hook_installed = 0;
+static uintptr_t g_equipment_upgrade_widget_open_original = 0;
+static uint8_t g_equipment_upgrade_widget_open_hook_installed = 0;
+static uintptr_t g_upgrade_widget_draw_original = 0;
+static uint8_t g_upgrade_widget_draw_hook_installed = 0;
+static uintptr_t g_upgrade_packet_send_original = 0;
+static uint8_t g_upgrade_packet_send_hook_installed = 0;
+static uintptr_t g_upgrade_booster_owner = 0;
+static uintptr_t g_upgrade_booster_panel = 0;
+static uintptr_t g_upgrade_booster_slot = 0;
+static uintptr_t g_upgrade_booster_title_label = 0;
+static uintptr_t g_upgrade_booster_detail_label = 0;
+static uintptr_t g_upgrade_booster_chance_label = 0;
+static uintptr_t g_upgrade_booster_toggle_button = 0;
+static uint8_t g_upgrade_booster_button_active = 0;
+static ArcaneNativeLease g_upgrade_booster_click_parent_lease = {0};
+static ArcaneNativeLease g_upgrade_booster_click_button_lease = {0};
+#define g_upgrade_booster_click_parent ARCANE_LEASE_OBJECT(g_upgrade_booster_click_parent_lease)
+#define g_upgrade_booster_click_button ARCANE_LEASE_OBJECT(g_upgrade_booster_click_button_lease)
+static uintptr_t g_upgrade_booster_possible_label = 0;
+static uintptr_t g_upgrade_card_gold_label = 0;
+static uint32_t g_upgrade_booster_rendered_item_vnum = 0;
+static uint32_t g_upgrade_booster_rendered_amount = 0;
+static uint32_t g_upgrade_booster_selection_identity = 0;
+static uint8_t g_upgrade_booster_selection_type = 0;
+static uint8_t g_upgrade_booster_selection_level = 0;
 static ArcaneNativeLease g_community_quest_window_lease = {0};
 static ArcaneNativeLease g_community_quest_window_root_lease = {0};
 static ArcaneNativeLease g_community_quest_window_title_lease = {0};
@@ -1288,6 +1374,44 @@ __declspec(naked) void arcane_nos0577_packet_send_call_hook(void)
         popfd
         popad
         jmp dword ptr[g_nos0577_packet_send_original]
+    }
+}
+
+__declspec(naked) void arcane_upgrade_booster_packet_send_call_hook(void)
+{
+    __asm
+    {
+        /* Preserve the caller's EBX while using it to retain an allocated Delphi string. */
+        push ebx
+        xor ebx, ebx
+        pushad
+        pushfd
+
+        mov eax, dword ptr[esp + 24]
+        push eax
+        call arcane_prepare_nos0577_sent_packet
+        add esp, 4
+        test eax, eax
+        jz send_packet
+        mov dword ptr[esp + 24], eax
+        mov dword ptr[esp + 20], eax
+
+    send_packet:
+        popfd
+        popad
+        call dword ptr[g_upgrade_packet_send_original]
+
+        push eax
+        test ebx, ebx
+        jz release_done
+        push ebx
+        call arcane_free_delphi_string
+        add esp, 4
+
+    release_done:
+        pop eax
+        pop ebx
+        ret
     }
 }
 
@@ -5345,6 +5469,135 @@ static int arcane_install_community_quest_shortcut_draw_hook(uintptr_t exe_base)
     VirtualProtect(draw_slot, sizeof(uintptr_t), old_protect, &old_protect);
     g_community_quest_shortcut_draw_hook_installed = 1;
     return 1;
+}
+
+static int arcane_install_upgrade_widget_vtable_hook(
+    uintptr_t exe_base,
+    uintptr_t vtable_rva,
+    uintptr_t slot_offset,
+    uintptr_t hook,
+    uintptr_t* original,
+    uint8_t* installed)
+{
+    uintptr_t* open_slot;
+    uintptr_t current_open;
+    DWORD old_protect;
+
+    open_slot = (uintptr_t*)(exe_base + vtable_rva + slot_offset);
+    current_open = *open_slot;
+    if (current_open == hook)
+    {
+        *installed = 1;
+        return 1;
+    }
+    if (*installed != 0 || current_open < exe_base || current_open > exe_base + 0x00600000u)
+    {
+        return *installed != 0 ? 1 : 0;
+    }
+
+    if (!VirtualProtect(open_slot, sizeof(uintptr_t), PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        return 0;
+    }
+
+    *original = current_open;
+    *open_slot = hook;
+    FlushInstructionCache(GetCurrentProcess(), open_slot, sizeof(uintptr_t));
+    VirtualProtect(open_slot, sizeof(uintptr_t), old_protect, &old_protect);
+    *installed = 1;
+    return 1;
+}
+
+static int arcane_install_upgrade_booster_packet_send_hook(uintptr_t exe_base)
+{
+    uint8_t* callsite;
+    int32_t relative_address;
+    uintptr_t current_target;
+    DWORD old_protect;
+
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    callsite = (uint8_t*)(exe_base + ARCANE_UPGRADE_PACKET_SEND_CALLSITE_RVA);
+    if (callsite[0] != 0xE8)
+    {
+        return 0;
+    }
+
+    relative_address = *(int32_t*)(callsite + 1);
+    current_target = (uintptr_t)callsite + 5u + relative_address;
+    if (current_target == (uintptr_t)arcane_upgrade_booster_packet_send_call_hook)
+    {
+        g_upgrade_packet_send_hook_installed = 1;
+        return 1;
+    }
+    if (g_upgrade_packet_send_hook_installed != 0 ||
+        current_target != exe_base + ARCANE_UPGRADE_PACKET_SEND_RVA)
+    {
+        return 0;
+    }
+
+    if (!VirtualProtect(callsite, 5u, PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        return 0;
+    }
+
+    g_upgrade_packet_send_original = current_target;
+    *(int32_t*)(callsite + 1) =
+        (int32_t)((uintptr_t)arcane_upgrade_booster_packet_send_call_hook - (uintptr_t)callsite - 5u);
+    FlushInstructionCache(GetCurrentProcess(), callsite, 5u);
+    VirtualProtect(callsite, 5u, old_protect, &old_protect);
+    g_upgrade_packet_send_hook_installed = 1;
+    return 1;
+}
+
+__declspec(dllexport) int arcane_install_upgrade_booster_ui(void)
+{
+    uintptr_t exe_base;
+    int card_installed;
+    int card_draw_installed;
+    int equipment_installed;
+    int packet_send_installed;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0)
+        {
+            return 0;
+        }
+
+        card_installed = arcane_install_upgrade_widget_vtable_hook(
+            exe_base,
+            ARCANE_UPGRADE_WIDGET_VTABLE_RVA,
+            ARCANE_UPGRADE_WIDGET_OPEN_VTABLE_OFFSET,
+            (uintptr_t)arcane_upgrade_widget_open_hook,
+            &g_upgrade_widget_open_original,
+            &g_upgrade_widget_open_hook_installed);
+        card_draw_installed = arcane_install_upgrade_widget_vtable_hook(
+            exe_base,
+            ARCANE_UPGRADE_WIDGET_VTABLE_RVA,
+            ARCANE_UPGRADE_WIDGET_DRAW_VTABLE_OFFSET,
+            (uintptr_t)arcane_upgrade_widget_draw_hook,
+            &g_upgrade_widget_draw_original,
+            &g_upgrade_widget_draw_hook_installed);
+        equipment_installed = arcane_install_upgrade_widget_vtable_hook(
+            exe_base,
+            ARCANE_EQUIPMENT_UPGRADE_WIDGET_VTABLE_RVA,
+            ARCANE_UPGRADE_WIDGET_OPEN_VTABLE_OFFSET,
+            (uintptr_t)arcane_equipment_upgrade_widget_open_hook,
+            &g_equipment_upgrade_widget_open_original,
+            &g_equipment_upgrade_widget_open_hook_installed);
+        packet_send_installed = arcane_install_upgrade_booster_packet_send_hook(exe_base);
+        return card_installed != 0 && card_draw_installed != 0 && equipment_installed != 0 &&
+            packet_send_installed != 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
 }
 
 static void arcane_draw_shortcut_button_if_visible(
@@ -9412,6 +9665,811 @@ static int arcane_raid_box_drop_set_row_icon(uintptr_t slot_widget, uint32_t ite
     return 1;
 }
 
+typedef struct ArcaneUpgradeBoosterMaterial
+{
+    uint32_t item_vnum;
+    uint32_t amount;
+    const char* name;
+} ArcaneUpgradeBoosterMaterial;
+
+static const ArcaneUpgradeBoosterMaterial g_upgrade_equipment_boosters[] = {
+    {2723u, 10u, "Simple Shell Powder"},
+    {2723u, 20u, "Simple Shell Powder"},
+    {2723u, 30u, "Simple Shell Powder"},
+    {2724u, 20u, "Shell Powder"},
+    {2724u, 30u, "Shell Powder"},
+    {2725u, 20u, "Improved Shell Powder"},
+    {2725u, 30u, "Improved Shell Powder"},
+    {2726u, 15u, "Legendary Shell Powder"},
+};
+
+static const ArcaneUpgradeBoosterMaterial g_upgrade_specialist_boosters[] = {
+    {2177u, 5u, "Red Gunk"},
+    {2177u, 7u, "Red Gunk"},
+    {2177u, 9u, "Red Gunk"},
+    {2177u, 12u, "Red Gunk"},
+    {2180u, 10u, "Green Gunk"},
+    {2180u, 13u, "Green Gunk"},
+    {2180u, 16u, "Green Gunk"},
+    {2180u, 19u, "Green Gunk"},
+    {2180u, 22u, "Green Gunk"},
+    {2179u, 15u, "Blue Gunk"},
+    {2179u, 20u, "Blue Gunk"},
+    {2179u, 30u, "Blue Gunk"},
+};
+
+static void arcane_upgrade_booster_clear_controls(void)
+{
+    g_upgrade_booster_owner = 0;
+    g_upgrade_booster_panel = 0;
+    g_upgrade_booster_slot = 0;
+    g_upgrade_booster_title_label = 0;
+    g_upgrade_booster_detail_label = 0;
+    g_upgrade_booster_chance_label = 0;
+    g_upgrade_booster_toggle_button = 0;
+    g_upgrade_booster_button_active = 0;
+    g_upgrade_booster_possible_label = 0;
+    g_upgrade_card_gold_label = 0;
+    g_upgrade_booster_rendered_item_vnum = 0;
+    g_upgrade_booster_rendered_amount = 0;
+    g_upgrade_booster_selection_identity = 0;
+    g_upgrade_booster_selection_type = 0;
+    g_upgrade_booster_selection_level = 0;
+}
+
+static int arcane_upgrade_booster_child_is_live(uintptr_t exe_base, uintptr_t child, uintptr_t parent)
+{
+    return child != 0 &&
+        arcane_widget_pointer_looks_valid(exe_base, child) &&
+        *(uintptr_t*)(child + 0x08) == parent;
+}
+
+static int arcane_upgrade_booster_click_is_current(
+    uintptr_t exe_base,
+    uintptr_t callback_parent,
+    uintptr_t callback_button)
+{
+    if (callback_parent == 0 || callback_button == 0 ||
+        callback_parent != g_upgrade_booster_owner ||
+        callback_button != g_upgrade_booster_toggle_button ||
+        !arcane_upgrade_booster_child_is_live(
+            exe_base,
+            callback_button,
+            g_upgrade_booster_panel))
+    {
+        return 0;
+    }
+
+    if (*(uintptr_t*)(callback_button + 0xB8) !=
+            (uintptr_t)arcane_upgrade_booster_button_click_handler ||
+        *(uintptr_t*)(callback_button + 0xBC) != g_upgrade_booster_owner)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+static void arcane_upgrade_card_set_child_bounds(
+    uintptr_t exe_base,
+    uintptr_t widget,
+    uintptr_t child_offset,
+    int16_t left,
+    int16_t top,
+    int16_t right,
+    int16_t bottom)
+{
+    uintptr_t child;
+
+    child = *(uintptr_t*)(widget + child_offset);
+    if (arcane_upgrade_booster_child_is_live(exe_base, child, widget))
+    {
+        arcane_community_quest_set_bounds(child, left, top, right, bottom);
+    }
+}
+
+static uintptr_t arcane_upgrade_card_find_direct_child_by_bounds(
+    uintptr_t exe_base,
+    uintptr_t widget,
+    int16_t expected_left,
+    int16_t expected_top,
+    int16_t expected_right,
+    int16_t expected_bottom)
+{
+    uintptr_t child_list;
+    uintptr_t child_items;
+    uintptr_t child;
+    uint32_t child_count;
+    uint32_t index;
+
+    child_list = *(uintptr_t*)(widget + 0x20);
+    if (!arcane_native_pointer_is_readable_object(child_list, 0x10u))
+    {
+        return 0;
+    }
+    child_items = *(uintptr_t*)(child_list + 0x04);
+    child_count = *(uint32_t*)(child_list + 0x08);
+    if (child_count == 0 || child_count > 128u ||
+        !arcane_native_pointer_is_readable_object(
+            child_items,
+            child_count * sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+
+    for (index = 0; index < child_count; ++index)
+    {
+        child = *(uintptr_t*)(child_items + index * sizeof(uintptr_t));
+        if (!arcane_upgrade_booster_child_is_live(exe_base, child, widget))
+        {
+            continue;
+        }
+        if (*(int16_t*)(child + 0x10) == expected_left &&
+            *(int16_t*)(child + 0x12) == expected_top &&
+            *(int16_t*)(child + 0x14) == expected_right &&
+            *(int16_t*)(child + 0x16) == expected_bottom)
+        {
+            return child;
+        }
+    }
+
+    return 0;
+}
+
+static void arcane_upgrade_card_reflow_stock_controls(uintptr_t exe_base, uintptr_t widget)
+{
+    uint32_t index;
+    int16_t slot_left;
+    int16_t label_left;
+
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xC8u, 7, 5, 337, 22);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xCCu, 339, 3, 359, 23);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xD0u, 358, 3, 378, 23);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xD8u, 170, 40, 212, 82);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xDCu, 145, 87, 235, 104);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xE0u, 230, 36, 372, 51);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xE4u, 230, 53, 372, 68);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xE8u, 230, 70, 372, 85);
+    arcane_upgrade_card_set_child_bounds(exe_base, widget, 0xECu, 180, 113, 201, 134);
+
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_card_gold_label, widget))
+    {
+        g_upgrade_card_gold_label = arcane_upgrade_card_find_direct_child_by_bounds(
+            exe_base, widget, 15, 227, 83, 242);
+        if (g_upgrade_card_gold_label == 0)
+        {
+            g_upgrade_card_gold_label = arcane_upgrade_card_find_direct_child_by_bounds(
+                exe_base, widget, 54, 227, 122, 242);
+        }
+    }
+    if (arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_card_gold_label, widget))
+    {
+        arcane_community_quest_set_bounds(g_upgrade_card_gold_label, 54, 227, 122, 242);
+    }
+
+    for (index = 0; index < 4; ++index)
+    {
+        slot_left = (int16_t)(68 + index * 67);
+        label_left = (int16_t)(54 + index * 68);
+        arcane_upgrade_card_set_child_bounds(
+            exe_base,
+            widget,
+            0xF0u + index * sizeof(uintptr_t),
+            slot_left,
+            149,
+            (int16_t)(slot_left + 42),
+            191);
+        arcane_upgrade_card_set_child_bounds(
+            exe_base,
+            widget,
+            0x104u + index * sizeof(uintptr_t),
+            label_left,
+            193,
+            (int16_t)(label_left + 68),
+            208);
+        arcane_upgrade_card_set_child_bounds(
+            exe_base,
+            widget,
+            0x114u + index * sizeof(uintptr_t),
+            label_left,
+            210,
+            (int16_t)(label_left + 68),
+            225);
+    }
+}
+
+static int arcane_upgrade_widget_kind(uintptr_t exe_base, uintptr_t widget)
+{
+    uintptr_t card_singleton_slot;
+    uintptr_t equipment_singleton_slot;
+
+    if (exe_base == 0 || widget == 0)
+    {
+        return 0;
+    }
+
+    card_singleton_slot = exe_base + ARCANE_UPGRADE_WIDGET_GLOBAL_RVA;
+    if (arcane_native_pointer_is_writable_object(widget, ARCANE_UPGRADE_WIDGET_INSTANCE_SIZE) &&
+        arcane_native_pointer_is_readable_object(card_singleton_slot, sizeof(uintptr_t)) &&
+        *(uintptr_t*)card_singleton_slot == widget &&
+        *(uintptr_t*)widget == exe_base + ARCANE_UPGRADE_WIDGET_VTABLE_RVA)
+    {
+        return 2;
+    }
+
+    equipment_singleton_slot = exe_base + ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA;
+    if (arcane_native_pointer_is_writable_object(widget, ARCANE_EQUIPMENT_UPGRADE_WIDGET_INSTANCE_SIZE) &&
+        arcane_native_pointer_is_readable_object(equipment_singleton_slot, sizeof(uintptr_t)) &&
+        *(uintptr_t*)equipment_singleton_slot == widget &&
+        *(uintptr_t*)widget == exe_base + ARCANE_EQUIPMENT_UPGRADE_WIDGET_VTABLE_RVA)
+    {
+        return 1;
+    }
+
+    return 0;
+}
+
+static int arcane_upgrade_widget_is_live(uintptr_t exe_base, uintptr_t widget)
+{
+    return arcane_upgrade_widget_kind(exe_base, widget) != 0;
+}
+
+static const ArcaneUpgradeBoosterMaterial* arcane_upgrade_booster_material(uint32_t upgrade_type, uint8_t upgrade_level)
+{
+    if ((upgrade_type == 1u || upgrade_type == 20u || upgrade_type == 43u) &&
+        upgrade_level >= 2u && upgrade_level <= 9u)
+    {
+        return &g_upgrade_equipment_boosters[upgrade_level - 2u];
+    }
+
+    if ((upgrade_type == 9u || upgrade_type == 25u || upgrade_type == 26u) &&
+        upgrade_level >= 3u && upgrade_level <= 14u)
+    {
+        return &g_upgrade_specialist_boosters[upgrade_level - 3u];
+    }
+
+    return NULL;
+}
+
+static void arcane_upgrade_booster_style_toggle_button(uintptr_t button, int enabled, int available, int interactive)
+{
+    uintptr_t exe_base;
+    uintptr_t set_state_count_fn;
+    uintptr_t set_state_image_fn;
+    uintptr_t descriptor_base;
+    uintptr_t descriptor;
+    uint16_t state_index;
+    uint32_t tint;
+    const char* text;
+
+    g_upgrade_booster_button_active = enabled != 0 && available != 0 ? 1 : 0;
+    if (button == 0)
+    {
+        return;
+    }
+
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0)
+    {
+        return;
+    }
+
+    if (available == 0)
+    {
+        text = "LOCKED";
+        tint = ARCANE_UPGRADE_BOOSTER_BUTTON_DISABLED_TINT;
+    }
+    else if (enabled != 0)
+    {
+        text = "ACTIVE";
+        tint = ARCANE_UPGRADE_BOOSTER_BUTTON_ACTIVE_TINT;
+    }
+    else
+    {
+        text = "USE";
+        tint = ARCANE_UPGRADE_BOOSTER_BUTTON_IDLE_TINT;
+    }
+
+    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
+    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
+    descriptor_base = *(uintptr_t*)(exe_base + ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_DESC_PTR_RVA);
+    if (descriptor_base != 0)
+    {
+        *(uint32_t*)(button + 0x51) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_BUTTON_SHEET;
+        __asm
+        {
+            mov dx, 2
+            mov eax, button
+            call set_state_count_fn
+        }
+        for (state_index = 0; state_index < 2; ++state_index)
+        {
+            descriptor = descriptor_base + state_index * 8u;
+            __asm
+            {
+                mov ecx, descriptor
+                mov dx, state_index
+                mov eax, button
+                call set_state_image_fn
+            }
+        }
+    }
+
+    *(uint8_t*)(button + 0xE8) = 0;
+    *(uint32_t*)(button + 0xE0) = 0xFF3A3022u;
+    *(uint32_t*)(button + 0xE4) = enabled != 0 ? 0xFFA8E1B5u : 0xFFFFD274u;
+    *(uint32_t*)(button + 0xEC) = 0xFFFFFFFFu;
+    *(uint32_t*)(button + 0xF0) = 0xFF1C1712u;
+    *(uint8_t*)(button + 0xEB) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_FONT;
+    *(uint8_t*)(button + 0xF4) = ARCANE_SLINFO_BUILD_SELECTOR_TEXT_SHADOW_MODE;
+    *(uint8_t*)(button + 0xC8) = 0;
+    *(uint8_t*)(button + 0x40) = ARCANE_SLINFO_BUILD_SELECTOR_BUTTON_ALPHA;
+    *(uint32_t*)(button + 0x41) = tint;
+    arcane_gold_eater_assign_action_button_text(button, text);
+    arcane_native_set_widget_interactive(button, interactive);
+}
+
+__declspec(dllexport) int arcane_upgrade_booster_button_is_active(void)
+{
+    return g_upgrade_booster_button_active != 0 ? 1 : 0;
+}
+
+__declspec(dllexport) void arcane_upgrade_booster_button_reset_active(void)
+{
+    g_upgrade_booster_button_active = 0;
+}
+
+static void arcane_upgrade_booster_clear_slot(void)
+{
+    uintptr_t exe_base;
+
+    if (g_upgrade_booster_slot == 0)
+    {
+        return;
+    }
+
+    arcane_raid_box_drop_clear_row_icon(g_upgrade_booster_slot);
+    exe_base = arcane_main_module_base();
+    if (exe_base != 0)
+    {
+        arcane_native_set_widget_visible(
+            exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA,
+            g_upgrade_booster_slot,
+            1);
+    }
+}
+
+static int arcane_upgrade_booster_ensure_controls(uintptr_t exe_base, uintptr_t widget, int widget_kind)
+{
+    uintptr_t set_visible_fn;
+    int16_t panel_left;
+    int16_t panel_right;
+    int16_t detail_right;
+    int16_t toggle_left;
+    int16_t toggle_right;
+
+    if (widget_kind == 2)
+    {
+        panel_left = ARCANE_UPGRADE_BOOSTER_PANEL_LEFT;
+        panel_right = ARCANE_UPGRADE_BOOSTER_PANEL_RIGHT;
+        detail_right = 260;
+        toggle_left = 280;
+        toggle_right = 360;
+    }
+    else
+    {
+        panel_left = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_LEFT;
+        panel_right = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_RIGHT;
+        detail_right = 280;
+        toggle_left = 287;
+        toggle_right = 367;
+    }
+
+    if (g_upgrade_booster_owner != widget ||
+        !arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_panel, widget))
+    {
+        arcane_upgrade_booster_clear_controls();
+        g_upgrade_booster_owner = widget;
+        g_upgrade_booster_panel = arcane_community_quest_create_panel(
+            widget,
+            panel_left,
+            ARCANE_UPGRADE_BOOSTER_PANEL_TOP,
+            panel_right,
+            widget_kind == 2
+                ? ARCANE_UPGRADE_BOOSTER_PANEL_BOTTOM
+                : ARCANE_EQUIPMENT_UPGRADE_BOOSTER_PANEL_BOTTOM,
+            ARCANE_COMMUNITY_QUEST_ROW_DESC_PTR_RVA,
+            ARCANE_COMMUNITY_QUEST_ROW_STRETCH_PTR_RVA);
+        if (g_upgrade_booster_panel == 0)
+        {
+            return 0;
+        }
+        *(uint32_t*)(g_upgrade_booster_panel + 0x41) = ARCANE_UPGRADE_BOOSTER_PANEL_TINT;
+        arcane_native_set_widget_interactive(g_upgrade_booster_panel, 0);
+    }
+
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_slot, g_upgrade_booster_panel))
+    {
+        g_upgrade_booster_slot = arcane_community_quest_create_reward_slot(g_upgrade_booster_panel, 10, 18, 44, 52);
+    }
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_title_label, g_upgrade_booster_panel))
+    {
+        g_upgrade_booster_title_label = arcane_community_quest_create_label(
+            g_upgrade_booster_panel, 55, 7, detail_right, 24, ARCANE_UPGRADE_BOOSTER_TEXT_COLOR, "Optional booster");
+        arcane_native_set_widget_interactive(g_upgrade_booster_title_label, 0);
+    }
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_detail_label, g_upgrade_booster_panel))
+    {
+        g_upgrade_booster_detail_label = arcane_community_quest_create_label(
+            g_upgrade_booster_panel, 55, 26, detail_right, 43, ARCANE_UPGRADE_BOOSTER_DETAIL_COLOR, "Select an upgrade item");
+        arcane_native_set_widget_interactive(g_upgrade_booster_detail_label, 0);
+    }
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_chance_label, g_upgrade_booster_panel))
+    {
+        g_upgrade_booster_chance_label = arcane_community_quest_create_label(
+            g_upgrade_booster_panel, 55, 45, detail_right, 62, ARCANE_UPGRADE_BOOSTER_ACCENT_COLOR, "Success chance x1.30");
+        arcane_native_set_widget_interactive(g_upgrade_booster_chance_label, 0);
+    }
+    if (!arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_toggle_button, g_upgrade_booster_panel))
+    {
+        g_upgrade_booster_toggle_button = arcane_community_quest_construct_widget(
+            ARCANE_TEW_TEXT_BUTTON_CLASS_RVA,
+            ARCANE_TEW_TEXT_BUTTON_CTOR_RVA,
+            g_upgrade_booster_panel);
+        if (g_upgrade_booster_toggle_button != 0)
+        {
+            arcane_community_quest_set_bounds(g_upgrade_booster_toggle_button, toggle_left, 20, toggle_right, 50);
+            *(uintptr_t*)(g_upgrade_booster_toggle_button + 0xBC) = widget;
+            *(uintptr_t*)(g_upgrade_booster_toggle_button + 0xB8) =
+                (uintptr_t)arcane_upgrade_booster_button_click_handler;
+            set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+            arcane_native_set_widget_visible(set_visible_fn, g_upgrade_booster_toggle_button, 1);
+        }
+    }
+
+    if (widget_kind == 2 &&
+        !arcane_upgrade_booster_child_is_live(exe_base, g_upgrade_booster_possible_label, widget))
+    {
+        g_upgrade_booster_possible_label = arcane_community_quest_create_label(
+            widget, 230, 87, 372, 104, ARCANE_UPGRADE_BOOSTER_INFO_COLOR, "Possible boost: +30%");
+        arcane_native_set_widget_interactive(g_upgrade_booster_possible_label, 0);
+    }
+
+    return g_upgrade_booster_slot != 0 &&
+        g_upgrade_booster_title_label != 0 &&
+        g_upgrade_booster_detail_label != 0 &&
+        g_upgrade_booster_chance_label != 0 &&
+        g_upgrade_booster_toggle_button != 0 &&
+        (widget_kind != 2 || g_upgrade_booster_possible_label != 0);
+}
+
+static void arcane_upgrade_booster_set_optional_visible(uintptr_t exe_base, int widget_kind, int visible)
+{
+    uintptr_t set_visible_fn;
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    if (g_upgrade_booster_panel != 0)
+    {
+        arcane_native_set_widget_visible(set_visible_fn, g_upgrade_booster_panel, visible != 0 ? 1 : 0);
+        arcane_native_set_widget_interactive(g_upgrade_booster_panel, visible != 0 ? 1 : 0);
+    }
+    if (widget_kind == 2 && g_upgrade_booster_possible_label != 0)
+    {
+        arcane_native_set_widget_visible(
+            set_visible_fn,
+            g_upgrade_booster_possible_label,
+            visible != 0 ? 1 : 0);
+    }
+}
+
+static void arcane_upgrade_booster_sync(uintptr_t widget)
+{
+    uintptr_t exe_base;
+    uintptr_t selected_slot;
+    uintptr_t selected_state;
+    uintptr_t stock_button;
+    uintptr_t background;
+    const ArcaneUpgradeBoosterMaterial* material;
+    uint32_t upgrade_type;
+    uint32_t selection_identity;
+    uint8_t upgrade_level;
+    uintptr_t selected_slot_offset;
+    uintptr_t stock_button_offset;
+    uintptr_t busy_offset;
+    int16_t widget_height;
+    int16_t main_button_left;
+    int16_t main_button_top;
+    int16_t main_button_right;
+    int16_t main_button_bottom;
+    int16_t left;
+    int16_t top;
+    int16_t right;
+    char detail[96];
+    int enabled;
+    int selection_changed;
+    int widget_kind;
+
+    exe_base = arcane_main_module_base();
+    widget_kind = arcane_upgrade_widget_kind(exe_base, widget);
+    if (widget_kind == 0)
+    {
+        return;
+    }
+
+    if (widget_kind == 2)
+    {
+        selected_slot_offset = ARCANE_UPGRADE_WIDGET_SELECTED_SLOT_OFFSET;
+        stock_button_offset = ARCANE_UPGRADE_WIDGET_STOCK_BUTTON_OFFSET;
+        busy_offset = ARCANE_UPGRADE_WIDGET_BUSY_OFFSET;
+        widget_height = ARCANE_UPGRADE_WIDGET_HEIGHT;
+        main_button_left = ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_LEFT;
+        main_button_top = ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_TOP;
+        main_button_right = ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT;
+        main_button_bottom = ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM;
+    }
+    else
+    {
+        selected_slot_offset = ARCANE_EQUIPMENT_UPGRADE_WIDGET_SELECTED_SLOT_OFFSET;
+        stock_button_offset = ARCANE_EQUIPMENT_UPGRADE_WIDGET_STOCK_BUTTON_OFFSET;
+        busy_offset = ARCANE_EQUIPMENT_UPGRADE_WIDGET_BUSY_OFFSET;
+        widget_height = ARCANE_EQUIPMENT_UPGRADE_WIDGET_HEIGHT;
+        main_button_left = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_LEFT;
+        main_button_top = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_TOP;
+        main_button_right = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT;
+        main_button_bottom = ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM;
+    }
+
+    left = *(int16_t*)(widget + 0x10);
+    top = *(int16_t*)(widget + 0x12);
+    right = widget_kind == 2
+        ? (int16_t)(left + ARCANE_UPGRADE_WIDGET_WIDTH)
+        : *(int16_t*)(widget + 0x14);
+    if (*(int16_t*)(widget + 0x14) != right ||
+        *(int16_t*)(widget + 0x16) - top != widget_height)
+    {
+        arcane_community_quest_set_bounds(widget, left, top, right, (int16_t)(top + widget_height));
+    }
+
+    if (widget_kind == 2)
+    {
+        arcane_upgrade_card_reflow_stock_controls(exe_base, widget);
+        background = *(uintptr_t*)(widget + ARCANE_UPGRADE_WIDGET_BACKGROUND_OFFSET);
+        if (arcane_upgrade_booster_child_is_live(exe_base, background, widget))
+        {
+            arcane_community_quest_set_bounds(background, 6, 28, ARCANE_UPGRADE_WIDGET_WIDTH - 12, 248);
+        }
+    }
+
+    stock_button = *(uintptr_t*)(widget + stock_button_offset);
+    if (arcane_upgrade_booster_child_is_live(exe_base, stock_button, widget))
+    {
+        arcane_community_quest_set_bounds(
+            stock_button,
+            main_button_left,
+            main_button_top,
+            main_button_right,
+            main_button_bottom);
+    }
+
+    if (!arcane_upgrade_booster_ensure_controls(exe_base, widget, widget_kind))
+    {
+        return;
+    }
+
+    upgrade_type = widget_kind == 2
+        ? 9u
+        : *(uint32_t*)(widget + ARCANE_EQUIPMENT_UPGRADE_WIDGET_TYPE_OFFSET);
+    selected_slot = *(uintptr_t*)(widget + selected_slot_offset);
+    selected_state = selected_slot != 0 && arcane_widget_pointer_looks_valid(exe_base, selected_slot)
+        ? *(uintptr_t*)(selected_slot + 0xB0)
+        : 0;
+    if ((widget_kind == 1 &&
+            selected_state != widget + ARCANE_EQUIPMENT_UPGRADE_WIDGET_SELECTED_STATE_OFFSET) ||
+        !arcane_native_pointer_is_writable_object(selected_state, 0x40u))
+    {
+        selected_state = 0;
+        upgrade_level = 0;
+        selection_identity = 0;
+    }
+    else
+    {
+        upgrade_level = *(uint8_t*)(selected_state + 0x23);
+        selection_identity = *(uint32_t*)(selected_state + 0x10) ^
+            *(uint32_t*)(selected_state + 0x1C) ^
+            (*(uint32_t*)(selected_state + 0x20) << 1);
+    }
+
+    selection_changed = g_upgrade_booster_selection_type != (uint8_t)upgrade_type ||
+        g_upgrade_booster_selection_level != upgrade_level ||
+        g_upgrade_booster_selection_identity != selection_identity;
+    if (selection_changed)
+    {
+        arcane_upgrade_booster_native_reset();
+        g_upgrade_booster_selection_type = (uint8_t)upgrade_type;
+        g_upgrade_booster_selection_level = upgrade_level;
+        g_upgrade_booster_selection_identity = selection_identity;
+    }
+
+    material = selected_state != 0 ? arcane_upgrade_booster_material(upgrade_type, upgrade_level) : NULL;
+    if (material == NULL)
+    {
+        arcane_upgrade_booster_set_optional_visible(exe_base, widget_kind, 0);
+        if (arcane_upgrade_booster_native_is_enabled() != 0)
+        {
+            arcane_upgrade_booster_native_reset();
+        }
+        if (g_upgrade_booster_rendered_item_vnum != 0 || g_upgrade_booster_rendered_amount != 0)
+        {
+            arcane_upgrade_booster_clear_slot();
+            g_upgrade_booster_rendered_item_vnum = 0;
+            g_upgrade_booster_rendered_amount = 0;
+        }
+        arcane_community_quest_assign_label_text(
+            g_upgrade_booster_detail_label,
+            selected_state == 0
+                ? "Select an upgrade item"
+                : (widget_kind == 2 ? "Available: +3 to +14" : "Available: +2 to +9"));
+        arcane_community_quest_assign_label_text(
+            g_upgrade_booster_chance_label,
+            selected_state == 0 ? "Optional material" : "No booster at this level");
+        arcane_upgrade_booster_style_toggle_button(g_upgrade_booster_toggle_button, 0, 0, 0);
+        if (widget_kind == 2)
+        {
+            arcane_community_quest_set_bounds(
+                widget,
+                left,
+                top,
+                right,
+                (int16_t)(top + ARCANE_UPGRADE_WIDGET_STOCK_HEIGHT));
+            if (arcane_upgrade_booster_child_is_live(exe_base, stock_button, widget))
+            {
+                arcane_community_quest_set_bounds(
+                    stock_button,
+                    ARCANE_UPGRADE_STOCK_MAIN_BUTTON_LEFT,
+                    ARCANE_UPGRADE_STOCK_MAIN_BUTTON_TOP,
+                    ARCANE_UPGRADE_STOCK_MAIN_BUTTON_RIGHT,
+                    ARCANE_UPGRADE_STOCK_MAIN_BUTTON_BOTTOM);
+            }
+        }
+        return;
+    }
+
+    arcane_upgrade_booster_set_optional_visible(exe_base, widget_kind, 1);
+    if (widget_kind == 2)
+    {
+        arcane_community_quest_set_bounds(
+            widget,
+            left,
+            top,
+            right,
+            (int16_t)(top + ARCANE_UPGRADE_WIDGET_HEIGHT));
+        if (arcane_upgrade_booster_child_is_live(exe_base, stock_button, widget))
+        {
+            arcane_community_quest_set_bounds(
+                stock_button,
+                ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_LEFT,
+                ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_TOP,
+                ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT,
+                ARCANE_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM);
+        }
+    }
+
+    if (g_upgrade_booster_rendered_item_vnum != material->item_vnum ||
+        g_upgrade_booster_rendered_amount != material->amount)
+    {
+        if (arcane_raid_box_drop_set_row_icon(g_upgrade_booster_slot, material->item_vnum, material->amount))
+        {
+            g_upgrade_booster_rendered_item_vnum = material->item_vnum;
+            g_upgrade_booster_rendered_amount = material->amount;
+        }
+    }
+
+    snprintf(detail, sizeof(detail), "%lu x %s", (unsigned long)material->amount, material->name);
+    arcane_community_quest_assign_label_text(g_upgrade_booster_detail_label, detail);
+    arcane_community_quest_assign_label_text(g_upgrade_booster_chance_label, "Success chance x1.30");
+    enabled = arcane_upgrade_booster_native_is_enabled();
+    arcane_upgrade_booster_style_toggle_button(
+        g_upgrade_booster_toggle_button,
+        enabled,
+        1,
+        *(uint8_t*)(widget + busy_offset) == 0);
+}
+
+__declspec(dllexport) int arcane_sync_upgrade_booster_ui_now(void)
+{
+    uintptr_t exe_base;
+    uintptr_t widget;
+
+    __try
+    {
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 ||
+            !arcane_native_pointer_is_readable_object(
+                exe_base + ARCANE_UPGRADE_WIDGET_GLOBAL_RVA,
+                sizeof(uintptr_t)))
+        {
+            return 0;
+        }
+
+        widget = *(uintptr_t*)(exe_base + ARCANE_UPGRADE_WIDGET_GLOBAL_RVA);
+        if (arcane_upgrade_widget_is_live(exe_base, widget) && *(uint8_t*)(widget + 0x18) != 0)
+        {
+            arcane_upgrade_booster_sync(widget);
+            return g_upgrade_booster_owner == widget &&
+                g_upgrade_booster_panel != 0 &&
+                g_upgrade_booster_slot != 0 &&
+                g_upgrade_booster_toggle_button != 0;
+        }
+
+        if (!arcane_native_pointer_is_readable_object(
+                exe_base + ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA,
+                sizeof(uintptr_t)))
+        {
+            return 0;
+        }
+        widget = *(uintptr_t*)(exe_base + ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA);
+        if (arcane_upgrade_widget_is_live(exe_base, widget) && *(uint8_t*)(widget + 0x18) != 0)
+        {
+            arcane_upgrade_booster_sync(widget);
+            return g_upgrade_booster_owner == widget &&
+                g_upgrade_booster_panel != 0 &&
+                g_upgrade_booster_slot != 0 &&
+                g_upgrade_booster_toggle_button != 0;
+        }
+
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_upgrade_booster_native_reset();
+        return 0;
+    }
+}
+
+static void __stdcall arcane_dispatch_upgrade_widget_open(uintptr_t widget)
+{
+    __try
+    {
+        arcane_upgrade_booster_sync(widget);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_upgrade_booster_native_reset();
+    }
+}
+
+static void __stdcall arcane_dispatch_upgrade_booster_button_clicked(void)
+{
+    uintptr_t exe_base;
+    uintptr_t callback_parent;
+    uintptr_t callback_button;
+
+    __try
+    {
+        callback_parent = g_upgrade_booster_click_parent;
+        callback_button = g_upgrade_booster_click_button;
+        arcane_native_lease_clear(&g_upgrade_booster_click_parent_lease);
+        arcane_native_lease_clear(&g_upgrade_booster_click_button_lease);
+
+        exe_base = arcane_main_module_base();
+        if (exe_base == 0 ||
+            !arcane_upgrade_booster_click_is_current(
+                exe_base,
+                callback_parent,
+                callback_button))
+        {
+            return;
+        }
+
+        arcane_upgrade_booster_native_toggle_clicked();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        arcane_native_lease_clear(&g_upgrade_booster_click_parent_lease);
+        arcane_native_lease_clear(&g_upgrade_booster_click_button_lease);
+    }
+}
+
 static uintptr_t arcane_create_raid_box_drop_window(uintptr_t root_widget)
 {
     uintptr_t exe_base;
@@ -12898,6 +13956,60 @@ __declspec(naked) void arcane_community_quest_shortcut_draw_hook(void)
     }
 }
 
+__declspec(naked) void arcane_upgrade_widget_open_hook(void)
+{
+    __asm
+    {
+        push eax
+        call dword ptr [g_upgrade_widget_open_original]
+        pop eax
+
+        pushad
+        pushfd
+        push eax
+        call arcane_dispatch_upgrade_widget_open
+        popfd
+        popad
+        ret
+    }
+}
+
+__declspec(naked) void arcane_equipment_upgrade_widget_open_hook(void)
+{
+    __asm
+    {
+        push eax
+        call dword ptr [g_equipment_upgrade_widget_open_original]
+        pop eax
+
+        pushad
+        pushfd
+        push eax
+        call arcane_dispatch_upgrade_widget_open
+        popfd
+        popad
+        ret
+    }
+}
+
+__declspec(naked) void arcane_upgrade_widget_draw_hook(void)
+{
+    __asm
+    {
+        push eax
+        call dword ptr [g_upgrade_widget_draw_original]
+        pop eax
+
+        pushad
+        pushfd
+        push eax
+        call arcane_dispatch_upgrade_widget_open
+        popfd
+        popad
+        ret
+    }
+}
+
 __declspec(naked) void arcane_sl_info_draw_hook(void)
 {
     __asm
@@ -12974,6 +14086,23 @@ __declspec(naked) void arcane_community_quest_button_noop_handler(void)
 {
     __asm
     {
+        ret
+    }
+}
+
+__declspec(naked) void arcane_upgrade_booster_button_click_handler(void)
+{
+    __asm
+    {
+        mov dword ptr [g_upgrade_booster_click_parent_lease], eax
+        mov dword ptr [g_upgrade_booster_click_button_lease], edx
+
+        pushad
+        pushfd
+        call arcane_dispatch_upgrade_booster_button_clicked
+        popfd
+        popad
+        mov eax, 1
         ret
     }
 }
