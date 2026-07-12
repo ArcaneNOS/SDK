@@ -9521,8 +9521,10 @@ mod tests {
             bridge.contains("__declspec(naked) void arcane_dragon_fairy_solid_render_hook(void)")
                 && bridge.contains("arcane_install_dragon_fairy_solid_render_hook")
                 && bridge.contains("cmp dword ptr [eax + 0x10], 0x4FB09103")
-                && bridge.contains("mov byte ptr [eax + 5], 0x04"),
-            "bridge must force the custom dragon body (key 0x4FB09103) onto the solid wing blend selector 0x04 at the effect render dispatcher"
+                && bridge.contains("mov byte ptr [eax + 5], 0x04")
+                && bridge.contains("mov dword ptr [eax + 8], 0x00000302")
+                && bridge.contains("mov dword ptr [eax + 0x0C], 0x00000303"),
+            "bridge must force the custom dragon body onto the complete solid draw state: selector 0x04 with SRCALPHA/INVSRCALPHA blending"
         );
         assert!(
             manifest.contains("[symbols.DragonFairyEffectRenderPrologue]")

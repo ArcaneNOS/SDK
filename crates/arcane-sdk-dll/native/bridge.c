@@ -14865,6 +14865,8 @@ __declspec(naked) void arcane_dragon_fairy_solid_render_hook(void)
         cmp dword ptr [eax + 0x10], 0x4FB09103
         jne arcane_dragon_fairy_solid_render_passthrough
         mov byte ptr [eax + 5], 0x04
+        mov dword ptr [eax + 8], 0x00000302
+        mov dword ptr [eax + 0x0C], 0x00000303
 
     arcane_dragon_fairy_solid_render_passthrough:
         push ebp
