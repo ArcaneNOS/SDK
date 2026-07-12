@@ -41,6 +41,7 @@ const SELECT_WRAPPER_CALL_OFFSETS: &[usize] = &[0xB6];
 const FD_SET_CAPACITY: usize = 64;
 const RAW_BUFFER_CAPACITY: usize = (u16::MAX as usize) + 2;
 const MAX_FRAME_PLAINTEXT: usize = (u16::MAX as usize) - 24;
+const FRAME_WIRE_OVERHEAD: usize = RAW_BUFFER_CAPACITY - MAX_FRAME_PLAINTEXT;
 const SERVER_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x47, 0x36];
 const CLIENT_HELLO_MAGIC: &[u8; 4] = &[0x3B, 0x31, 0x57, 0x36];
 const HANDSHAKE_ACK: &[u8; 4] = &[0x3B, 0x31, 0x55, 0x36];
@@ -509,6 +510,27 @@ impl ConnectionState {
                 classify_buffered_frame(&self.recv_raw_buf[..self.recv_raw_len]),
                 BufferedFrameState::Complete(_)
             )
+    }
+
+    fn next_socket_read_len(&self, requested_len: usize) -> usize {
+        let available = RAW_BUFFER_CAPACITY.saturating_sub(self.recv_raw_len);
+        if !self.handshake_done {
+            return available;
+        }
+
+        // The stock client asks recv() for at most 0x2000 application bytes. Do not drain an
+        // entire multi-frame login burst (up to 64 KiB) from Winsock in one call, because any
+        // plaintext beyond the requested amount then depends on the select hook being invoked
+        // again. One frame's wire overhead is enough to return the requested plaintext while
+        // leaving subsequent frames in the kernel, where stock select() can see them normally.
+        let target_buffered = requested_len.saturating_add(FRAME_WIRE_OVERHEAD);
+        if self.recv_raw_len < target_buffered {
+            return (target_buffered - self.recv_raw_len).min(available);
+        }
+
+        // Only an oversized compatibility frame can still be incomplete here. Let that legacy
+        // fallback finish instead of turning a full userspace buffer into a permanent stall.
+        available
     }
 
     fn take_buffered_server_hello(&mut self) -> Option<[u8; SERVER_HELLO_SIZE]> {
@@ -1133,7 +1155,7 @@ fn transport_recv_impl(
             return Ok(copied);
         }
 
-        let space = RAW_BUFFER_CAPACITY.saturating_sub(connection.recv_raw_len);
+        let space = connection.next_socket_read_len(len as usize);
         anyhow::ensure!(space > 0, "receive raw buffer overflow");
 
         let recvd = unsafe {
@@ -1982,6 +2004,29 @@ mod tests {
 
         assert_eq!(connection.recv_plain_len, plaintext.len());
         assert_eq!(connection.recv_raw_len, 0);
+    }
+
+    #[test]
+    fn established_receive_limits_kernel_read_to_requested_plaintext_plus_frame_overhead() {
+        let mut connection = established_connection();
+
+        assert_eq!(
+            connection.next_socket_read_len(0x2000),
+            0x2000 + FRAME_WIRE_OVERHEAD
+        );
+
+        connection.recv_raw_len = 4000;
+        assert_eq!(
+            connection.next_socket_read_len(0x2000),
+            0x2000 + FRAME_WIRE_OVERHEAD - 4000
+        );
+    }
+
+    #[test]
+    fn pre_handshake_receive_keeps_full_raw_capacity() {
+        let connection = ConnectionState::default();
+
+        assert_eq!(connection.next_socket_read_len(0x2000), RAW_BUFFER_CAPACITY);
     }
 
     #[test]
