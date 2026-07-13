@@ -4,6 +4,8 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 
 $buildRs = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\build.rs')
 $buildPs1 = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\build.ps1')
+$buildTargetsPath = Join-Path $repoRoot 'scripts\build-deployment-targets.ps1'
+$deployTargetedPath = Join-Path $repoRoot 'scripts\deploy-targeted-sdk.ps1'
 $reporter = Join-Path $repoRoot 'target\i686-pc-windows-msvc\release\arcane-crash-reporter.exe'
 $publishLauncherPath = Join-Path $repoRoot 'scripts\publish-launcher-update.ps1'
 $deployArcane = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-arcane-sdk-when-client-exits.ps1')
@@ -26,6 +28,30 @@ if ($buildPs1 -notmatch 'arcane-crash-reporter' -or
 
 if ($buildPs1 -notmatch 'cargo build -p arcane-sdk-dll -p arcane-crash-reporter') {
     throw 'build.ps1 must build the DLL and reporter in one Cargo invocation.'
+}
+
+if ($buildRs -notmatch 'ARCANE_SDK_EMBEDDED_MANIFEST' -or
+    $buildPs1 -notmatch 'ARCANE_SDK_EMBEDDED_MANIFEST' -or
+    $buildPs1 -notmatch 'sdk-target\.json') {
+    throw 'Targeted builds must embed and record the fingerprint of their explicit Arcane.exe.'
+}
+
+if (-not (Test-Path -LiteralPath $buildTargetsPath -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $deployTargetedPath -PathType Leaf)) {
+    throw 'Independent ArcaneLocalhost/CDN build and guarded deployment scripts are required.'
+}
+
+$buildTargets = Get-Content -Raw -LiteralPath $buildTargetsPath
+$deployTargeted = Get-Content -Raw -LiteralPath $deployTargetedPath
+if ($buildTargets -notmatch 'C:\\ArcaneLocalhost\\Arcane\.exe' -or
+    $buildTargets -notmatch 'C:\\Arcane\\Arcane\.exe' -or
+    $buildTargets -notmatch 'dist\\localhost' -or
+    $buildTargets -notmatch 'dist\\cdn') {
+    throw 'ArcaneLocalhost and CDN payloads must be built into separate directories from their own executable.'
+}
+if ($deployTargeted -notmatch 'client_sha256' -or
+    $deployTargeted -notmatch 'does not match') {
+    throw 'Targeted deployment must reject a payload built for a different Arcane.exe.'
 }
 
 if ($buildPs1 -match 'Start-Process' -or $buildPs1 -match 'VsDevCmd' -or $buildPs1 -match 'vswhere') {

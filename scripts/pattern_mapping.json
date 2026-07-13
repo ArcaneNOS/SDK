@@ -119,6 +119,11 @@
     "offset_in_func": 73,
     "resolved_va": "0x0072BD01"
   },
+  "CraftingSpCardDropGate": {
+    "ghidra_func": "LAB_006905c4",
+    "offset_in_func": 741,
+    "resolved_va": "0x006908A9"
+  },
   "RarityTextStyle": {
     "ghidra_func": "FUN_0073374c",
     "offset_in_func": 30,

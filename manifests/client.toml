@@ -645,6 +645,12 @@ deref_depth = 0
 ghidra_func = "FUN_006be780"
 offset_in_func = 0
 
+[symbols.CraftingSpCardDropGate]
+resolved_va = 0x006908A9
+deref_depth = 0
+ghidra_func = "LAB_006905c4"
+offset_in_func = 741
+
 [symbols.SlInfoUpdateCallsite]
 resolved_va = 0x00722346
 deref_depth = 0

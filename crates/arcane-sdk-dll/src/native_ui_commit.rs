@@ -145,10 +145,12 @@ mod tests {
             .expect("native generation invalidation function should exist");
 
         assert!(
-            body.contains(
-                "apply_native_generation_invalidation(NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD)"
-            ),
-            "map transitions rebuild native UI trees and must invalidate screen-scoped widget leases"
+            body.contains("NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or("),
+            "map transitions must stage screen/world generation invalidation until the UI thread has hidden live widgets"
+        );
+        assert!(
+            !body.contains("apply_native_generation_invalidation("),
+            "packet capture must not invalidate widget leases before queued transition UI commits"
         );
         assert!(
             extract_function_body(source, "fn apply_native_generation_invalidation").is_some_and(
@@ -159,16 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn screen_transition_closes_native_windows_before_invalidating_widget_leases() {
+    fn screen_transition_invalidates_widget_leases_before_native_window_cleanup() {
         let source = include_str!("lib.rs");
         let invalidate =
             extract_function_body(source, "fn invalidate_native_generations_for_packet")
                 .expect("native generation invalidation function should exist");
-        let close = extract_function_body(
-            source,
-            "fn close_native_windows_for_confirmed_screen_exit",
-        )
-        .expect("confirmed native screen-close transaction should exist");
+        let close =
+            extract_function_body(source, "fn close_native_windows_for_confirmed_screen_exit")
+                .expect("confirmed native screen-close transaction should exist");
         let dispatch = extract_function_body(source, "fn dispatch_native_close_commit")
             .expect("native close dispatcher should exist");
         let commit = extract_function_body(source, "fn apply_native_ui_commits")
@@ -181,16 +181,12 @@ mod tests {
             .find("return;")
             .map(|offset| screen_branch_position + offset)
             .expect("the screen-transition branch must return without invalidating live leases");
-        let immediate_position = invalidate
-            .find("apply_native_generation_invalidation(")
-            .expect("world-only transitions must still invalidate immediately");
+        let staged_position = invalidate
+            .find("NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or")
+            .expect("world-only transitions must stage generation invalidation");
         assert!(
-            screen_branch_position < return_position && return_position < immediate_position,
+            screen_branch_position < return_position && return_position < staged_position,
             "screen transitions must leave live leases intact until the UI close commit"
-        );
-        assert!(
-            !invalidate.contains("NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or"),
-            "screen generation staging belongs with the complete window-state close transaction"
         );
 
         let generation_stage_position = close
@@ -227,10 +223,21 @@ mod tests {
                 .find(window_close)
                 .unwrap_or_else(|| panic!("transition commit is missing {window_close}"));
             assert!(
-                close_position < generation_commit_position,
-                "{window_close} must run before native leases are invalidated"
+                generation_commit_position < close_position,
+                "native leases must be invalidated before {window_close} can touch a recycled stock widget"
             );
         }
+
+        let normal_map_boss_commit = commit
+            .rfind("MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();")
+            .expect("normal UI commits must apply map-boss visibility state");
+        let normal_generation_commit = commit
+            .rfind("commit_pending_native_generation_invalidation();")
+            .expect("normal UI commits must finish pending world-transition invalidation");
+        assert!(
+            normal_map_boss_commit < normal_generation_commit,
+            "map transitions must hide the map-boss widget before invalidating its native lease"
+        );
 
         assert!(
             dispatch.contains("GetCurrentThreadId()")
@@ -239,6 +246,25 @@ mod tests {
                 )
                 && dispatch.contains("PostThreadMessageW(ui_thread_id, WM_NULL, 0, 0)"),
             "screen exit must clear every top-level window and synchronously close on the UI thread"
+        );
+    }
+
+    #[test]
+    fn map_transition_stages_map_boss_hide_before_generation_invalidation() {
+        let source = include_str!("lib.rs");
+        let capture =
+            extract_function_body(source, "pub extern \"C\" fn arcane_capture_recv_packet")
+                .expect("receive capture function should exist");
+        let clear_position = capture
+            .find("MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();")
+            .expect("map transitions must clear map-boss state");
+        let invalidate_position = capture
+            .find("invalidate_native_generations_for_packet(PacketDirection::Received, packet);")
+            .expect("map transitions must stage generation invalidation");
+
+        assert!(
+            clear_position < invalidate_position,
+            "map-boss state must be cleared before generation invalidation is staged"
         );
     }
 

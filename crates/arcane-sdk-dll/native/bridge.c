@@ -64,6 +64,7 @@ void arcane_community_quest_button_create_hook(void);
 void arcane_community_quest_shortcut_draw_hook(void);
 void arcane_upgrade_widget_open_hook(void);
 void arcane_equipment_upgrade_widget_open_hook(void);
+void arcane_upgrade_scroll_selector_open_hook(void);
 void arcane_upgrade_widget_draw_hook(void);
 void arcane_upgrade_booster_button_click_handler(void);
 void arcane_upgrade_booster_packet_send_call_hook(void);
@@ -194,6 +195,7 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_SET_IMAGE_SIZE_RVA 0x000A1468u
 #define ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA 0x0007CA1Cu
 #define ARCANE_COMMUNITY_QUEST_SET_VISIBLE_BUTTON_RVA 0x000A6DE8u
+#define ARCANE_STOCK_HUD_VISIBLE_STATE_RVA 0x0038A620u
 #define ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA 0x0007CA0Cu
 #define ARCANE_WIDGET_CLEAR_CAPTURE_RVA 0x0007CDFCu
 #define ARCANE_WIDGET_SET_ACTIVE_CONTROL_RVA 0x0007CA00u
@@ -289,6 +291,15 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_TOP 341
 #define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_RIGHT 269
 #define ARCANE_EQUIPMENT_UPGRADE_BOOSTER_MAIN_BUTTON_BOTTOM 374
+#define ARCANE_UPGRADE_SCROLL_SELECTOR_GLOBAL_RVA 0x0051E00Cu
+#define ARCANE_UPGRADE_SCROLL_SELECTOR_VTABLE_RVA 0x001AB13Cu
+#define ARCANE_UPGRADE_SCROLL_SELECTOR_INSTANCE_SIZE 0x2DCu
+#define ARCANE_UPGRADE_NAVIGATION_GLOBAL_RVA 0x0051E0DCu
+#define ARCANE_UPGRADE_NAVIGATION_VTABLE_RVA 0x0028EFD0u
+#define ARCANE_UPGRADE_NAVIGATION_INSTANCE_SIZE 0xE4u
+#define ARCANE_UPGRADE_NAVIGATION_BUTTONS_OFFSET 0xB0u
+#define ARCANE_UPGRADE_NAVIGATION_BUTTON_COUNT 6u
+#define ARCANE_UPGRADE_NAVIGATION_BET_MENU_ID 25u
 #define ARCANE_UPGRADE_BOOSTER_TEXT_COLOR 0xFFF3E9D1u
 #define ARCANE_UPGRADE_BOOSTER_DETAIL_COLOR 0xFFD5C7ACu
 #define ARCANE_UPGRADE_BOOSTER_ACCENT_COLOR 0xFFFFD274u
@@ -466,7 +477,6 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET 0x0Cu
 #define ARCANE_COMMUNITY_QUEST_SLOT_CONTEXT_PTR_RVA 0x000CBD2Cu
 #define ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA 0x000CEA00u
-#define ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA 0x000072FCu
 #define ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET 0xB0u
 #define ARCANE_COMMUNITY_QUEST_INFO_MANAGER_PTR_RVA 0x0038CCB4u
 #define ARCANE_COMMUNITY_QUEST_SHOW_INFO_RVA 0x00354184u
@@ -579,10 +589,10 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID 66
 #define ARCANE_DRAGON_FAIRY_RENDER_KEY 0x4FB09103u
 #define ARCANE_DRAGON_FAIRY_SCALE_BITS 0x3FC00000u
-#define ARCANE_DRAGON_FAIRY_LIGHT_TEXTURE_KEY 0x4FB05455u
-#define ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY 0x4FB09155u
-#define ARCANE_DRAGON_FAIRY_LIGHT_GEOMETRY_KEY 0x4FB001D7u
-#define ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY 0x4FB091D7u
+#define ARCANE_DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY 0x4FB09113u
+#define ARCANE_DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY 0x4FB09199u
+#define ARCANE_DRAGON_FAIRY_SOLID_SRC_BLEND 0x00000302u
+#define ARCANE_DRAGON_FAIRY_SOLID_DEST_BLEND 0x00000303u
 static uintptr_t g_nscli_jump_back = 0;
 static uintptr_t g_key_bind_original = 0;
 static uintptr_t g_key_bind_release_original = 0;
@@ -664,6 +674,8 @@ static uintptr_t g_upgrade_widget_open_original = 0;
 static uint8_t g_upgrade_widget_open_hook_installed = 0;
 static uintptr_t g_equipment_upgrade_widget_open_original = 0;
 static uint8_t g_equipment_upgrade_widget_open_hook_installed = 0;
+static uintptr_t g_upgrade_scroll_selector_open_original = 0;
+static uint8_t g_upgrade_scroll_selector_open_hook_installed = 0;
 static uintptr_t g_upgrade_widget_draw_original = 0;
 static uint8_t g_upgrade_widget_draw_hook_installed = 0;
 static uintptr_t g_upgrade_packet_send_original = 0;
@@ -4252,6 +4264,23 @@ static int arcane_widget_is_visible(uintptr_t widget)
     return visible != 0 ? 1 : 0;
 }
 
+static int arcane_stock_hud_is_visible(uintptr_t exe_base)
+{
+    if (exe_base == 0)
+    {
+        return 0;
+    }
+
+    __try
+    {
+        return *(uint8_t*)(exe_base + ARCANE_STOCK_HUD_VISIBLE_STATE_RVA) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
 static uintptr_t arcane_widget_parent_if_valid(uintptr_t exe_base, uintptr_t widget)
 {
     uintptr_t parent_widget;
@@ -4950,7 +4979,8 @@ static int arcane_community_quest_button_should_be_visible(
     uintptr_t exe_base,
     uintptr_t battle_pass_button)
 {
-    if (!arcane_widget_pointer_looks_valid(exe_base, battle_pass_button) ||
+    if (!arcane_stock_hud_is_visible(exe_base) ||
+        !arcane_widget_pointer_looks_valid(exe_base, battle_pass_button) ||
         !arcane_widget_is_visible(battle_pass_button))
     {
         return 0;
@@ -5559,6 +5589,7 @@ __declspec(dllexport) int arcane_install_upgrade_booster_ui(void)
     int card_installed;
     int card_draw_installed;
     int equipment_installed;
+    int scroll_selector_installed;
     int packet_send_installed;
 
     __try
@@ -5590,9 +5621,16 @@ __declspec(dllexport) int arcane_install_upgrade_booster_ui(void)
             (uintptr_t)arcane_equipment_upgrade_widget_open_hook,
             &g_equipment_upgrade_widget_open_original,
             &g_equipment_upgrade_widget_open_hook_installed);
+        scroll_selector_installed = arcane_install_upgrade_widget_vtable_hook(
+            exe_base,
+            ARCANE_UPGRADE_SCROLL_SELECTOR_VTABLE_RVA,
+            ARCANE_UPGRADE_WIDGET_OPEN_VTABLE_OFFSET,
+            (uintptr_t)arcane_upgrade_scroll_selector_open_hook,
+            &g_upgrade_scroll_selector_open_original,
+            &g_upgrade_scroll_selector_open_hook_installed);
         packet_send_installed = arcane_install_upgrade_booster_packet_send_hook(exe_base);
         return card_installed != 0 && card_draw_installed != 0 && equipment_installed != 0 &&
-            packet_send_installed != 0;
+            scroll_selector_installed != 0 && packet_send_installed != 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -6401,6 +6439,11 @@ static uint8_t arcane_specialist_build_set_window_is_visible(ArcaneSpecialistBui
     return *(uint8_t*)(ARCANE_LEASE_OBJECT(selector->window) + 0x18) != 0 ? 1 : 0;
 }
 
+static uint8_t arcane_specialist_build_set_live_window_is_visible(uintptr_t window)
+{
+    return *(uint8_t*)(window + 0x18) != 0 ? 1 : 0;
+}
+
 static void arcane_specialist_build_set_mark_window_drawn(ArcaneSpecialistBuildSetSelector* selector)
 {
     if (selector == NULL)
@@ -6820,6 +6863,7 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
 {
     uintptr_t exe_base;
     uintptr_t set_visible_fn;
+    uintptr_t window;
     uint32_t index;
     uint8_t visible;
 
@@ -6829,7 +6873,8 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         return;
     }
 
-    if (ARCANE_LEASE_OBJECT(selector->window) != 0 && !arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)))
+    window = ARCANE_LEASE_OBJECT(selector->window);
+    if (!arcane_specialist_build_set_window_is_live(window))
     {
         // The slinfo window was freed (screen teardown on map change / act4 relog) while the
         // selector cache kept the pointer. Drop the cache entry instead of styling through
@@ -6845,9 +6890,14 @@ static void arcane_specialist_build_set_update_visual_state(ArcaneSpecialistBuil
         return;
     }
 
+    if (!arcane_specialist_build_set_live_window_is_visible(window))
+    {
+        arcane_specialist_build_set_drop_selector(selector);
+        return;
+    }
+
     set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-    visible = arcane_specialist_build_set_window_is_visible(selector) &&
-        arcane_specialist_build_set_window_is_recently_drawn(selector);
+    visible = arcane_specialist_build_set_window_is_recently_drawn(selector);
     if (visible == 0)
     {
         return;
@@ -6890,12 +6940,15 @@ static void arcane_specialist_build_set_sync_overlay_from_draw(void)
     {
         for (index = 0; index < ARCANE_SLINFO_BUILD_SELECTOR_SLOT_COUNT; ++index)
         {
-            if (ARCANE_LEASE_OBJECT(g_specialist_build_set_selectors[index].window) != 0)
-            {
-                ArcaneSpecialistBuildSetSelector* selector;
+            ArcaneSpecialistBuildSetSelector* selector;
+            uintptr_t window;
 
-                selector = &g_specialist_build_set_selectors[index];
-                if (!arcane_specialist_build_set_window_is_live(ARCANE_LEASE_OBJECT(selector->window)) ||
+            selector = &g_specialist_build_set_selectors[index];
+            window = ARCANE_LEASE_OBJECT(selector->window);
+            if (window != 0)
+            {
+                if (!arcane_specialist_build_set_window_is_live(window) ||
+                    !arcane_specialist_build_set_live_window_is_visible(window) ||
                     (selector->last_draw_tick_ms != 0 &&
                         !arcane_specialist_build_set_window_is_recently_drawn(selector)))
                 {
@@ -7665,42 +7718,11 @@ static void arcane_community_quest_patch_custom_buff_card_info(uintptr_t card_da
     *(uint16_t*)(card_data + ARCANE_COMMUNITY_QUEST_CARD_INFO_DURATION_OFFSET) = 0;
 }
 
-static void arcane_community_quest_release_reward_slot(uintptr_t slot_data)
-{
-    uintptr_t exe_base;
-    uintptr_t release_fn;
-
-    if (slot_data == 0)
-    {
-        return;
-    }
-
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0)
-    {
-        return;
-    }
-
-    release_fn = exe_base + ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA;
-    if (!arcane_native_pointer_is_executable(release_fn))
-    {
-        return;
-    }
-    __asm
-    {
-        push slot_data
-        call release_fn
-        pop ecx
-    }
-}
-
 static void arcane_community_quest_clear_detail_reward_slot(void)
 {
     uintptr_t exe_base;
     uintptr_t reward_slot;
     uintptr_t set_interactive_fn;
-    uintptr_t slot_data;
-    uint8_t* slot;
 
     arcane_community_quest_clear_reward_buff_hover_info();
     g_community_quest_hover_reward_row = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
@@ -7714,30 +7736,37 @@ static void arcane_community_quest_clear_detail_reward_slot(void)
         return;
     }
 
-    slot = (uint8_t*)(reward_slot + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
-    slot_data = *(uintptr_t*)slot;
-    if (slot_data != 0)
-    {
-        arcane_community_quest_release_reward_slot(slot_data);
-    }
-
-    memset(slot, 0, 0x20);
     ARCANE_LEASE_OBJECT(g_community_quest_detail_reward.slot_data) = 0;
     g_community_quest_detail_reward.row_index = ARCANE_COMMUNITY_QUEST_NO_REWARD_ROW;
     g_community_quest_detail_reward.reward_buff_card_id = 0;
 
     exe_base = arcane_main_module_base();
-    if (exe_base != 0)
+    if (exe_base == 0 ||
+        !arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            reward_slot,
+            ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA,
+            g_community_quest_window_detail_panel,
+            0xD1u))
     {
-        set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
-        if (arcane_native_pointer_is_executable(set_interactive_fn))
+        return;
+    }
+
+    /*
+     * The stock slot initializer owns the payload stored at +0xB0: it allocates it once,
+     * reuses it on later initializations, and releases it from the widget destructor. Do not
+     * FreeMem or zero that pointer here. A cached widget can outlive its screen generation long
+     * enough for the address to be recycled; freeing through the stale +0xB0 pointer corrupts an
+     * unrelated stock TNTItemList and only crashes later when that list is destroyed.
+     */
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    if (arcane_native_pointer_is_executable(set_interactive_fn))
+    {
+        __asm
         {
-            __asm
-            {
-                xor edx, edx
-                mov eax, reward_slot
-                call set_interactive_fn
-            }
+            xor edx, edx
+            mov eax, reward_slot
+            call set_interactive_fn
         }
     }
 
@@ -8341,65 +8370,83 @@ static uintptr_t arcane_gold_eater_lookup_item(uint32_t item_vnum)
     }
 }
 
+static int arcane_reward_slot_is_owned(
+    uintptr_t exe_base,
+    uintptr_t slot_widget,
+    uintptr_t parent_widget)
+{
+    return arcane_gold_eater_cached_widget_is_owned(
+        exe_base,
+        slot_widget,
+        ARCANE_COMMUNITY_QUEST_SLOT_CLASS_RVA,
+        parent_widget,
+        0xD1u);
+}
+
 static void arcane_gold_eater_clear_reward_slot(ArcaneGoldEaterRewardSlot* reward)
 {
     uintptr_t exe_base;
     uintptr_t set_interactive_fn;
     uintptr_t set_visible_fn;
     uintptr_t slot_widget;
-    uintptr_t slot_data;
     uintptr_t cell_panel;
+    uintptr_t parent_widget;
     uint32_t reward_index;
-    uint8_t* slot;
 
-    if (reward == NULL || ARCANE_LEASE_OBJECT(reward->slot) == 0)
+    if (reward == NULL)
     {
         return;
     }
 
+    reward_index = (uint32_t)(reward - &g_gold_eater_rewards[0]);
     slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
-    slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
-    slot_data = *(uintptr_t*)slot;
-    if (slot_data != 0)
-    {
-        arcane_community_quest_release_reward_slot(slot_data);
-    }
-
-    memset(slot, 0, 0x20);
-    *(uint8_t*)(slot_widget + 0xB4) = 0;
-    *(uint16_t*)(slot_widget + 0xB6) = 0;
-    *(uint16_t*)(slot_widget + 0xB8) = 0;
-    *(uint32_t*)(slot_widget + 0xC0) = 0;
     ARCANE_LEASE_OBJECT(reward->slot_data) = 0;
     reward->item_vnum = 0;
     reward->amount = 0;
     reward->tier = 0;
     reward->visible = 0;
     reward->selected = 0;
-    reward_index = (uint32_t)(reward - &g_gold_eater_rewards[0]);
 
     exe_base = arcane_main_module_base();
-    if (exe_base != 0)
+    parent_widget = g_gold_eater_window_body != 0
+        ? g_gold_eater_window_body
+        : g_gold_eater_window;
+    if (exe_base == 0 ||
+        !arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
     {
-        set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
-        __asm
-        {
-            xor edx, edx
-            mov eax, slot_widget
-            call set_interactive_fn
-        }
+        arcane_native_lease_clear(&reward->slot);
+        return;
+    }
 
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
+    *(uint8_t*)(slot_widget + 0xB4) = 0;
+    *(uint16_t*)(slot_widget + 0xB6) = 0;
+    *(uint16_t*)(slot_widget + 0xB8) = 0;
+    *(uint32_t*)(slot_widget + 0xC0) = 0;
 
-        cell_panel = reward_index < ARCANE_GOLD_EATER_REWARD_COUNT
-            ? g_gold_eater_reel_cell_panels[reward_index]
-            : 0;
-        if (cell_panel != 0)
-        {
-            *(uint32_t*)(cell_panel + 0x41) = ARCANE_GOLD_EATER_CELL_TINT;
-            arcane_native_set_widget_visible(set_visible_fn, cell_panel, 1);
-        }
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    __asm
+    {
+        xor edx, edx
+        mov eax, slot_widget
+        call set_interactive_fn
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
+
+    cell_panel = reward_index < ARCANE_GOLD_EATER_REWARD_COUNT
+        ? g_gold_eater_reel_cell_panels[reward_index]
+        : 0;
+    if (cell_panel != 0 &&
+        arcane_gold_eater_cached_widget_is_owned(
+            exe_base,
+            cell_panel,
+            ARCANE_TEW_PANEL_CLASS_RVA,
+            parent_widget,
+            0x45u))
+    {
+        *(uint32_t*)(cell_panel + 0x41) = ARCANE_GOLD_EATER_CELL_TINT;
+        arcane_native_set_widget_visible(set_visible_fn, cell_panel, 1);
     }
 
     *(uint32_t*)(slot_widget + 0x41) = ARCANE_GOLD_EATER_REWARD_IDLE_TINT;
@@ -8424,6 +8471,7 @@ static int arcane_gold_eater_configure_reward_slot(
     uintptr_t set_visible_fn;
     uintptr_t slot_widget;
     uintptr_t slot_data;
+    uintptr_t parent_widget;
     uint8_t* slot;
     uint32_t slot_aux;
     uint16_t display_amount;
@@ -8448,7 +8496,12 @@ static int arcane_gold_eater_configure_reward_slot(
 
     item_data = arcane_gold_eater_lookup_item(item_vnum);
     exe_base = arcane_main_module_base();
-    if (exe_base == 0 || item_data == 0)
+    slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
+    parent_widget = g_gold_eater_window_body != 0
+        ? g_gold_eater_window_body
+        : g_gold_eater_window;
+    if (exe_base == 0 || item_data == 0 ||
+        !arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
     {
         return 0;
     }
@@ -8459,7 +8512,6 @@ static int arcane_gold_eater_configure_reward_slot(
         return 0;
     }
 
-    slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
     slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
     *(uint32_t*)(slot_widget + 0x60) = 0;
     *(uint8_t*)(slot_widget + 0xB4) = ARCANE_GOLD_EATER_REWARD_SLOT_KIND;
@@ -8547,9 +8599,16 @@ static void arcane_gold_eater_set_wheel_highlight(uint32_t selected_index)
 
 static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
 {
+    uintptr_t exe_base;
+    uintptr_t parent_widget;
+    uintptr_t slot_widget;
     uint32_t reward_index;
 
     arcane_gold_eater_set_wheel_highlight(selected_index);
+    exe_base = arcane_main_module_base();
+    parent_widget = g_gold_eater_window_body != 0
+        ? g_gold_eater_window_body
+        : g_gold_eater_window;
     for (reward_index = 0; reward_index < ARCANE_GOLD_EATER_REWARD_COUNT; ++reward_index)
     {
         ArcaneGoldEaterRewardSlot* reward = &g_gold_eater_rewards[reward_index];
@@ -8558,9 +8617,10 @@ static void arcane_gold_eater_set_reward_highlight(uint32_t selected_index)
             : ARCANE_GOLD_EATER_REWARD_IDLE_TINT;
 
         reward->selected = reward_index == selected_index ? 1 : 0;
-        if (ARCANE_LEASE_OBJECT(reward->slot) != 0)
+        slot_widget = ARCANE_LEASE_OBJECT(reward->slot);
+        if (arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
         {
-            *(uint32_t*)(ARCANE_LEASE_OBJECT(reward->slot) + 0x41) = color;
+            *(uint32_t*)(slot_widget + 0x41) = color;
         }
     }
     g_gold_eater_selected_index = selected_index;
@@ -9534,46 +9594,34 @@ static void arcane_raid_box_drop_configure_close_button(uintptr_t button)
 }
 
 /* Mirror of arcane_gold_eater_clear_reward_slot operating on a row's icon slot. */
-static void arcane_raid_box_drop_clear_row_icon(uintptr_t slot_widget)
+static void arcane_raid_box_drop_clear_row_icon(uintptr_t slot_widget, uintptr_t parent_widget)
 {
     uintptr_t exe_base;
     uintptr_t set_interactive_fn;
     uintptr_t set_visible_fn;
-    uintptr_t slot_data;
-    uint8_t* slot;
 
-    if (slot_widget == 0)
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 ||
+        !arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
     {
         return;
     }
 
-    slot = (uint8_t*)(slot_widget + ARCANE_COMMUNITY_QUEST_REWARD_WIDGET_SLOT_OFFSET);
-    slot_data = *(uintptr_t*)slot;
-    if (slot_data != 0)
-    {
-        arcane_community_quest_release_reward_slot(slot_data);
-    }
-
-    memset(slot, 0, 0x20);
     *(uint8_t*)(slot_widget + 0xB4) = 0;
     *(uint16_t*)(slot_widget + 0xB6) = 0;
     *(uint16_t*)(slot_widget + 0xB8) = 0;
     *(uint32_t*)(slot_widget + 0xC0) = 0;
 
-    exe_base = arcane_main_module_base();
-    if (exe_base != 0)
+    set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
+    __asm
     {
-        set_interactive_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_INTERACTIVE_RVA;
-        __asm
-        {
-            xor edx, edx
-            mov eax, slot_widget
-            call set_interactive_fn
-        }
-
-        set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
-        arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
+        xor edx, edx
+        mov eax, slot_widget
+        call set_interactive_fn
     }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    arcane_native_set_widget_visible(set_visible_fn, slot_widget, 0);
 
     *(uint32_t*)(slot_widget + 0x41) = 0xFFFFFFFFu;
     *(uint8_t*)(slot_widget + 0x8C) = 0;
@@ -9582,7 +9630,11 @@ static void arcane_raid_box_drop_clear_row_icon(uintptr_t slot_widget)
 }
 
 /* Mirror of arcane_gold_eater_configure_reward_slot operating on a row's icon slot. */
-static int arcane_raid_box_drop_set_row_icon(uintptr_t slot_widget, uint32_t item_vnum, uint32_t amount)
+static int arcane_raid_box_drop_set_row_icon(
+    uintptr_t slot_widget,
+    uintptr_t parent_widget,
+    uint32_t item_vnum,
+    uint32_t amount)
 {
     uintptr_t exe_base;
     uintptr_t item_data;
@@ -9600,7 +9652,12 @@ static int arcane_raid_box_drop_set_row_icon(uintptr_t slot_widget, uint32_t ite
         return 0;
     }
 
-    arcane_raid_box_drop_clear_row_icon(slot_widget);
+    if (!arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
+    {
+        return 0;
+    }
+
+    arcane_raid_box_drop_clear_row_icon(slot_widget, parent_widget);
     if (item_vnum == 0)
     {
         return 1;
@@ -9914,6 +9971,74 @@ static int arcane_upgrade_widget_is_live(uintptr_t exe_base, uintptr_t widget)
     return arcane_upgrade_widget_kind(exe_base, widget) != 0;
 }
 
+static int arcane_upgrade_scroll_selector_is_live(uintptr_t exe_base, uintptr_t widget)
+{
+    uintptr_t selector_singleton_slot;
+
+    if (exe_base == 0 || widget == 0 ||
+        !arcane_native_pointer_is_writable_object(
+            widget,
+            ARCANE_UPGRADE_SCROLL_SELECTOR_INSTANCE_SIZE))
+    {
+        return 0;
+    }
+
+    selector_singleton_slot = exe_base + ARCANE_UPGRADE_SCROLL_SELECTOR_GLOBAL_RVA;
+    return arcane_native_pointer_is_readable_object(selector_singleton_slot, sizeof(uintptr_t)) &&
+        *(uintptr_t*)selector_singleton_slot == widget &&
+        *(uintptr_t*)widget == exe_base + ARCANE_UPGRADE_SCROLL_SELECTOR_VTABLE_RVA;
+}
+
+static int arcane_upgrade_scroll_suppress_bet_navigation(uintptr_t selector)
+{
+    uintptr_t exe_base;
+    uintptr_t navigation_singleton_slot;
+    uintptr_t navigation;
+    uintptr_t set_visible_fn;
+    uintptr_t button;
+    uint32_t index;
+
+    exe_base = arcane_main_module_base();
+    if (!arcane_upgrade_scroll_selector_is_live(exe_base, selector))
+    {
+        return 0;
+    }
+
+    navigation_singleton_slot = exe_base + ARCANE_UPGRADE_NAVIGATION_GLOBAL_RVA;
+    if (!arcane_native_pointer_is_readable_object(navigation_singleton_slot, sizeof(uintptr_t)))
+    {
+        return 0;
+    }
+
+    navigation = *(uintptr_t*)navigation_singleton_slot;
+    if (!arcane_native_pointer_is_writable_object(
+            navigation,
+            ARCANE_UPGRADE_NAVIGATION_INSTANCE_SIZE) ||
+        *(uintptr_t*)navigation != exe_base + ARCANE_UPGRADE_NAVIGATION_VTABLE_RVA)
+    {
+        return 0;
+    }
+
+    set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
+    for (index = 0; index < ARCANE_UPGRADE_NAVIGATION_BUTTON_COUNT; ++index)
+    {
+        button = *(uintptr_t*)(
+            navigation + ARCANE_UPGRADE_NAVIGATION_BUTTONS_OFFSET + index * sizeof(uintptr_t));
+        if (!arcane_widget_pointer_looks_valid(exe_base, button) ||
+            !arcane_native_pointer_is_writable_object(button, 0x64u) ||
+            *(uintptr_t*)(button + 0x08) != navigation ||
+            *(uint32_t*)(button + 0x60) != ARCANE_UPGRADE_NAVIGATION_BET_MENU_ID)
+        {
+            continue;
+        }
+
+        arcane_native_set_widget_visible(set_visible_fn, button, 0);
+        return 1;
+    }
+
+    return 0;
+}
+
 static const ArcaneUpgradeBoosterMaterial* arcane_upgrade_booster_material(uint32_t upgrade_type, uint8_t upgrade_level)
 {
     if ((upgrade_type == 1u || upgrade_type == 20u || upgrade_type == 43u) &&
@@ -10028,7 +10153,7 @@ static void arcane_upgrade_booster_clear_slot(void)
         return;
     }
 
-    arcane_raid_box_drop_clear_row_icon(g_upgrade_booster_slot);
+    arcane_raid_box_drop_clear_row_icon(g_upgrade_booster_slot, g_upgrade_booster_panel);
     exe_base = arcane_main_module_base();
     if (exe_base != 0)
     {
@@ -10357,7 +10482,11 @@ static void arcane_upgrade_booster_sync(uintptr_t widget)
     if (g_upgrade_booster_rendered_item_vnum != material->item_vnum ||
         g_upgrade_booster_rendered_amount != material->amount)
     {
-        if (arcane_raid_box_drop_set_row_icon(g_upgrade_booster_slot, material->item_vnum, material->amount))
+        if (arcane_raid_box_drop_set_row_icon(
+                g_upgrade_booster_slot,
+                g_upgrade_booster_panel,
+                material->item_vnum,
+                material->amount))
         {
             g_upgrade_booster_rendered_item_vnum = material->item_vnum;
             g_upgrade_booster_rendered_amount = material->amount;
@@ -10379,12 +10508,29 @@ __declspec(dllexport) int arcane_sync_upgrade_booster_ui_now(void)
 {
     uintptr_t exe_base;
     uintptr_t widget;
+    uintptr_t selector;
 
     __try
     {
         exe_base = arcane_main_module_base();
-        if (exe_base == 0 ||
-            !arcane_native_pointer_is_readable_object(
+        if (exe_base == 0)
+        {
+            return 0;
+        }
+
+        if (arcane_native_pointer_is_readable_object(
+                exe_base + ARCANE_UPGRADE_SCROLL_SELECTOR_GLOBAL_RVA,
+                sizeof(uintptr_t)))
+        {
+            selector = *(uintptr_t*)(exe_base + ARCANE_UPGRADE_SCROLL_SELECTOR_GLOBAL_RVA);
+            if (arcane_upgrade_scroll_selector_is_live(exe_base, selector) &&
+                *(uint8_t*)(selector + 0x18) != 0)
+            {
+                (void)arcane_upgrade_scroll_suppress_bet_navigation(selector);
+            }
+        }
+
+        if (!arcane_native_pointer_is_readable_object(
                 exe_base + ARCANE_UPGRADE_WIDGET_GLOBAL_RVA,
                 sizeof(uintptr_t)))
         {
@@ -10435,6 +10581,17 @@ static void __stdcall arcane_dispatch_upgrade_widget_open(uintptr_t widget)
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         arcane_upgrade_booster_native_reset();
+    }
+}
+
+static void __stdcall arcane_dispatch_upgrade_scroll_selector_open(uintptr_t selector)
+{
+    __try
+    {
+        (void)arcane_upgrade_scroll_suppress_bet_navigation(selector);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
     }
 }
 
@@ -10592,7 +10749,9 @@ static uintptr_t arcane_create_raid_box_drop_window(uintptr_t root_widget)
             3,
             38,
             37);
-        arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
+        arcane_raid_box_drop_clear_row_icon(
+            ARCANE_LEASE_OBJECT(row->icon_slot),
+            ARCANE_LEASE_OBJECT(row->panel));
 
         ARCANE_LEASE_OBJECT(row->name_label) = arcane_community_quest_create_label(
             ARCANE_LEASE_OBJECT(row->panel),
@@ -10689,7 +10848,9 @@ __declspec(dllexport) int arcane_clear_raid_box_drop_window_rows(void)
         for (row_index = 0; row_index < ARCANE_RAID_BOX_DROP_ROW_COUNT; ++row_index)
         {
             ArcaneRaidBoxDropRowWidgets* row = &g_raid_box_drop_rows[row_index];
-            arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
+            arcane_raid_box_drop_clear_row_icon(
+                ARCANE_LEASE_OBJECT(row->icon_slot),
+                ARCANE_LEASE_OBJECT(row->panel));
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->name_label), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->chance_label), 0);
@@ -10739,7 +10900,9 @@ __declspec(dllexport) int arcane_update_raid_box_drop_window_row(
         set_visible_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_VISIBLE_RVA;
         if (visible == 0)
         {
-            arcane_raid_box_drop_clear_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot));
+            arcane_raid_box_drop_clear_row_icon(
+                ARCANE_LEASE_OBJECT(row->icon_slot),
+                ARCANE_LEASE_OBJECT(row->panel));
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->name_label), 0);
             arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->chance_label), 0);
@@ -10748,7 +10911,11 @@ __declspec(dllexport) int arcane_update_raid_box_drop_window_row(
             return 1;
         }
 
-        arcane_raid_box_drop_set_row_icon(ARCANE_LEASE_OBJECT(row->icon_slot), item_vnum, amount);
+        arcane_raid_box_drop_set_row_icon(
+            ARCANE_LEASE_OBJECT(row->icon_slot),
+            ARCANE_LEASE_OBJECT(row->panel),
+            item_vnum,
+            amount);
         arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->name_label), name);
         arcane_community_quest_assign_label_text(ARCANE_LEASE_OBJECT(row->chance_label), chance);
         arcane_native_set_widget_visible(set_visible_fn, ARCANE_LEASE_OBJECT(row->panel), 1);
@@ -13992,6 +14159,24 @@ __declspec(naked) void arcane_equipment_upgrade_widget_open_hook(void)
     }
 }
 
+__declspec(naked) void arcane_upgrade_scroll_selector_open_hook(void)
+{
+    __asm
+    {
+        push eax
+        call dword ptr [g_upgrade_scroll_selector_open_original]
+        pop eax
+
+        pushad
+        pushfd
+        push eax
+        call arcane_dispatch_upgrade_scroll_selector_open
+        popfd
+        popad
+        ret
+    }
+}
+
 __declspec(naked) void arcane_upgrade_widget_draw_hook(void)
 {
     __asm
@@ -14751,26 +14936,12 @@ __declspec(naked) void arcane_missing_glyph_guard_hook(void)
 {
     __asm
     {
-        pushad
-        sub esp, 8
-        lea ecx, [esp]
-        lea edx, [esp + 4]
-        push edx
-        push ecx
-        mov edx, dword ptr [g_missing_glyph_font_global_address]
-        push edx
-        push eax
-        call arcane_missing_glyph_registers
-        add esp, 16
-        mov edx, dword ptr [esp]
-        mov ebx, dword ptr [esp + 4]
-        add esp, 8
-        mov dword ptr [esp], edx
-        mov dword ptr [esp + 28], ebx
-        mov dword ptr [esp + 24], eax
-        popad
-        test ecx, ecx
+        test eax, eax
         jz arcane_missing_glyph_skip
+
+        mov edi, eax
+        mov eax, dword ptr [g_missing_glyph_font_global_address]
+        mov eax, dword ptr [eax]
         jmp dword ptr [g_missing_glyph_valid_continue]
 
     arcane_missing_glyph_skip:
@@ -14802,8 +14973,8 @@ static void __stdcall arcane_apply_dragon_fairy_visual(uintptr_t visual)
     *visual_id = ARCANE_DRAGON_FAIRY_STOCK_VISUAL_ID;
     *main_key = ARCANE_DRAGON_FAIRY_RENDER_KEY;
     *scale_bits = ARCANE_DRAGON_FAIRY_SCALE_BITS;
-    *effect_front = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY;
-    *effect_back = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY;
+    *effect_front = ARCANE_DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY;
+    *effect_back = ARCANE_DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY;
     *color = 0xFFFFFFFFu;
 }
 
@@ -14847,15 +15018,15 @@ __declspec(naked) void arcane_fairy_visual_setup_call_hook(void)
 }
 
 // Entry hook on the effect/particle child render dispatcher (FUN_00498c14). On entry EAX is
-// the render child; child+0x10 is the NStge geometry key and child+0x05 is the blend-mode
-// selector. The stock fire fairy (visual 66) that the dragon reuses draws its body with a
-// translucent glow blend, so a solid PBR albedo renders as a faint tinted spirit. When the
-// child is the custom dragon body (key 0x4FB09103) we force the blend selector to 0x04 -- the
-// exact value the solid wing/eagle bodies use, which also routes the caller onto the default
-// white color matrix -- so the dragon draws as a solid, full-color model. Scoped by geometry
-// key, so the fairy aura and every other effect are untouched. The overwritten prologue bytes
-// (55 8B EC 83 C4 B4 = push ebp / mov ebp,esp / add esp,-0x4C) are replicated before jumping
-// back, and EAX/EDX/ECX plus the stack argument are preserved for the original function.
+// the render child; child+0x10 is the NStge geometry key, child+0x05 selects the color matrix,
+// and child+0x08/+0x0C are translated by FUN_0045dab8 before becoming D3DRS_SRCBLEND and
+// D3DRS_DESTBLEND. Selector 0x04 alone does not make the draw opaque. For the custom dragon
+// body, copy the complete solid-body combination proven by NSeff 0x4BA / geometry 0x4FB00020:
+// selector 0x04 with 0x302/0x303 (SRCALPHA/INVSRCALPHA). Its texture alpha is forced to 255,
+// so this makes every head/body pixel solid while retaining the stock material draw path.
+// Scoped by geometry key, so the fairy aura and every other effect are untouched. The
+// overwritten prologue bytes (55 8B EC 83 C4 B4 = push ebp / mov ebp,esp / add esp,-0x4C)
+// are replicated before jumping back, and EAX/EDX/ECX plus the stack argument are preserved.
 __declspec(naked) void arcane_dragon_fairy_solid_render_hook(void)
 {
     __asm

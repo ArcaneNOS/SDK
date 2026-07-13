@@ -52,11 +52,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationW,
     OPEN_EXISTING,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, KillTimer, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW,
     UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
@@ -83,6 +84,10 @@ const GOLD_EATER_REWARD_COUNT: usize = 10;
 const GOLD_EATER_SPIN_FULL_ROTATIONS: usize = 3;
 const GOLD_EATER_SPIN_STEP_INTERVAL_MS: u64 = 80;
 const FPS_SLEEP_TIMER_SYMBOL: &str = "FpsSleepTimer";
+const CRAFTING_SP_CARD_DROP_GATE_SYMBOL: &str = "CraftingSpCardDropGate";
+const CRAFTING_SP_CARD_DROP_GATE_STOCK: [u8; 6] = [0x0F, 0x83, 0xD5, 0x00, 0x00, 0x00];
+const CRAFTING_SP_CARD_DROP_GATE_PATCHED: [u8; 6] =
+    [0x0F, 0x87, 0xD5, 0x00, 0x00, 0x00];
 const FPS_SLEEP_TIMER_STOCK_VALUES_MS: [u32; 7] = [32, 16, 13, 10, 7, 6, 3];
 const FPS_SLEEP_TIMER_UNLOCKED_MS: u32 = 0;
 const BATTLE_PASS_DESCRIPTION_LABEL_OFFSET: usize = 0x168;
@@ -93,13 +98,13 @@ const PLAYER_NAME_DRAW_HOOK_LEN: u32 = 9;
 const PLAYER_REPUTATION_ICON_DRAW_HOOK_LEN: u32 = 8;
 const PLAYER_ROLE_ICON_DRAW_HOOK_LEN: u32 = 7;
 const DRAGON_FAIRY_RENDER_KEY: u32 = 0x4FB09103;
-const DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY: u32 = 0x4FB09155;
-const DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY: u32 = 0x4FB091D7;
+const DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY: u32 = 0x4FB09113;
+const DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY: u32 = 0x4FB09199;
 const DRAGON_FAIRY_REQUIRED_VISUAL_ASSETS: [(&str, u32); 4] = [
     ("NStgeData.NOS", DRAGON_FAIRY_RENDER_KEY),
-    ("NStgeData.NOS", DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY),
+    ("NStgeData.NOS", DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY),
     ("NStpeData03.NOS", DRAGON_FAIRY_RENDER_KEY),
-    ("NStpeData05.NOS", DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY),
+    ("NStpeData03.NOS", DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY),
 ];
 const NOS0577_PACKET_SEND_CALLSITE_SYMBOLS: [&str; 2] =
     ["NoS0577PacketSendExtra", "NoS0577PacketSendBase"];
@@ -137,6 +142,10 @@ const CONFIG_DAT_FILE_NAME: &str = "Config.dat";
 const ANCELLOAN_SKILL_BAR_HIDE_MIN_INTERVAL_MS: u64 = 250;
 const ANCELLOAN_SKILL_BAR_HIDE_SETTLE_WINDOW_MS: u64 = 750;
 const TITLE_FAVORITE_NATIVE_SYNC_MIN_INTERVAL_MS: u64 = 75;
+// WH_GETMESSAGE can run hundreds of times per second. Native widget discovery performs guarded
+// VirtualQuery-backed pointer validation, so polling every message steals a material part of the
+// render thread. Event-driven commits remain immediate; only UI housekeeping is rate-limited.
+const NATIVE_UI_HOUSEKEEPING_INTERVAL_MS: u64 = 50;
 const SPACE_TARGET_BLOCK_PACKET_HEADER: &str = "arc_tblk";
 const GUARD_TALKABLE_PACKET_HEADER: &str = "arc_gtalk";
 const ROLE_RANK_ICON_PACKET_HEADER: &str = "ark_ico";
@@ -263,6 +272,7 @@ static GOLD_EATER_NATIVE_RUNTIME: Lazy<GoldEaterNativeRuntimeState> =
 static MAP_BOSS_WIDGET_NATIVE_RUNTIME: Lazy<MapBossWidgetNativeRuntimeState> =
     Lazy::new(MapBossWidgetNativeRuntimeState::default);
 static NATIVE_UI_COMMITS: Lazy<NativeUiCommitQueue> = Lazy::new(NativeUiCommitQueue::default);
+static NATIVE_UI_LAST_HOUSEKEEPING_MS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_SCREEN_GENERATION: AtomicU32 = AtomicU32::new(0);
 static NATIVE_WORLD_GENERATION: AtomicU32 = AtomicU32::new(0);
 const NATIVE_INVALIDATE_SCREEN: u32 = 1 << 0;
@@ -276,6 +286,26 @@ static PARTNER_AUTO_SKILL_CONFIG_RUNTIME: Lazy<PartnerAutoSkillConfigRuntimeStat
 static SDK_MONOTONIC_START: Lazy<Instant> = Lazy::new(Instant::now);
 fn sdk_monotonic_millis() -> u64 {
     SDK_MONOTONIC_START.elapsed().as_millis() as u64
+}
+
+fn claim_native_ui_housekeeping_at(last_run_ms: &AtomicU64, now_ms: u64) -> bool {
+    let now_ms = now_ms.max(1);
+    let mut last_ms = last_run_ms.load(Ordering::Acquire);
+    loop {
+        if last_ms != 0 && now_ms.saturating_sub(last_ms) < NATIVE_UI_HOUSEKEEPING_INTERVAL_MS {
+            return false;
+        }
+
+        match last_run_ms.compare_exchange_weak(
+            last_ms,
+            now_ms,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => last_ms = observed,
+        }
+    }
 }
 static ANCELLOAN_SKILL_BAR_HIDE_RUNTIME: Lazy<AncelloanSkillBarHideRuntimeState> =
     Lazy::new(AncelloanSkillBarHideRuntimeState::default);
@@ -4193,6 +4223,7 @@ struct NativeHooks {
     _quickslot_inventory_hooks: InstalledHookGroup,
     _sp_perfection_limited_card_accept: Option<InstalledJumpHook>,
     _sp_perfection_limited_stone_resolver: Option<InstalledJumpHook>,
+    _crafting_sp_card_drop_gate: Option<InstalledExactCodePatch>,
     _custom_emote_dispatch: Option<InstalledJumpHook>,
     _wing_hooks: InstalledHookGroup,
     _window_message_filter: Option<WindowMessageFilter>,
@@ -4205,6 +4236,98 @@ struct NativeHooks {
 
 unsafe impl Send for NativeHooks {}
 unsafe impl Sync for NativeHooks {}
+
+struct InstalledExactCodePatch {
+    address: usize,
+    original: Option<Vec<u8>>,
+}
+
+impl InstalledExactCodePatch {
+    unsafe fn install(
+        address: usize,
+        expected: &[u8],
+        replacement: &[u8],
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(address != 0, "code patch target is null");
+        anyhow::ensure!(
+            !expected.is_empty() && expected.len() == replacement.len(),
+            "code patch at 0x{address:08X} has incompatible byte contracts"
+        );
+        let current = unsafe { std::slice::from_raw_parts(address as *const u8, expected.len()) };
+        if current == replacement {
+            return Ok(Self {
+                address,
+                original: None,
+            });
+        }
+        anyhow::ensure!(
+            current == expected,
+            "code patch at 0x{address:08X} expected {expected:02X?}, found {current:02X?}"
+        );
+
+        unsafe { write_exact_code_patch(address, replacement) }?;
+        Ok(Self {
+            address,
+            original: Some(expected.to_vec()),
+        })
+    }
+}
+
+impl Drop for InstalledExactCodePatch {
+    fn drop(&mut self) {
+        if let Some(original) = self.original.as_deref() {
+            let _ = unsafe { write_exact_code_patch(self.address, original) };
+        }
+    }
+}
+
+unsafe impl Send for InstalledExactCodePatch {}
+unsafe impl Sync for InstalledExactCodePatch {}
+
+unsafe fn write_exact_code_patch(address: usize, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut old_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            address as *const _,
+            bytes.len(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old_protect,
+        )
+    } == 0
+    {
+        let error = std::io::Error::last_os_error();
+        anyhow::bail!("VirtualProtect code target 0x{address:08X} failed: {error}");
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+    }
+    let readback = unsafe { std::slice::from_raw_parts(address as *const u8, bytes.len()) };
+    let write_result = if readback == bytes {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "code patch at 0x{address:08X} readback expected {bytes:02X?}, found {readback:02X?}"
+        )
+    };
+
+    let _ = unsafe { FlushInstructionCache(GetCurrentProcess(), address as *const _, bytes.len()) };
+    let mut restore_protect = 0;
+    if unsafe {
+        VirtualProtect(
+            address as *const _,
+            bytes.len(),
+            old_protect,
+            &mut restore_protect,
+        )
+    } == 0
+    {
+        let error = std::io::Error::last_os_error();
+        anyhow::bail!("restoring code target protection at 0x{address:08X} failed: {error}");
+    }
+
+    write_result
+}
 
 #[repr(C)]
 struct RawTList<T> {
@@ -4341,13 +4464,17 @@ impl Default for QueuedEvent {
 
 fn apply_native_ui_commits(bits: u64) {
     if (bits & UI_COMMIT_CLOSE_TRANSITIONS) != 0 {
+        // The stock client can destroy its widget tree before our posted UI-thread close commit
+        // is drained. Invalidate every cached native lease first so close handlers only clear
+        // SDK state instead of writing through a recycled widget allocation. The latter was
+        // observed corrupting TNTItemList entries and failing later in FastMM FreeMem.
+        commit_pending_native_generation_invalidation();
         COMMUNITY_QUEST_NATIVE_RUNTIME.commit_close();
         STATUS_TIMER_NATIVE_RUNTIME.commit_close();
         TITLE_FAVORITE_NATIVE_RUNTIME.commit_close();
         GOLD_EATER_NATIVE_RUNTIME.commit_close();
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.commit_ui();
         RAID_BOX_DROP_NATIVE_RUNTIME.commit_close();
-        commit_pending_native_generation_invalidation();
         return;
     }
 
@@ -4386,6 +4513,7 @@ fn apply_native_ui_commits(bits: u64) {
     if (bits & UI_COMMIT_RAID_BOX) != 0 {
         let _ = RAID_BOX_DROP_NATIVE_RUNTIME.render();
     }
+    commit_pending_native_generation_invalidation();
 }
 
 unsafe extern "system" fn arcane_thread_message_filter(
@@ -4394,19 +4522,22 @@ unsafe extern "system" fn arcane_thread_message_filter(
     l_param: isize,
 ) -> isize {
     if code >= 0 && l_param != 0 {
-        NATIVE_UI_COMMITS.request(
-            UI_COMMIT_COMMUNITY
-                | UI_COMMIT_STATUS_TIMER
-                | UI_COMMIT_SPECIALIST
-                | UI_COMMIT_TITLE_FAVORITE
-                | UI_COMMIT_COMPANION
-                | UI_COMMIT_GOLD_EATER,
-        );
+        if claim_native_ui_housekeeping_at(&NATIVE_UI_LAST_HOUSEKEEPING_MS, sdk_monotonic_millis())
+        {
+            NATIVE_UI_COMMITS.request(
+                UI_COMMIT_COMMUNITY
+                    | UI_COMMIT_STATUS_TIMER
+                    | UI_COMMIT_SPECIALIST
+                    | UI_COMMIT_TITLE_FAVORITE
+                    | UI_COMMIT_COMPANION
+                    | UI_COMMIT_GOLD_EATER,
+            );
+            unsafe {
+                let _ = arcane_sync_upgrade_booster_ui_now();
+            }
+        }
         let thread_id = unsafe { GetCurrentThreadId() };
         apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));
-        unsafe {
-            let _ = arcane_sync_upgrade_booster_ui_now();
-        }
         let message = unsafe { &mut *(l_param as *mut MSG) };
         match message.message {
             WM_SYSKEYDOWN => {
@@ -5836,22 +5967,6 @@ fn load_manifest(
         });
     }
 
-    let local_manifest_path = module_dir.join("manifests").join("client.toml");
-    if local_manifest_path.is_file() {
-        let manifest = ClientManifest::load(&local_manifest_path).with_context(|| {
-            format!(
-                "failed loading local client manifest {}",
-                local_manifest_path.display()
-            )
-        })?;
-        return Ok(LoadedManifest {
-            manifest,
-            path: Some(local_manifest_path.clone()),
-            #[cfg(debug_assertions)]
-            source: local_manifest_path.display().to_string(),
-        });
-    }
-
     let mut embedded_manifest = decode_embedded_utf8_blob(EMBEDDED_MANIFEST)?;
     let manifest = ClientManifest::from_toml_str(&embedded_manifest)?;
     embedded_manifest.zeroize();
@@ -6123,12 +6238,10 @@ fn install_native_hooks(
             .resolve_symbol("WinsockClose")
             .context("manifest is missing WinsockClose")?;
         Some(
-            unsafe {
-                InstalledJumpHook::install_client_connection_close(target as *mut c_void)
-            }
-            .with_context(|| {
-                format!("failed installing client connection-close hook at 0x{target:08X}")
-            })?,
+            unsafe { InstalledJumpHook::install_client_connection_close(target as *mut c_void) }
+                .with_context(|| {
+                    format!("failed installing client connection-close hook at 0x{target:08X}")
+                })?,
         )
     } else {
         None
@@ -6665,6 +6778,37 @@ fn install_native_hooks(
         }
     };
 
+    // Ghidra's stock combine-slot callback accepts equipment subtypes 0..=3. Specialist
+    // cards are subtype 4, so they are rejected client-side before a pdtse packet exists.
+    // Change only the unsigned `>= 4` branch to `> 4`; the surrounding inventory-type and
+    // exact-required-VNUM checks remain stock and continue to reject unrelated equipment.
+    let crafting_sp_card_drop_gate = match client.resolve_symbol(CRAFTING_SP_CARD_DROP_GATE_SYMBOL) {
+        Some(target) => match unsafe {
+            InstalledExactCodePatch::install(
+                target,
+                &CRAFTING_SP_CARD_DROP_GATE_STOCK,
+                &CRAFTING_SP_CARD_DROP_GATE_PATCHED,
+            )
+        } {
+            Ok(patch) => {
+                log::warn!("SP-card crafting drop gate widened at 0x{target:08X}");
+                Some(patch)
+            }
+            Err(error) => {
+                log::warn!(
+                    "SP-card crafting drop gate unavailable at 0x{target:08X}: {error:#}"
+                );
+                None
+            }
+        },
+        None => {
+            log::warn!(
+                "SP-card crafting drop gate unavailable: manifest is missing {CRAFTING_SP_CARD_DROP_GATE_SYMBOL}"
+            );
+            None
+        }
+    };
+
     let custom_emote_dispatch = if install_custom_emote_dispatch {
         let emote_dispatch_switch = decode_runtime_symbol_name(SYMBOL_EMOTE_DISPATCH_SWITCH);
         let target = client
@@ -6810,6 +6954,7 @@ fn install_native_hooks(
         _quickslot_inventory_hooks: quickslot_inventory_hooks,
         _sp_perfection_limited_card_accept: sp_perfection_limited_card_accept,
         _sp_perfection_limited_stone_resolver: sp_perfection_limited_stone_resolver,
+        _crafting_sp_card_drop_gate: crafting_sp_card_drop_gate,
         _custom_emote_dispatch: custom_emote_dispatch,
         _wing_hooks: wing_hooks,
         _window_message_filter: None,
@@ -7409,7 +7554,12 @@ fn invalidate_native_generations_for_packet(direction: PacketDirection, packet: 
         return;
     }
 
-    apply_native_generation_invalidation(NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD);
+    // Keep the old generation alive until the UI thread has hidden root-level widgets. Clearing
+    // generations here would discard their leases before commit_ui can reach the live controls.
+    NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or(
+        NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD,
+        Ordering::AcqRel,
+    );
 }
 
 fn close_native_windows_for_screen_packet(direction: PacketDirection, packet: &str) {
@@ -7426,8 +7576,9 @@ fn close_native_windows_for_confirmed_screen_exit() {
     GOLD_EATER_NATIVE_RUNTIME.close_for_screen_exit();
     MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
     RAID_BOX_DROP_NATIVE_RUNTIME.clear_active();
-    // All window state is now staged. The close commit consumes the still-live leases first,
-    // then advances both generations before it returns to the client transition handler.
+    // All window state is now staged. The close commit advances both generations before it
+    // touches native controls, because the stock transition may already have freed its tree by
+    // the time the posted UI-thread commit is drained.
     NATIVE_PENDING_GENERATION_INVALIDATION.fetch_or(
         NATIVE_INVALIDATE_SCREEN | NATIVE_INVALIDATE_WORLD,
         Ordering::AcqRel,
@@ -8106,11 +8257,11 @@ pub extern "C" fn arcane_capture_recv_packet(packet: *const c_char) {
         None
     };
     if let Some(packet) = packet_text.as_deref() {
-        invalidate_native_generations_for_packet(PacketDirection::Received, packet);
         if packet_clears_map_boss_widget(PacketDirection::Received, packet) {
             MAP_BOSS_WIDGET_NATIVE_RUNTIME.clear();
             NATIVE_UI_COMMITS.request(UI_COMMIT_MAP_BOSS | UI_COMMIT_MINIMAP);
         }
+        invalidate_native_generations_for_packet(PacketDirection::Received, packet);
         if packet_clears_role_rank_icons(PacketDirection::Received, packet) {
             clear_role_rank_icons();
         }
@@ -8726,6 +8877,13 @@ mod tests {
             .split("static void arcane_specialist_build_set_sync_overlay_from_draw")
             .next()
             .expect("selector visual state helper should end before global sweep");
+        let overlay_sweep = bridge
+            .split("static void arcane_specialist_build_set_sync_overlay_from_draw(void)")
+            .nth(1)
+            .expect("selector overlay sweep should exist")
+            .split("__declspec(dllexport) void arcane_sync_specialist_build_set_selector_overlays")
+            .next()
+            .expect("selector overlay sweep should end before its exported wrapper");
         let visibility_changed = bridge
             .split("static void __stdcall arcane_dispatch_sl_info_visibility_changed")
             .nth(1)
@@ -8795,10 +8953,15 @@ mod tests {
                 && update_visual_state
                     .contains("!arcane_specialist_build_set_window_is_recently_drawn(selector)")
                 && update_visual_state
+                    .contains("!arcane_specialist_build_set_live_window_is_visible(window)")
+                && update_visual_state
                     .contains("arcane_specialist_build_set_drop_selector(selector);")
+                && overlay_sweep
+                    .contains("!arcane_specialist_build_set_live_window_is_visible(window)")
+                && overlay_sweep.contains("arcane_specialist_build_set_drop_selector(selector);")
                 && visibility_changed
                     .contains("arcane_specialist_build_set_drop_selector(selector);"),
-            "stale or hidden slinfo selectors must be dropped instead of repeatedly styling cached widget pointers after the stock window is gone"
+            "stale or hidden slinfo selectors must be dropped on the per-frame sweep instead of waiting for the stale-draw timeout or styling cached widget pointers after the stock window is gone"
         );
         let hide_before_reset = drop_selector
             .find("arcane_specialist_build_set_hide_selector_buttons(selector);")
@@ -9308,6 +9471,25 @@ mod tests {
         ] {
             assert!(bridge.contains(hook), "missing stock null guard {hook}");
         }
+        let missing_glyph_hook = bridge
+            .split("void arcane_missing_glyph_guard_hook(void)")
+            .nth(1)
+            .and_then(|source| {
+                source
+                    .split("static void __stdcall arcane_apply_dragon_fairy_visual")
+                    .next()
+            })
+            .expect("missing glyph guard body");
+        assert!(
+            missing_glyph_hook.contains("test eax, eax")
+                && missing_glyph_hook.contains("mov edi, eax")
+                && missing_glyph_hook.contains("g_missing_glyph_font_global_address"),
+            "missing glyph guard must preserve the verified stock register contract"
+        );
+        assert!(
+            !missing_glyph_hook.contains("arcane_missing_glyph_registers"),
+            "per-glyph rendering must not enter the VirtualQuery-backed pointer validator"
+        );
     }
 
     fn hook_transaction_contract(bytes: &[u8]) -> HookContract {
@@ -9496,20 +9678,16 @@ mod tests {
                 && bridge.contains("*main_key = ARCANE_DRAGON_FAIRY_RENDER_KEY")
                 && bridge.contains("*scale_bits = ARCANE_DRAGON_FAIRY_SCALE_BITS")
                 && bridge.contains("ARCANE_DRAGON_FAIRY_SCALE_BITS 0x3FC00000u")
-                && bridge.contains("ARCANE_DRAGON_FAIRY_LIGHT_TEXTURE_KEY 0x4FB05455u")
-                && bridge.contains("ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY 0x4FB09155u")
-                && bridge.contains("ARCANE_DRAGON_FAIRY_LIGHT_GEOMETRY_KEY 0x4FB001D7u")
-                && bridge.contains("ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY 0x4FB091D7u")
-                && bridge.contains("*effect_front = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY")
-                && bridge.contains("*effect_back = ARCANE_DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY 0x4FB09113u")
+                && bridge.contains("ARCANE_DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY 0x4FB09199u")
+                && bridge.contains("*effect_front = ARCANE_DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY")
+                && bridge.contains("*effect_back = ARCANE_DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY")
                 && !bridge.contains("ARCANE_DRAGON_FAIRY_ORBIT_SPEED_BITS")
                 && !bridge.contains("*orbit_speed_bits =")
-                && !bridge.contains("*vertical_scale_bits =")
-                && !bridge.contains("*phase_index =")
-                && !bridge.contains("*movement_mode =")
-                && !bridge.contains("mov dword ptr [eax + 0x4C], 0FFFFFFFFh")
-                && !bridge.contains("mov dword ptr [eax + 0x50], 0FFFFFFFFh"),
-            "hook must call the original setup, keep the stock fire fairy movement fields, then replace only the body and fire aura assets"
+                && !bridge.contains("*hover_height_bits =")
+                && !bridge.contains("*orbit_displacement_bits =")
+                && !bridge.contains("*owner_offset_bits ="),
+            "hook must preserve the complete stock water-fairy movement contract while replacing only its body and trail"
         );
         assert!(
             production.contains("install_fairy_visual_setup")
@@ -9588,27 +9766,38 @@ mod tests {
             &data_dir.join("NStgeData.NOS"),
             &[
                 DRAGON_FAIRY_RENDER_KEY,
-                DRAGON_FAIRY_CUSTOM_LIGHT_GEOMETRY_KEY,
+                DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY,
             ],
         );
         write_test_nt_data_archive(
             &data_dir.join("NStpeData03.NOS"),
-            &[DRAGON_FAIRY_RENDER_KEY],
+            &[
+                DRAGON_FAIRY_RENDER_KEY,
+                DRAGON_FAIRY_WATER_EFFECT_TEXTURE_KEY,
+            ],
         );
-        write_test_nt_data_archive(
-            &data_dir.join("NStpeData05.NOS"),
-            &[DRAGON_FAIRY_CUSTOM_LIGHT_TEXTURE_KEY],
-        );
-
         assert!(
             dragon_fairy_visual_assets_available_in_client_dir(&root),
-            "all custom render records present should allow the hook"
+            "the custom body, aligned water aura, and albedo should allow the hook"
         );
 
-        write_test_nt_data_archive(&data_dir.join("NStpeData05.NOS"), &[]);
+        write_test_nt_data_archive(&data_dir.join("NStgeData.NOS"), &[DRAGON_FAIRY_RENDER_KEY]);
         assert!(
             !dragon_fairy_visual_assets_available_in_client_dir(&root),
-            "missing custom light texture record must disable the hook"
+            "missing aligned water aura geometry must disable the hook"
+        );
+
+        write_test_nt_data_archive(
+            &data_dir.join("NStgeData.NOS"),
+            &[
+                DRAGON_FAIRY_RENDER_KEY,
+                DRAGON_FAIRY_WATER_EFFECT_GEOMETRY_KEY,
+            ],
+        );
+        write_test_nt_data_archive(&data_dir.join("NStpeData03.NOS"), &[]);
+        assert!(
+            !dragon_fairy_visual_assets_available_in_client_dir(&root),
+            "missing custom body texture record must disable the hook"
         );
 
         std::fs::remove_dir_all(root).ok();
@@ -11029,7 +11218,7 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
-    fn load_manifest_prefers_local_module_manifest_before_embedded_payload() {
+    fn load_manifest_ignores_stale_local_manifest_without_explicit_configuration() {
         let mut module_dir = std::env::temp_dir();
         module_dir.push(format!(
             "arcane-sdk-local-manifest-test-{}",
@@ -11040,20 +11229,12 @@ preferred_base_address = 0x00400000
         let manifest_path = manifest_dir.join("client.toml");
         std::fs::write(&manifest_path, minimal_manifest("LOCAL")).expect("test manifest write");
 
-        let loaded = load_manifest(&module_dir, None).expect("local manifest should load");
-        let loaded_path = loaded
-            .path
-            .as_ref()
-            .and_then(|path| std::fs::canonicalize(path).ok());
-        let manifest_path = std::fs::canonicalize(&manifest_path).expect("canonical manifest path");
+        let loaded = load_manifest(&module_dir, None).expect("embedded manifest should load");
 
-        assert_eq!(loaded.manifest.fingerprint.sha256, "LOCAL");
-        assert_eq!(loaded_path.as_ref(), Some(&manifest_path));
+        assert_ne!(loaded.manifest.fingerprint.sha256, "LOCAL");
+        assert!(loaded.path.is_none());
         #[cfg(debug_assertions)]
-        assert!(
-            loaded.source.ends_with("manifests\\client.toml")
-                || loaded.source.ends_with("manifests/client.toml")
-        );
+        assert_eq!(loaded.source, "<embedded>");
 
         std::fs::remove_dir_all(&module_dir).ok();
     }
@@ -11178,8 +11359,15 @@ preferred_base_address = 0x00400000
             "#define ARCANE_UPGRADE_PACKET_SEND_RVA 0x000EB078u",
             "#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_GLOBAL_RVA 0x0051DE58u",
             "#define ARCANE_EQUIPMENT_UPGRADE_WIDGET_VTABLE_RVA 0x0028D410u",
+            "#define ARCANE_UPGRADE_SCROLL_SELECTOR_GLOBAL_RVA 0x0051E00Cu",
+            "#define ARCANE_UPGRADE_SCROLL_SELECTOR_VTABLE_RVA 0x001AB13Cu",
+            "#define ARCANE_UPGRADE_NAVIGATION_GLOBAL_RVA 0x0051E0DCu",
+            "#define ARCANE_UPGRADE_NAVIGATION_VTABLE_RVA 0x0028EFD0u",
+            "#define ARCANE_UPGRADE_NAVIGATION_BET_MENU_ID 25u",
             "arcane_upgrade_widget_open_hook",
             "arcane_equipment_upgrade_widget_open_hook",
+            "arcane_upgrade_scroll_selector_open_hook",
+            "arcane_upgrade_scroll_suppress_bet_navigation",
             "arcane_upgrade_widget_draw_hook",
             "arcane_upgrade_booster_packet_send_call_hook",
             "arcane_install_upgrade_booster_packet_send_hook",
@@ -11225,9 +11413,11 @@ preferred_base_address = 0x00400000
 
         assert!(source.contains("enabled && button_active"));
         assert!(source.contains("UPGRADE_BOOSTER_ENABLED.swap(false, Ordering::AcqRel)"));
-        assert!(bridge.contains(
-            "g_upgrade_booster_button_active = enabled != 0 && available != 0 ? 1 : 0;"
-        ));
+        assert!(
+            bridge.contains(
+                "g_upgrade_booster_button_active = enabled != 0 && available != 0 ? 1 : 0;"
+            )
+        );
         assert!(bridge.contains("arcane_upgrade_booster_button_reset_active"));
     }
 
@@ -11915,6 +12105,31 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn custom_bottom_buttons_follow_stock_cinematic_hud_visibility() {
+        let bridge_source = include_str!("../native/bridge.c");
+        let visibility = bridge_source
+            .split("static int arcane_community_quest_button_should_be_visible")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .split("static int arcane_community_quest_anchor_button_looks_valid")
+                    .next()
+            })
+            .expect("shared custom bottom-button visibility predicate should exist");
+
+        assert!(
+            bridge_source.contains("ARCANE_STOCK_HUD_VISIBLE_STATE_RVA 0x0038A620u")
+                && bridge_source.contains("static int arcane_stock_hud_is_visible")
+                && visibility.contains("!arcane_stock_hud_is_visible(exe_base)"),
+            "custom bottom buttons must hide when the stock cinematic HUD controller is off"
+        );
+        assert!(
+            visibility.contains("!arcane_widget_is_visible(battle_pass_button)"),
+            "stock HUD state must supplement rather than replace Battle Pass visibility"
+        );
+    }
+
+    #[test]
     fn native_widget_validation_rejects_sentinel_pointers_before_deref() {
         let bridge_source = include_str!("../native/bridge.c");
         let validator = bridge_source
@@ -12308,6 +12523,50 @@ preferred_base_address = 0x00400000
             )
         );
         assert!(!bridge.contains("arcane_community_quest_stock_fallback_buff_card_id"));
+    }
+
+    #[test]
+    fn native_reward_slot_payload_lifetime_remains_stock_owned() {
+        let bridge = include_str!("../native/bridge.c");
+        let community_clear = bridge
+            .split("static void arcane_community_quest_clear_detail_reward_slot(void)")
+            .nth(2)
+            .and_then(|body| {
+                body.split("static int arcane_community_quest_configure_detail_reward_slot")
+                    .next()
+            })
+            .expect("community reward-slot clear helper should exist");
+        let gold_eater_clear = bridge
+            .split("static void arcane_gold_eater_clear_reward_slot(")
+            .nth(1)
+            .and_then(|body| body.split("static int arcane_gold_eater_configure_reward_slot").next())
+            .expect("gold-eater reward-slot clear helper should exist");
+        let raid_box_clear = bridge
+            .split("static void arcane_raid_box_drop_clear_row_icon(")
+            .nth(1)
+            .and_then(|body| body.split("static int arcane_raid_box_drop_set_row_icon").next())
+            .expect("raid-box reward-slot clear helper should exist");
+
+        assert!(
+            !bridge.contains("ARCANE_COMMUNITY_QUEST_SLOT_RELEASE_RVA")
+                && !bridge.contains("arcane_community_quest_release_reward_slot"),
+            "stock item-slot payloads must be released only by their owning widget destructor"
+        );
+        for clear_helper in [community_clear, gold_eater_clear, raid_box_clear] {
+            assert!(
+                !clear_helper.contains("memset(slot"),
+                "clearing an injected reward slot must preserve its stock-owned payload"
+            );
+        }
+        assert!(
+            community_clear.contains("arcane_gold_eater_cached_widget_is_owned"),
+            "a stale community reward-slot lease must not mutate a recycled stock widget"
+        );
+        assert!(
+            gold_eater_clear.contains("arcane_reward_slot_is_owned")
+                && raid_box_clear.contains("arcane_reward_slot_is_owned"),
+            "every reward-slot clear path must verify the exact stock class and parent before writing"
+        );
     }
 
     #[test]
@@ -13705,6 +13964,37 @@ preferred_base_address = 0x00400000
         assert!(
             commit_plane.contains("COMPANION_SKILL_BAR_LAYOUT_RUNTIME.poll_settle_sync();"),
             "partner/pet skillbar settle windows must also drain from the UI thread message filter, so a quiet packet stream cannot leave the bars unmerged",
+        );
+    }
+
+    #[test]
+    fn native_ui_housekeeping_is_rate_limited_off_the_message_hot_path() {
+        let last_run_ms = AtomicU64::new(0);
+
+        assert!(claim_native_ui_housekeeping_at(&last_run_ms, 1_000));
+        assert!(!claim_native_ui_housekeeping_at(
+            &last_run_ms,
+            1_000 + NATIVE_UI_HOUSEKEEPING_INTERVAL_MS - 1,
+        ));
+        assert!(claim_native_ui_housekeeping_at(
+            &last_run_ms,
+            1_000 + NATIVE_UI_HOUSEKEEPING_INTERVAL_MS,
+        ));
+
+        let production_source = production_lib_source();
+        let message_filter = production_source
+            .split("unsafe extern \"system\" fn arcane_thread_message_filter")
+            .nth(1)
+            .and_then(|tail| tail.split("fn install_window_message_filter").next())
+            .expect("main-thread message filter should exist");
+        assert!(
+            message_filter.contains("claim_native_ui_housekeeping_at(")
+                && message_filter.contains("NATIVE_UI_LAST_HOUSEKEEPING_MS")
+                && message_filter.contains("arcane_sync_upgrade_booster_ui_now()")
+                && message_filter.contains(
+                    "apply_native_ui_commits(NATIVE_UI_COMMITS.take_for_thread(thread_id));"
+                ),
+            "event-driven commits must stay immediate while recurring native widget scans are rate-limited",
         );
     }
 

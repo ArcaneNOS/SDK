@@ -8,19 +8,23 @@ sys.path.insert(0, str(SCRIPT_DIR / "modding"))
 
 from add_dragon_fairy import (  # noqa: E402
     DRAGON_FAIRY_LIGHT_GEOMETRY_KEY_MAP,
+    DRAGON_FAIRY_LIGHT_GEOMETRY_Y_OFFSET_MAP,
     DRAGON_FAIRY_LIGHT_TEXTURE_KEY_MAP,
+    DRAGON_FAIRY_WATER_TEXTURE_KEY_MAP,
     DRAGON_FAIRY_RENDER_KEY,
     DRAGON_FAIRY_AUXILIARY_Y_OFFSET,
+    DRAGON_FAIRY_WATER_AURA_Y_OFFSET,
     DRAGON_FAIRY_BODY_TEXTURE_SETTINGS,
     DRAGON_FAIRY_MODEL_YAW_DEGREES,
     DRAGON_FAIRY_TEXTURE_SIZE,
     DRAGON_FAIRY_TEXTURE_ARCHIVE,
     DRAGON_FAIRY_MODEL_TARGET_TRIANGLES,
     DEFAULT_BLEND,
-    DEFAULT_CLIENT_DATA,
     DEFAULT_CLIENT_FILES,
     DRAGON_FAIRY_GEOMETRY_TEMPLATE_KEY,
     DRAGON_FAIRY_STOCK_BODY_KEY,
+    ITEM_ELEMENT,
+    ITEM_VNUM,
     DragonFairyMesh,
     _render_key_texture_archive_name,
     NSTGE_VERTEX_ARRAY_OFFSET,
@@ -35,6 +39,9 @@ from add_dragon_fairy import (  # noqa: E402
 from PIL import Image  # noqa: E402
 from emote_archive_tool import LoadedArchive  # noqa: E402
 from nseff_inspector import NtDataArchive  # noqa: E402
+
+
+LOCALHOST_CLIENT_DATA = Path(r"C:\ArcaneLocalhost\NostaleData")
 
 
 def _vertex_positions(payload: bytes) -> list[tuple[float, float, float]]:
@@ -124,6 +131,14 @@ def test_dragon_fairy_defaults_to_requested_blender_model() -> None:
     assert DEFAULT_BLEND == Path(r"C:\Users\Erwann\Downloads\test\dragon.blend")
 
 
+def test_dragon_fairy_item_is_water() -> None:
+    item_data = (DEFAULT_CLIENT_FILES / "dat" / "Item.dat").read_text(encoding="latin-1")
+    block = item_data.split(f"\tVNUM\t{ITEM_VNUM}\t1000", 1)[1].split("\tEND", 1)[0]
+
+    assert ITEM_ELEMENT == 2
+    assert "\tDATA\t2\t50\t" in block
+
+
 def test_dragon_fairy_export_quality_matches_blender_reference() -> None:
     assert DRAGON_FAIRY_MODEL_TARGET_TRIANGLES >= 12000
     assert DRAGON_FAIRY_TEXTURE_SIZE >= 512
@@ -157,6 +172,18 @@ def test_dragon_fairy_texture_preserves_exported_blender_albedo(tmp_path: Path) 
     assert texture.size == (DRAGON_FAIRY_TEXTURE_SIZE, DRAGON_FAIRY_TEXTURE_SIZE)
     assert alpha == 255
     assert (red, green, blue) == (12, 80, 140)
+
+
+def test_dragon_fairy_texture_forces_baked_uv_gaps_opaque(tmp_path: Path) -> None:
+    source = Image.new("RGBA", (64, 64), (20, 40, 80, 0))
+    source.putpixel((32, 32), (12, 80, 140, 255))
+    source.save(tmp_path / "dragon_fairy_model_texture.png")
+
+    texture = _load_dragon_model_texture(tmp_path)
+
+    assert texture.getchannel("A").getextrema() == (255, 255)
+    sampled = texture.getpixel((DRAGON_FAIRY_TEXTURE_SIZE // 2, DRAGON_FAIRY_TEXTURE_SIZE // 2))[:3]
+    assert all(abs(actual - expected) <= 3 for actual, expected in zip(sampled, (12, 80, 140)))
 
 
 def test_dragon_fairy_body_texture_uses_client_filtered_nstpu_settings() -> None:
@@ -203,12 +230,22 @@ def test_dragon_fairy_uses_stock_visual_66_light_pair_with_lowered_shadow_geomet
     archive = NtDataArchive.from_path(DEFAULT_CLIENT_FILES / "NStgeData.NOS")
 
     assert DRAGON_FAIRY_LIGHT_TEXTURE_KEY_MAP == {0x4FB05455: 0x4FB09155}
-    assert DRAGON_FAIRY_LIGHT_GEOMETRY_KEY_MAP == {0x4FB001D7: 0x4FB091D7}
+    assert DRAGON_FAIRY_WATER_TEXTURE_KEY_MAP == {0x4FB00013: 0x4FB09113}
+    assert DRAGON_FAIRY_LIGHT_GEOMETRY_KEY_MAP == {
+        0x4FB00199: 0x4FB09199,
+        0x4FB001D7: 0x4FB091D7,
+    }
+    assert DRAGON_FAIRY_LIGHT_GEOMETRY_Y_OFFSET_MAP == {
+        0x4FB00199: DRAGON_FAIRY_WATER_AURA_Y_OFFSET,
+        0x4FB001D7: DRAGON_FAIRY_AUXILIARY_Y_OFFSET,
+    }
+    assert DRAGON_FAIRY_WATER_AURA_Y_OFFSET == -0.52
     assert _render_key_texture_archive_name(0x4FB05455) == _render_key_texture_archive_name(0x4FB09155)
 
     for source_key, target_key in DRAGON_FAIRY_LIGHT_GEOMETRY_KEY_MAP.items():
         source_payload = archive.get_record(source_key).payload
-        lowered = _build_dragon_auxiliary_geometry_payload(source_payload)
+        expected_offset = DRAGON_FAIRY_LIGHT_GEOMETRY_Y_OFFSET_MAP[source_key]
+        lowered = _build_dragon_auxiliary_geometry_payload(source_payload, expected_offset)
         source_bounds = _nstge_bounds(source_payload)
         lowered_bounds = _nstge_bounds(lowered)
 
@@ -216,12 +253,12 @@ def test_dragon_fairy_uses_stock_visual_66_light_pair_with_lowered_shadow_geomet
         assert lowered_bounds["center_y"] < source_bounds["center_y"]
         assert abs(
             (float(lowered_bounds["center_y"]) - float(source_bounds["center_y"]))
-            - DRAGON_FAIRY_AUXILIARY_Y_OFFSET
+            - expected_offset
         ) < 0.001
 
 
 def test_dragon_fairy_render_records_are_deployed_to_live_and_client_files() -> None:
-    for root in (DEFAULT_CLIENT_FILES, DEFAULT_CLIENT_DATA):
+    for root in (DEFAULT_CLIENT_FILES, LOCALHOST_CLIENT_DATA):
         nstge = NtDataArchive.from_path(root / "NStgeData.NOS")
         nstge.get_record(DRAGON_FAIRY_RENDER_KEY)
         for target_key in DRAGON_FAIRY_LIGHT_GEOMETRY_KEY_MAP.values():
@@ -230,6 +267,9 @@ def test_dragon_fairy_render_records_are_deployed_to_live_and_client_files() -> 
         texture_archive = LoadedArchive(root / DRAGON_FAIRY_TEXTURE_ARCHIVE)
         texture_archive.get_loaded_record(DRAGON_FAIRY_RENDER_KEY)
         for target_key in DRAGON_FAIRY_LIGHT_TEXTURE_KEY_MAP.values():
+            archive = LoadedArchive(root / _render_key_texture_archive_name(target_key))
+            archive.get_loaded_record(target_key)
+        for target_key in DRAGON_FAIRY_WATER_TEXTURE_KEY_MAP.values():
             archive = LoadedArchive(root / _render_key_texture_archive_name(target_key))
             archive.get_loaded_record(target_key)
 

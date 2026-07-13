@@ -94,7 +94,9 @@ fn main() {
     let community_quest_icon = manifest_dir.join("../../config/community_quest_icon.png");
     let status_timer_icon = manifest_dir.join("../../config/status_timer_icon.png");
     let embedded_sdk_config = manifest_dir.join("../../config/arcane-sdk.toml");
-    let embedded_manifest = manifest_dir.join("../../manifests/client.toml");
+    let embedded_manifest = env::var_os("ARCANE_SDK_EMBEDDED_MANIFEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("../../manifests/client.toml"));
     let stock_ewsf = manifest_dir.join("../../vendor/stock/EWSF.EWS");
     let patched_stock_ewsf = out_dir.join("patched_stock_ewsf.bin");
     let obfuscated_sdk_config = out_dir.join("embedded_sdk_config.bin");
@@ -146,6 +148,7 @@ fn main() {
     println!("cargo:rustc-link-lib=gdi32");
 
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=ARCANE_SDK_EMBEDDED_MANIFEST");
     println!("cargo:rerun-if-changed=native/bridge.c");
     println!("cargo:rerun-if-changed=native/native_safety.c");
     println!("cargo:rerun-if-changed=native/native_safety.h");
