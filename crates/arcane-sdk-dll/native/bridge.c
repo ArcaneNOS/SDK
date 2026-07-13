@@ -9652,7 +9652,9 @@ static int arcane_raid_box_drop_set_row_icon(
         return 0;
     }
 
-    if (!arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
+    exe_base = arcane_main_module_base();
+    if (exe_base == 0 ||
+        !arcane_reward_slot_is_owned(exe_base, slot_widget, parent_widget))
     {
         return 0;
     }
@@ -9664,8 +9666,7 @@ static int arcane_raid_box_drop_set_row_icon(
     }
 
     item_data = arcane_gold_eater_lookup_item(item_vnum);
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0 || item_data == 0)
+    if (item_data == 0)
     {
         return 0;
     }

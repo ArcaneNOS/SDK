@@ -11387,6 +11387,39 @@ preferred_base_address = 0x00400000
     }
 
     #[test]
+    fn upgrade_booster_icon_validates_its_slot_with_an_initialized_module_base() {
+        let bridge = include_str!("../native/bridge.c");
+        let row_icon = bridge
+            .split("static int arcane_raid_box_drop_set_row_icon(")
+            .nth(1)
+            .and_then(|body| {
+                body.split("static const ArcaneUpgradeBoosterMaterial")
+                    .next()
+            })
+            .expect("upgrade booster row-icon helper should exist");
+
+        let module_base = row_icon
+            .find("exe_base = arcane_main_module_base();")
+            .expect("row-icon helper must resolve the module base");
+        let ownership_check = row_icon
+            .find("arcane_reward_slot_is_owned(exe_base")
+            .expect("row-icon helper must validate the slot owner");
+        let item_lookup = row_icon
+            .find("item_data = arcane_gold_eater_lookup_item(item_vnum);")
+            .expect("row-icon helper must resolve the item record");
+        let slot_init = row_icon
+            .find("init_slot_fn = exe_base + ARCANE_COMMUNITY_QUEST_CARD_SLOT_INIT_RVA;")
+            .expect("row-icon helper must initialize the stock item slot");
+
+        assert!(
+            module_base < ownership_check
+                && ownership_check < item_lookup
+                && item_lookup < slot_init,
+            "module base and item data must be valid before the stock slot initializer is called"
+        );
+    }
+
+    #[test]
     fn upgrade_booster_toggle_rejects_foreign_button_callbacks() {
         let bridge = include_str!("../native/bridge.c");
 
