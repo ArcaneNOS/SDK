@@ -11,6 +11,9 @@ namespace arcane::contracts::postbox_bulk_delete {
 // - FUN_00581484 constructs the Received list stored at page + 0xD8.
 // - FUN_0057FB44 constructs its parcel rows; the stock blue X sends
 //   "pcl 5 <mail-slot>" from the callback adjacent to 0x00580034.
+// Arcane's SDK/server extension uses "pcl 6 0" for one authoritative bulk
+// request; the server replies with the stock "parcel 7 1 <mail-slot>" update
+// for every removed row so the native UI remains the source of display state.
 inline constexpr std::uint32_t root_global_rva = 0x0051E050U;
 inline constexpr std::uint32_t root_class_pointer_rva = 0x0017BCC8U;
 inline constexpr std::uint32_t root_vtable_rva = 0x0017BD14U;

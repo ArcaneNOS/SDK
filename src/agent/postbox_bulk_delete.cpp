@@ -29,7 +29,7 @@ using namespace contracts::postbox_bulk_delete;
 
 constexpr std::uint32_t delete_all_action = 0x0901U;
 constexpr ULONGLONG confirmation_duration_ms = 4'000U;
-constexpr ULONGLONG acknowledgement_timeout_ms = 4'000U;
+constexpr ULONGLONG acknowledgement_timeout_ms = 10'000U;
 constexpr ULONGLONG completion_message_duration_ms = 2'500U;
 constexpr std::int32_t button_width = 154;
 constexpr std::int32_t button_height = 23;
@@ -50,14 +50,12 @@ struct control_state final {
 
 alignas(4) volatile LONG parcel_slots_low = 0;
 alignas(4) volatile LONG parcel_slots_high = 0;
-alignas(4) volatile LONG awaiting_slot = -1;
-alignas(4) volatile LONG acknowledged_slot = -1;
 alignas(4) volatile LONG reset_epoch = 0;
 
 // These fields are reconciled only from the stock UI thread.
 control_state controls{};
 delete_state state = delete_state::idle;
-std::uint64_t remaining_slots = 0;
+std::uint64_t target_slots = 0;
 std::uint32_t target_count = 0;
 std::uint32_t completed_count = 0;
 ULONGLONG state_deadline = 0;
@@ -125,10 +123,6 @@ LONG applied_reset_epoch = 0;
         (static_cast<std::uint64_t>(high) << 32U);
 }
 
-[[nodiscard]] bool slot_present(std::uint8_t slot) noexcept {
-    return (observed_slots() & (std::uint64_t{1} << slot)) != 0;
-}
-
 void set_slot(std::uint8_t slot, bool present) noexcept {
     if (slot < 32U) {
         const LONG mask = static_cast<LONG>(std::uint32_t{1} << slot);
@@ -149,12 +143,10 @@ void set_slot(std::uint8_t slot, bool present) noexcept {
 
 void reset_batch_state() noexcept {
     state = delete_state::idle;
-    remaining_slots = 0;
+    target_slots = 0;
     target_count = 0;
     completed_count = 0;
     state_deadline = 0;
-    ::InterlockedExchange(&awaiting_slot, -1);
-    ::InterlockedExchange(&acknowledged_slot, -1);
 }
 
 void hide_controls() noexcept {
@@ -206,17 +198,23 @@ void local_delete_action(std::uint32_t action, std::uint32_t) noexcept {
 
     const ULONGLONG now = ::GetTickCount64();
     if (state == delete_state::armed && now <= state_deadline) {
-        remaining_slots = observed_slots();
-        target_count = static_cast<std::uint32_t>(std::popcount(remaining_slots));
+        target_slots = observed_slots();
+        target_count = static_cast<std::uint32_t>(std::popcount(target_slots));
         completed_count = 0;
-        ::InterlockedExchange(&awaiting_slot, -1);
-        ::InterlockedExchange(&acknowledged_slot, -1);
         if (target_count == 0) {
             state = delete_state::completed;
             state_deadline = now + completion_message_duration_ms;
         } else {
+            std::array<char, 16> packet{};
+            std::size_t packet_size = 0;
+            if (!format_parcel_delete_all_packet(packet, packet_size) ||
+                !send_client_packet(packet.data(), packet_size)) {
+                state = delete_state::failed;
+                state_deadline = 0;
+                return;
+            }
             state = delete_state::deleting;
-            state_deadline = 0;
+            state_deadline = now + acknowledgement_timeout_ms;
         }
         return;
     }
@@ -246,56 +244,17 @@ void process_delete_batch(ULONGLONG now) noexcept {
         return;
     }
 
-    LONG active = ::InterlockedCompareExchange(&awaiting_slot, -1, -1);
-    if (active >= 0) {
-        const LONG acknowledged = ::InterlockedExchange(&acknowledged_slot, -1);
-        if (acknowledged == active) {
-            ++completed_count;
-            ::InterlockedExchange(&awaiting_slot, -1);
-            state_deadline = 0;
-            active = -1;
-        } else if (state_deadline != 0 && now > state_deadline) {
-            ::InterlockedExchange(&awaiting_slot, -1);
-            remaining_slots = 0;
-            state = delete_state::failed;
-            state_deadline = 0;
-            return;
-        }
-    }
-
-    while (active < 0 && remaining_slots != 0) {
-        const auto slot = static_cast<std::uint8_t>(std::countr_zero(remaining_slots));
-        remaining_slots &= ~(std::uint64_t{1} << slot);
-        if (!slot_present(slot)) {
-            ++completed_count;
-            continue;
-        }
-
-        ::InterlockedExchange(&acknowledged_slot, -1);
-        ::InterlockedExchange(&awaiting_slot, slot);
-        if (!slot_present(slot)) {
-            ::InterlockedExchange(&awaiting_slot, -1);
-            ++completed_count;
-            continue;
-        }
-
-        std::array<char, 16> packet{};
-        std::size_t packet_size = 0;
-        if (!format_parcel_delete_packet(slot, packet, packet_size) ||
-            !send_client_packet(packet.data(), packet_size)) {
-            ::InterlockedExchange(&awaiting_slot, -1);
-            remaining_slots = 0;
-            state = delete_state::failed;
-            state_deadline = 0;
-            return;
-        }
-        state_deadline = now + acknowledgement_timeout_ms;
-        active = slot;
-    }
-
-    if (active < 0 && remaining_slots == 0) {
+    const std::uint64_t remaining = target_slots & observed_slots();
+    completed_count = target_count -
+        static_cast<std::uint32_t>(std::popcount(remaining));
+    if (remaining == 0) {
         state = delete_state::completed;
         state_deadline = now + completion_message_duration_ms;
+        return;
+    }
+    if (now > state_deadline) {
+        state = delete_state::failed;
+        state_deadline = 0;
     }
 }
 
@@ -385,11 +344,6 @@ void observe_postbox_packet(std::string_view packet) noexcept {
     }
     const bool present = update.kind == parcel_update_kind::present;
     set_slot(update.slot, present);
-    if (!present &&
-        ::InterlockedCompareExchange(&awaiting_slot, -1, -1) == update.slot) {
-        (void)::InterlockedCompareExchange(
-            &acknowledged_slot, static_cast<LONG>(update.slot), -1);
-    }
 }
 
 void sync_postbox_bulk_delete_ui() noexcept {
@@ -429,8 +383,6 @@ void sync_postbox_bulk_delete_ui() noexcept {
 void reset_postbox_bulk_delete() noexcept {
     ::InterlockedExchange(&parcel_slots_low, 0);
     ::InterlockedExchange(&parcel_slots_high, 0);
-    ::InterlockedExchange(&awaiting_slot, -1);
-    ::InterlockedExchange(&acknowledged_slot, -1);
     ::InterlockedExchange(&reset_epoch, 0);
     applied_reset_epoch = 0;
     controls = {};
@@ -440,8 +392,6 @@ void reset_postbox_bulk_delete() noexcept {
 void notify_postbox_connection_closed() noexcept {
     ::InterlockedExchange(&parcel_slots_low, 0);
     ::InterlockedExchange(&parcel_slots_high, 0);
-    ::InterlockedExchange(&awaiting_slot, -1);
-    ::InterlockedExchange(&acknowledged_slot, -1);
     (void)::InterlockedIncrement(&reset_epoch);
 }
 

@@ -49,16 +49,10 @@ int main() {
 
     std::array<char, 16> packet{};
     std::size_t size = 0;
-    require(arcane::agent::format_parcel_delete_packet(0, packet, size),
-        "slot-zero delete packet was rejected");
-    require(std::string_view(packet.data(), size) == "pcl 5 0",
-        "slot-zero delete packet mismatch");
-    require(arcane::agent::format_parcel_delete_packet(49, packet, size),
-        "slot-49 delete packet was rejected");
-    require(std::string_view(packet.data(), size) == "pcl 5 49",
-        "slot-49 delete packet mismatch");
-    require(!arcane::agent::format_parcel_delete_packet(50, packet, size),
-        "out-of-range delete packet was formatted");
+    require(arcane::agent::format_parcel_delete_all_packet(packet, size),
+        "bulk-delete packet was rejected");
+    require(std::string_view(packet.data(), size) == "pcl 6 0",
+        "bulk-delete packet mismatch");
 
     std::cout << "FOCUSED_POSTBOX_PROTOCOL=PASS\n";
     return 0;

@@ -75,23 +75,13 @@ bool parse_parcel_update(
     return false;
 }
 
-bool format_parcel_delete_packet(
-    std::uint8_t slot,
+bool format_parcel_delete_all_packet(
     std::array<char, 16>& output,
     std::size_t& size) noexcept {
     output.fill('\0');
-    size = 0;
-    if (slot >= contracts::postbox_bulk_delete::maximum_visible_parcels) {
-        return false;
-    }
-    constexpr std::string_view prefix = "pcl 5 ";
-    std::memcpy(output.data(), prefix.data(), prefix.size());
-    const auto result = std::to_chars(
-        output.data() + prefix.size(), output.data() + output.size(), slot);
-    if (result.ec != std::errc{}) {
-        return false;
-    }
-    size = static_cast<std::size_t>(result.ptr - output.data());
+    constexpr std::string_view packet = "pcl 6 0";
+    std::memcpy(output.data(), packet.data(), packet.size());
+    size = packet.size();
     return true;
 }
 

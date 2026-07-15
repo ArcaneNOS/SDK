@@ -22,8 +22,7 @@ struct parcel_update final {
     std::string_view packet,
     parcel_update& output) noexcept;
 
-[[nodiscard]] bool format_parcel_delete_packet(
-    std::uint8_t slot,
+[[nodiscard]] bool format_parcel_delete_all_packet(
     std::array<char, 16>& output,
     std::size_t& size) noexcept;
 
