@@ -67,6 +67,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/hooking/exact_byte_patch.cpp
         src/agent/hooking/relative_call.cpp
         src/agent/hooking/thread_freezer.cpp
+        src/agent/login_attestation.cpp
         src/agent/login_authorization_hook.cpp
         src/agent/login_packet_rewriter.cpp
         src/agent/minimap_layout_hook.cpp
@@ -144,10 +145,11 @@ endif()
 if(ARCANE_BUILD_FOCUSED_TESTS)
     add_executable(arcane_sdk_contract_tests
         tests/login_packet_rewriter_tests.cpp
+        src/agent/login_attestation.cpp
         src/agent/login_packet_rewriter.cpp
     )
     target_include_directories(arcane_sdk_contract_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/agent")
-    target_link_libraries(arcane_sdk_contract_tests PRIVATE arcane_common)
+    target_link_libraries(arcane_sdk_contract_tests PRIVATE arcane_common bcrypt)
     target_compile_options(arcane_sdk_contract_tests PRIVATE /EHsc)
     arcane_harden_target(arcane_sdk_contract_tests)
 
