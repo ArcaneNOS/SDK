@@ -30,6 +30,8 @@ $targetKey = $clientHash.Substring(0, 16).ToLowerInvariant()
 $buildRoot = Join-Path (Join-Path $repoRoot 'build') $targetKey
 $x86Build = Join-Path $buildRoot 'x86'
 $x64Build = Join-Path $buildRoot 'x64'
+$generatedResources = Join-Path $buildRoot 'generated-resources'
+$patchedStockSplash = Join-Path $generatedResources 'EWSF.stock'
 $manifestText = Get-Content -Raw -LiteralPath $manifest
 foreach ($expected in @(
     "file_version = `"$($client.VersionInfo.FileVersion)`"",
@@ -64,11 +66,20 @@ foreach ($build in @(
     }
 }
 
+New-Item -ItemType Directory -Path $generatedResources -Force | Out-Null
+& python (Join-Path $source 'tools\patch_stock_splash.py') `
+    --module (Join-Path $repoRoot 'resources\EWSF.stock') `
+    --image (Join-Path $repoRoot 'resources\arcane-splash.png') `
+    --output $patchedStockSplash
+if ($LASTEXITCODE -ne 0) {
+    throw "Stock splash patch failed with exit code $LASTEXITCODE"
+}
+
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
 $artifacts = [ordered]@{
     'EWSF.EWS' = Join-Path $x86Build "$Configuration\EWSF.EWS"
-    'EWSF.stock' = Join-Path $repoRoot 'resources\EWSF.stock'
+    'EWSF.stock' = $patchedStockSplash
     'arcane_sdk_dll.dll' = Join-Path $x86Build "$Configuration\arcane_sdk_dll.dll"
     'arcane-sdk-host.exe' = Join-Path $x64Build "$Configuration\arcane-sdk-host.exe"
     'arcane-sdk.toml' = Join-Path $repoRoot 'config\arcane-sdk.toml'
