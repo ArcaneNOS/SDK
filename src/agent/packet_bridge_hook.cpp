@@ -12,6 +12,7 @@
 #include <arcane/ipc/protocol.hpp>
 
 #include "agent_runtime.hpp"
+#include "ancelloan_skill_bar.hpp"
 #include "companion_skill_bar.hpp"
 #include "hooking/inline_detour.hpp"
 #include "postbox_bulk_delete.hpp"
@@ -67,6 +68,8 @@ extern "C" void __cdecl arcane_capture_packet_event(int sent, const char* packet
     std::size_t length = 0;
     if (copy_delphi_packet(packet, copy, length)) {
         if (sent == 0) {
+            observe_ancelloan_skill_bar_packet(
+                std::string_view(copy.data(), length));
             observe_companion_skill_bar_packet(
                 std::string_view(copy.data(), length));
             observe_postbox_packet(std::string_view(copy.data(), length));
