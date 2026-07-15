@@ -53,23 +53,23 @@ private:
     friend class transport_crypto;
 
     [[nodiscard]] bool initialize(
-        BCRYPT_ALG_HANDLE chacha_algorithm,
         const session_key_material& material) noexcept;
     [[nodiscard]] static bool crypt(
         bool encrypt,
-        BCRYPT_KEY_HANDLE key,
+        std::span<const std::byte, 32> key,
         std::span<const std::byte> input,
         std::span<const std::byte, 12> nonce,
         std::span<const std::byte, 10> additional_data,
         std::span<std::byte> output,
         std::span<std::byte, contracts::transport::tag_size> tag) noexcept;
 
-    BCRYPT_KEY_HANDLE send_key_ = nullptr;
-    BCRYPT_KEY_HANDLE receive_key_ = nullptr;
+    std::array<std::byte, 32> send_key_{};
+    std::array<std::byte, 32> receive_key_{};
     std::array<std::byte, 4> send_nonce_{};
     std::array<std::byte, 4> receive_nonce_{};
     std::uint64_t send_sequence_ = 0;
     std::uint64_t receive_sequence_ = 0;
+    bool keys_initialized_ = false;
 };
 
 class transport_crypto final {
@@ -114,7 +114,6 @@ private:
     BCRYPT_ALG_HANDLE rsa_algorithm_ = nullptr;
     BCRYPT_ALG_HANDLE ecdh_algorithm_ = nullptr;
     BCRYPT_ALG_HANDLE hmac_algorithm_ = nullptr;
-    BCRYPT_ALG_HANDLE chacha_algorithm_ = nullptr;
     BCRYPT_KEY_HANDLE rsa_public_key_ = nullptr;
 };
 
