@@ -92,11 +92,12 @@ LONG applied_reset_epoch = 0;
 
 [[nodiscard]] bool resolve_postbox_page(
     std::uintptr_t base,
+    std::uintptr_t& root,
     std::uintptr_t& page,
     std::uintptr_t& received_list) noexcept {
+    root = 0;
     page = 0;
     received_list = 0;
-    std::uintptr_t root = 0;
     std::uintptr_t page_parent = 0;
     std::uintptr_t list_parent = 0;
     if (!read_pointer(base + root_global_rva, root) ||
@@ -107,6 +108,7 @@ LONG applied_reset_epoch = 0;
         !read_pointer(page + received_list_offset, received_list) ||
         !exact_widget(base, received_list, list_vtable_rva, list_required_size) ||
         !stock_widget_view(received_list).parent(list_parent) || list_parent != page) {
+        root = 0;
         page = 0;
         received_list = 0;
         return false;
@@ -182,15 +184,16 @@ void local_delete_action(std::uint32_t action, std::uint32_t) noexcept {
 
     const std::uintptr_t base =
         reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    std::uintptr_t root = 0;
     std::uintptr_t page = 0;
     std::uintptr_t received_list = 0;
-    bool page_visible = false;
+    bool root_visible = false;
     bool list_visible = false;
     const native_widget_node& button = controls.nodes[0];
-    if (base == 0 || !resolve_postbox_page(base, page, received_list) ||
+    if (base == 0 || !resolve_postbox_page(base, root, page, received_list) ||
         page != controls.parent_lease || button.object == 0 || button.parent != page ||
         button.action.action != delete_all_action ||
-        !stock_widget_view(page).visible(page_visible) || !page_visible ||
+        !stock_widget_view(root).visible(root_visible) || !root_visible ||
         !stock_widget_view(received_list).visible(list_visible) || !list_visible ||
         !stock_widget_view(button.object).live(true)) {
         return;
@@ -364,14 +367,17 @@ void sync_postbox_bulk_delete_ui() noexcept {
 
     const std::uintptr_t base =
         reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    std::uintptr_t root = 0;
     std::uintptr_t page = 0;
     std::uintptr_t received_list = 0;
-    bool page_visible = false;
+    bool root_visible = false;
     bool list_visible = false;
-    if (base == 0 || !resolve_postbox_page(base, page, received_list) ||
-        !stock_widget_view(page).visible(page_visible) ||
+    // This Delphi page leaves its inherited visible byte clear while it is
+    // active. The top-level root and Received list carry the reliable state.
+    if (base == 0 || !resolve_postbox_page(base, root, page, received_list) ||
+        !stock_widget_view(root).visible(root_visible) ||
         !stock_widget_view(received_list).visible(list_visible) ||
-        !page_visible || !list_visible) {
+        !root_visible || !list_visible) {
         hide_controls();
         return;
     }

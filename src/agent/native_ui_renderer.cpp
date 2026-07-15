@@ -796,6 +796,17 @@ bool native_ui_renderer::commit_records(
         return true;
     }
 
+    if (feature == ipc::feature_id::ftpt_gauge ||
+        feature == ipc::feature_id::raid_list) {
+        // Arcane already renders both packet families in stock UI. Their host
+        // trees are state mirrors only; rendering them here duplicates the
+        // stock FTPT gauge and opens an unsolicited raid-list window whenever
+        // a server refresh arrives.
+        release_tnt_tree(
+            state.native_nodes.data(), state.native_nodes.size(), state.root_lease);
+        return true;
+    }
+
     return commit_tnt_tree(
         feature,
         records,
