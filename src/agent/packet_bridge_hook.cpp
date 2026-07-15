@@ -14,6 +14,7 @@
 #include "agent_runtime.hpp"
 #include "companion_skill_bar.hpp"
 #include "hooking/inline_detour.hpp"
+#include "postbox_bulk_delete.hpp"
 
 namespace arcane::agent {
 namespace {
@@ -68,6 +69,7 @@ extern "C" void __cdecl arcane_capture_packet_event(int sent, const char* packet
         if (sent == 0) {
             observe_companion_skill_bar_packet(
                 std::string_view(copy.data(), length));
+            observe_postbox_packet(std::string_view(copy.data(), length));
         }
         const bool queued = runtime().emit_packet(sent != 0, copy.data(), length);
         (void)queued;

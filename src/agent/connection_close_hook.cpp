@@ -11,6 +11,7 @@
 
 #include "agent_runtime.hpp"
 #include "hooking/inline_detour.hpp"
+#include "postbox_bulk_delete.hpp"
 #include "title_favorite.hpp"
 #include "transport/transport_runtime.hpp"
 #include "upgrade_booster.hpp"
@@ -37,6 +38,7 @@ extern "C" void __cdecl arcane_notify_connection_closed() noexcept {
     transport::reset_transport_crypto_sessions();
     notify_title_favorite_connection_closed();
     notify_upgrade_booster_connection_closed();
+    notify_postbox_connection_closed();
     const bool queued = runtime().emit_lifecycle(ipc::lifecycle_event::connection_closed);
     (void)queued;
 }

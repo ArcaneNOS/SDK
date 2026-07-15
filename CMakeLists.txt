@@ -77,6 +77,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/native_ui_renderer.cpp
         src/agent/packet_bridge_hook.cpp
         src/agent/pipe_client.cpp
+        src/agent/postbox_bulk_delete.cpp
+        src/agent/postbox_parcel_protocol.cpp
         src/agent/quickslot_mount_hooks.cpp
         src/agent/rank_icon_hooks.cpp
         src/agent/rank_icon_renderer.cpp
@@ -295,4 +297,15 @@ if(ARCANE_BUILD_FOCUSED_TESTS)
     )
     target_compile_options(arcane_sdk_upgrade_packet_tests PRIVATE /EHsc)
     arcane_harden_target(arcane_sdk_upgrade_packet_tests)
+
+    add_executable(arcane_sdk_postbox_protocol_tests
+        tests/postbox_parcel_protocol_tests.cpp
+        src/agent/postbox_parcel_protocol.cpp
+    )
+    target_include_directories(arcane_sdk_postbox_protocol_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/agent"
+    )
+    target_link_libraries(arcane_sdk_postbox_protocol_tests PRIVATE arcane_common)
+    target_compile_options(arcane_sdk_postbox_protocol_tests PRIVATE /EHsc)
+    arcane_harden_target(arcane_sdk_postbox_protocol_tests)
 endif()

@@ -19,6 +19,7 @@
 #include "native_ui_renderer.hpp"
 #include "packet_bridge_hook.hpp"
 #include "pipe_client.hpp"
+#include "postbox_bulk_delete.hpp"
 #include "quickslot_mount_hooks.hpp"
 #include "rank_icon_hooks.hpp"
 #include "role_name_hook.hpp"
@@ -264,6 +265,7 @@ DWORD agent_runtime::run() noexcept {
     reset_standard_info();
     reset_title_favorite();
     reset_upgrade_booster();
+    reset_postbox_bulk_delete();
     native_state_sampler_.reset();
     const client_verification client = verify_current_client();
     if (!client.valid) {
@@ -364,6 +366,9 @@ DWORD agent_runtime::run() noexcept {
     const std::array booster_features{ipc::feature_id::upgrade_booster};
     record_optional_hook(
         "feature.upgrade-booster", install_upgrade_booster_hook(), booster_features);
+    const std::array postbox_features{ipc::feature_id::postbox_bulk_delete};
+    record_optional_hook(
+        "feature.postbox-bulk-delete", initialize_postbox_bulk_delete(), postbox_features);
 
     set_state(runtime_state::active);
     record_startup_stage("agent.active", true, ERROR_SUCCESS);
@@ -450,6 +455,7 @@ DWORD agent_runtime::run() noexcept {
     reset_standard_info();
     reset_title_favorite();
     reset_upgrade_booster();
+    reset_postbox_bulk_delete();
     ui_renderer().reset();
     if (state() == runtime_state::stopping) {
         set_state(runtime_state::stopped);

@@ -106,6 +106,7 @@ void set_section_enabled(
         output.set_enabled(feature_id::character_creation, enabled);
         output.set_enabled(feature_id::sp_perfection_limited, enabled);
         output.set_enabled(feature_id::crafting_sp_card, enabled);
+        output.set_enabled(feature_id::postbox_bulk_delete, enabled);
     }
 }
 
@@ -137,6 +138,8 @@ void set_specialized_toggle(
         output.set_enabled(feature_id::sp_perfection_limited, enabled);
     } else if (section == "features.ui" && key == "crafting_sp_card_enabled") {
         output.set_enabled(feature_id::crafting_sp_card, enabled);
+    } else if (section == "features.ui" && key == "postbox_bulk_delete_enabled") {
+        output.set_enabled(feature_id::postbox_bulk_delete, enabled);
     }
 }
 

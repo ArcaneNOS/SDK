@@ -7,6 +7,7 @@
 #include "companion_skill_bar.hpp"
 #include "motion_emotes.hpp"
 #include "native_ui_renderer.hpp"
+#include "postbox_bulk_delete.hpp"
 #include "standard_info.hpp"
 #include "static_feature_patches.hpp"
 #include "title_favorite.hpp"
@@ -44,6 +45,7 @@ LRESULT CALLBACK message_filter(int code, WPARAM parameter, LPARAM message_point
             sync_standard_info_ui();
             sync_title_favorite_ui();
             sync_upgrade_booster_ui();
+            sync_postbox_bulk_delete_ui();
             ui_renderer().reconcile_hud_visibility();
             next_stock_widget_reconcile = now + 100U;
         }

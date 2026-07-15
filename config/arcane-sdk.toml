@@ -38,6 +38,7 @@ upgrade_bar_timing_enabled = true
 upgrade_booster_enabled = true
 companion_skill_bar_merge_enabled = true
 title_favorite_enabled = true
+postbox_bulk_delete_enabled = true
 fps_unlock_enabled = true
 character_creation_enabled = true
 sp_perfection_limited_enabled = true
