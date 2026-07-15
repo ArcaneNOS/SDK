@@ -11,6 +11,15 @@ sha256 = "19BA79FB2ECA94A58CE4535211CCBCAD6B7334DF1C2D094360B6B54CC49F4F23"
 disk_size = 4073984
 preferred_base_address = 0x00400000
 
+[[fingerprint_variants]]
+name = "ArcaneLocalhost"
+executable_name = "Arcane.exe"
+file_version = "0.9.3.3252"
+sha256 = "48792C528CD2473670858A7A121DC9C237A9E0DB96BC1CB5442C8DF46BE57302"
+disk_size = 4073984
+preferred_base_address = 0x00400000
+verification_report = "sdk-v2/contracts/arcane-localhost-0.9.3.3252.variant.json"
+
 [symbols.ArmorNopEnd]
 resolved_va = 0x005A3205
 deref_depth = 0

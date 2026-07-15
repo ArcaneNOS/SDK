@@ -334,7 +334,7 @@ def main() -> int:
     print("PATCHED (dash combos pass param_3 and record-mode gates; non-dash combos unchanged).")
     print(f"  size {len(data)} bytes; new sha256 = {sha256_hex(chk)}  -> {out}")
     print("  NEXT: set client.toml [fingerprint].sha256 to the new hash, rebuild + redeploy the")
-    print("        SDK DLL (cargo build --target i686-pc-windows-msvc), and refresh the launcher")
+    print("        C++ SDK with scripts/build-v2.ps1, and refresh the launcher")
     print("        manifest entry for NostaleClientX.exe (new size + hash).")
     return 0
 

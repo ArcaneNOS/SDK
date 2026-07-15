@@ -1,0 +1,6 @@
+LIBRARY "arcane_sdk_dll"
+EXPORTS
+    arcane_agent_start
+    arcane_agent_stop
+    arcane_agent_emit_packet
+    arcane_agent_emit_native_action

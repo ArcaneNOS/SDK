@@ -1,0 +1,4 @@
+LIBRARY "EWSF.EWS"
+EXPORTS
+    ShowNostaleSplash
+    FreeNostaleSplash

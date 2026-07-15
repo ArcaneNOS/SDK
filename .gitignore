@@ -6,7 +6,9 @@
 /ClientModding/Release/
 /tmp/
 /dist/
+/dist-v2*/
 /target/
+/sdk-v2/build*/
 /tmp_verify/
 /client-files-link/
 /server-files-link/
@@ -16,6 +18,10 @@
 /deploy-ewsf.log
 /deploy-blue-iced-onyx-archives.log
 /deploy-motion-archives.log
+/deploy-*.log
+/artifacts/
+/backups/
+/debug-dumps/
 
 # Recursive build/cache artifacts
 **/__pycache__/
@@ -44,3 +50,4 @@
 !/scripts/modding/
 /scripts/modding/*
 !/scripts/modding/patch_title_favorite_header_star.py
+!/scripts/modding/patch_community_quest_reward_icons.py

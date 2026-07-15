@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "name": "ArcaneLocalhost",
+  "baseline": {
+    "path": "C:\\Arcane\\Arcane.exe",
+    "sha256": "19BA79FB2ECA94A58CE4535211CCBCAD6B7334DF1C2D094360B6B54CC49F4F23"
+  },
+  "variant": {
+    "path": "C:\\ArcaneLocalhost\\Arcane.exe",
+    "file_version": "0.9.3.3252",
+    "disk_size": 4073984,
+    "preferred_base": "0x00400000",
+    "sha256": "48792C528CD2473670858A7A121DC9C237A9E0DB96BC1CB5442C8DF46BE57302"
+  },
+  "comparison": {
+    "different_bytes": 37,
+    "different_ranges": 11,
+    "unchanged_sections": [
+      "DATA",
+      "BSS",
+      ".idata",
+      ".tls",
+      ".rdata",
+      ".reloc",
+      ".rsrc",
+      ".arcdash",
+      ".arcds2",
+      ".arcds3"
+    ],
+    "changed_virtual_addresses": [
+      "PE checksum",
+      "0x004B45E0-0x004B45F0",
+      "0x004DAD77-0x004DAD7F",
+      "0x004DADC2-0x004DADCA",
+      "0x004DAE20-0x004DAE26",
+      "0x004DAE4E",
+      "0x004EB718"
+    ]
+  },
+  "contract_assessment": {
+    "ghidra_baseline_program": "Arcane.exe 0.9.3.3252",
+    "layout_matches_baseline": true,
+    "transport_callsites_unchanged": [
+      "0x004DAD64",
+      "0x004DADAD",
+      "0x004DADE3",
+      "0x004DAF86"
+    ],
+    "login_send_callsites_unchanged": [
+      "0x004EBE67",
+      "0x004EBE77"
+    ],
+    "runtime_normalized_site": "0x004EB718",
+    "policy": "Exact full-file hash plus per-hook byte checks; no wildcard fingerprint acceptance."
+  }
+}

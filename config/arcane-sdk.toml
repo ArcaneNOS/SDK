@@ -1,11 +1,6 @@
 [client]
 expected_executable_name = "Arcane.exe"
 
-[logging]
-path = "arcane-sdk.log"
-level = "info"
-console_enabled = false
-
 [features.character]
 enabled = true
 role_name_override_enabled = true
@@ -21,9 +16,6 @@ application_id = 0
 [features.map]
 enabled = true
 
-[features.game_file]
-enabled = true
-
 [features.battle_pass]
 enabled = true
 
@@ -36,32 +28,23 @@ enabled = true
 [features.raid_list]
 enabled = true
 
+[features.raid_box_drop]
+enabled = true
+
 [features.ui]
 enabled = true
 standard_info_resize_enabled = true
 upgrade_bar_timing_enabled = true
+upgrade_booster_enabled = true
 companion_skill_bar_merge_enabled = true
+title_favorite_enabled = true
+fps_unlock_enabled = true
+character_creation_enabled = true
+sp_perfection_limited_enabled = true
+crafting_sp_card_enabled = true
 
 [addons.ranked_widget]
 enabled = true
 
 [addons.motion_emote]
 enabled = true
-
-[security]
-enabled = true
-verify_on_start = true
-block_debugger = true
-block_suspicious_modules = true
-# Disabled 2026-05-28: this terminated legitimate players whenever an overlay/AV
-# (Discord, NVIDIA/Steam overlay, OBS game-capture, antivirus) injected a DLL after
-# the warmup window -> TerminateProcess with no dump, no folder, no panic log. The
-# check cannot distinguish a cheat DLL from a benign overlay, so it false-positives.
-block_new_modules = false
-block_virtual_machine = true
-scan_interval_ms = 500
-module_baseline_warmup_ms = 15000
-# First-party client modules loaded on demand (not present at startup baseline).
-# ewss.ews is the screenshot module the client LoadLibrary/FreeLibrary's on every
-# PrintScreen; without this it trips block_new_modules and terminates the client.
-allowed_runtime_module_names = ["ewss.ews"]

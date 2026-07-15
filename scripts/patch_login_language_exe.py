@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Statically patch the NosTale client to remove the login language selector.
 
-This bakes the behaviour of the SDK's runtime ``LoginLayoutBindings`` (see
-``crates/arcane-sdk-bindings/src/ui.rs``) directly into the client executable so
-the SDK no longer has to do it at runtime.
+This bakes the legacy runtime login-layout behavior directly into the client
+executable so the SDK does not have to mutate the selector at runtime.
 
 It installs a small x86-32 code cave into the zeroed slack at the end of the
 client's CODE section and hooks the tail of ``TNTNewServerSelectWidget2.Create``
@@ -12,7 +11,7 @@ original call runs, the cave:
 
   * hides + zero-sizes the 12 "language" child slots [0,1,2,3,13..20], and
   * recenters the 22 server/channel child slots [4..12,21..33] using the live
-    widget borders (anchor slots [0,4,5]) -- identical maths to the SDK.
+    widget borders (anchor slots [0,4,5]).
 
 The patch is in-place (file size is unchanged); only the SHA-256 changes, so the
 SDK manifest must be regenerated afterwards. The client has DYNAMICBASE off and

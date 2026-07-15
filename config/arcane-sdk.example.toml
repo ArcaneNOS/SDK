@@ -1,16 +1,5 @@
 [client]
-# Point this at the temporary client you are actually launching.
-manifest_path = "manifests/client.toml"
-expected_executable_name = "localhost.exe"
-
-[runtime]
-queue_capacity = 1024
-drop_on_backpressure = true
-
-[logging]
-path = "dist/arcane-sdk.log"
-level = "info"
-console_enabled = false
+expected_executable_name = "Arcane.exe"
 
 [features.character]
 enabled = true
@@ -21,13 +10,10 @@ wing_override_enabled = true
 enabled = true
 
 [features.discord]
-enabled = true
+enabled = false
 application_id = 0
 
 [features.map]
-enabled = true
-
-[features.game_file]
 enabled = true
 
 [features.battle_pass]
@@ -42,24 +28,23 @@ enabled = true
 [features.raid_list]
 enabled = true
 
+[features.raid_box_drop]
+enabled = true
+
 [features.ui]
 enabled = true
 standard_info_resize_enabled = true
 upgrade_bar_timing_enabled = true
+upgrade_booster_enabled = true
 companion_skill_bar_merge_enabled = true
+title_favorite_enabled = true
+fps_unlock_enabled = true
+character_creation_enabled = true
+sp_perfection_limited_enabled = true
+crafting_sp_card_enabled = true
 
 [addons.ranked_widget]
 enabled = true
 
 [addons.motion_emote]
 enabled = true
-
-[security]
-enabled = true
-verify_on_start = true
-block_debugger = true
-block_suspicious_modules = true
-block_new_modules = true
-block_virtual_machine = true
-scan_interval_ms = 500
-module_baseline_warmup_ms = 15000
