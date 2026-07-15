@@ -63,6 +63,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/family_reward_hook.cpp
         src/agent/feature_gate.cpp
         src/agent/host_process.cpp
+        src/agent/inventory_search.cpp
         src/agent/hooking/inline_detour.cpp
         src/agent/hooking/exact_byte_patch.cpp
         src/agent/hooking/relative_call.cpp

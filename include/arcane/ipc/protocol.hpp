@@ -92,6 +92,7 @@ enum class feature_id : std::uint16_t {
     armor_weapon_glow,
     fps_timing,
     postbox_bulk_delete,
+    inventory_search,
     count,
 };
 

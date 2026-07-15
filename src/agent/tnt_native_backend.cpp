@@ -481,6 +481,8 @@ struct text_button_palette final {
             return {0xFF4D865EU, 0xFF3A3022U, 0xFFA8E1B5U, 0xFF1C1712U};
         case ui::button_skin::upgrade_booster_disabled:
             return {0xFF55514BU, 0xFF3A3022U, 0xFFFFD274U, 0xFF1C1712U};
+        case ui::button_skin::postbox_header:
+            return {0xFF3D86B7U, 0xFF2B6080U, 0xFF5596B5U, 0xFF173B50U};
         case ui::button_skin::native_standard:
         case ui::button_skin::none:
         default:

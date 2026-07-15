@@ -21,7 +21,7 @@ constexpr std::array<std::string_view, feature_registry::feature_count> names{
     "quickslot_mount", "sp_perfection_limited", "crafting_sp_card", "family_reward_fxp",
     "transport_crypto", "login_authorization", "stock_safety_guards", "discord_presence",
     "rarity_text", "resolution_options", "armor_weapon_glow", "fps_timing",
-    "postbox_bulk_delete",
+    "postbox_bulk_delete", "inventory_search",
 };
 
 // A configuration toggle can only enable a slice whose current V2 ownership path
@@ -72,6 +72,7 @@ constexpr std::array<bool, feature_registry::feature_count> available{
     false, // armor_weapon_glow
     true,  // fps_timing (verified aligned global, atomic reversible stock-value patch)
     true,  // postbox_bulk_delete (verified stock page/list chain + acknowledged pcl 5 queue)
+    true,  // inventory_search (verified stock form/slot tree + localized item lookup)
 };
 
 struct native_action_payload final {

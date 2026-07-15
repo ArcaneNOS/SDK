@@ -107,6 +107,7 @@ void set_section_enabled(
         output.set_enabled(feature_id::sp_perfection_limited, enabled);
         output.set_enabled(feature_id::crafting_sp_card, enabled);
         output.set_enabled(feature_id::postbox_bulk_delete, enabled);
+        output.set_enabled(feature_id::inventory_search, enabled);
     }
 }
 
@@ -140,6 +141,8 @@ void set_specialized_toggle(
         output.set_enabled(feature_id::crafting_sp_card, enabled);
     } else if (section == "features.ui" && key == "postbox_bulk_delete_enabled") {
         output.set_enabled(feature_id::postbox_bulk_delete, enabled);
+    } else if (section == "features.ui" && key == "inventory_search_enabled") {
+        output.set_enabled(feature_id::inventory_search, enabled);
     }
 }
 

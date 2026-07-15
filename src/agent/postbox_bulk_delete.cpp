@@ -17,6 +17,7 @@
 
 #include "client_packet_sender.hpp"
 #include "feature_gate.hpp"
+#include "hooking/relative_call.hpp"
 #include "native_memory.hpp"
 #include "postbox_parcel_protocol.hpp"
 #include "stock_widget_view.hpp"
@@ -31,9 +32,10 @@ constexpr std::uint32_t delete_all_action = 0x0901U;
 constexpr ULONGLONG confirmation_duration_ms = 4'000U;
 constexpr ULONGLONG acknowledgement_timeout_ms = 10'000U;
 constexpr ULONGLONG completion_message_duration_ms = 2'500U;
-constexpr std::int32_t button_width = 154;
-constexpr std::int32_t button_height = 23;
-constexpr std::int32_t button_gap = 6;
+constexpr std::int32_t button_width = 84;
+constexpr std::int32_t button_height = 21;
+constexpr std::int32_t header_right_padding = 4;
+constexpr std::int32_t header_bottom_gap = 2;
 
 enum class delete_state : std::uint8_t {
     idle = 0,
@@ -51,6 +53,11 @@ struct control_state final {
 alignas(4) volatile LONG parcel_slots_low = 0;
 alignas(4) volatile LONG parcel_slots_high = 0;
 alignas(4) volatile LONG reset_epoch = 0;
+alignas(4) volatile LONG constructor_hook_state = 0;
+
+extern "C" {
+std::uintptr_t arcane_postbox_page_constructor_original = 0;
+}
 
 // These fields are reconciled only from the stock UI thread.
 control_state controls{};
@@ -90,6 +97,22 @@ LONG applied_reset_epoch = 0;
         list_class == base + list_vtable_rva;
 }
 
+[[nodiscard]] bool resolve_received_list_from_page(
+    std::uintptr_t base,
+    std::uintptr_t page,
+    std::uintptr_t& received_list) noexcept {
+    received_list = 0;
+    std::uintptr_t list_parent = 0;
+    if (!exact_widget(base, page, page_vtable_rva, page_required_size) ||
+        !read_pointer(page + received_list_offset, received_list) ||
+        !exact_widget(base, received_list, list_vtable_rva, list_required_size) ||
+        !stock_widget_view(received_list).parent(list_parent) || list_parent != page) {
+        received_list = 0;
+        return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool resolve_postbox_page(
     std::uintptr_t base,
     std::uintptr_t& root,
@@ -99,15 +122,12 @@ LONG applied_reset_epoch = 0;
     page = 0;
     received_list = 0;
     std::uintptr_t page_parent = 0;
-    std::uintptr_t list_parent = 0;
     if (!read_pointer(base + root_global_rva, root) ||
         !exact_widget(base, root, root_vtable_rva, root_required_size) ||
         !read_pointer(root + postbox_page_offset, page) ||
         !exact_widget(base, page, page_vtable_rva, page_required_size) ||
         !stock_widget_view(page).parent(page_parent) || page_parent != root ||
-        !read_pointer(page + received_list_offset, received_list) ||
-        !exact_widget(base, received_list, list_vtable_rva, list_required_size) ||
-        !stock_widget_view(received_list).parent(list_parent) || list_parent != page) {
+        !resolve_received_list_from_page(base, page, received_list)) {
         root = 0;
         page = 0;
         received_list = 0;
@@ -188,12 +208,14 @@ void local_delete_action(std::uint32_t action, std::uint32_t) noexcept {
     std::uintptr_t page = 0;
     std::uintptr_t received_list = 0;
     bool root_visible = false;
+    bool page_visible = false;
     bool list_visible = false;
     const native_widget_node& button = controls.nodes[0];
     if (base == 0 || !resolve_postbox_page(base, root, page, received_list) ||
         page != controls.parent_lease || button.object == 0 || button.parent != page ||
         button.action.action != delete_all_action ||
         !stock_widget_view(root).visible(root_visible) || !root_visible ||
+        !stock_widget_view(page).visible(page_visible) || !page_visible ||
         !stock_widget_view(received_list).visible(list_visible) || !list_visible ||
         !stock_widget_view(button.object).live(true)) {
         return;
@@ -267,7 +289,8 @@ void process_delete_batch(ULONGLONG now) noexcept {
     bool visible) noexcept {
     stock_widget_border list_bounds{};
     if (!stock_widget_view(received_list).border(list_bounds) ||
-        list_bounds.width() < button_width || list_bounds.top < button_height + button_gap) {
+        list_bounds.width() < button_width + header_right_padding ||
+        list_bounds.top < button_height + header_bottom_gap) {
         return false;
     }
 
@@ -277,29 +300,28 @@ void process_delete_batch(ULONGLONG now) noexcept {
     bool enabled = false;
     switch (state) {
     case delete_state::armed:
-        (void)::sprintf_s(label, "Confirm delete (%lu)",
+        (void)::sprintf_s(label, "Confirm (%lu)",
             static_cast<unsigned long>(parcel_count));
         enabled = parcel_count != 0;
         break;
     case delete_state::deleting:
-        (void)::sprintf_s(label, "Deleting %lu / %lu...",
+        (void)::sprintf_s(label, "Deleting %lu/%lu",
             static_cast<unsigned long>(completed_count),
             static_cast<unsigned long>(target_count));
         break;
     case delete_state::completed:
-        (void)::strcpy_s(label, "All parcels deleted");
+        (void)::strcpy_s(label, "Deleted");
         break;
     case delete_state::failed:
-        (void)::strcpy_s(label, "Delete failed - retry");
+        (void)::strcpy_s(label, "Retry delete");
         enabled = parcel_count != 0;
         break;
     case delete_state::idle:
     default:
         if (parcel_count == 0) {
-            (void)::strcpy_s(label, "No received parcels");
+            (void)::strcpy_s(label, "Delete all");
         } else {
-            (void)::sprintf_s(label, "Delete all received (%lu)",
-                static_cast<unsigned long>(parcel_count));
+            (void)::strcpy_s(label, "Delete all");
             enabled = true;
         }
         break;
@@ -312,13 +334,13 @@ void process_delete_batch(ULONGLONG now) noexcept {
         (visible ? ui::wire::widget_visible : 0U) |
         (visible && enabled ? ui::wire::widget_enabled : 0U));
     record.rectangle = {
-        static_cast<std::int32_t>(list_bounds.right) - button_width,
-        static_cast<std::int32_t>(list_bounds.top) - button_height - button_gap,
+        static_cast<std::int32_t>(list_bounds.right) - header_right_padding - button_width,
+        static_cast<std::int32_t>(list_bounds.top) - button_height - header_bottom_gap,
         button_width,
         button_height,
     };
     record.action = delete_all_action;
-    record.visual_style = static_cast<std::uint32_t>(ui::button_skin::native_standard);
+    record.visual_style = static_cast<std::uint32_t>(ui::button_skin::postbox_header);
     set_record_text(record, label);
 
     return commit_tnt_tree_under(
@@ -332,12 +354,63 @@ void process_delete_batch(ULONGLONG now) noexcept {
         local_delete_action);
 }
 
+extern "C" void __stdcall arcane_initialize_postbox_page(
+    std::uintptr_t page) noexcept {
+    if (!feature_enabled(ipc::feature_id::postbox_bulk_delete) || page == 0) {
+        return;
+    }
+    const std::uintptr_t base =
+        reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    std::uintptr_t received_list = 0;
+    if (base != 0 && resolve_received_list_from_page(
+            base, page, received_list)) {
+        // The stock parent is still hidden at this point. Marking the child
+        // visible now makes it participate in the page's very first paint.
+        (void)render_button(page, received_list, true);
+    }
+}
+
+extern "C" __declspec(naked) void arcane_postbox_page_constructor_hook() {
+    __asm {
+        call dword ptr [arcane_postbox_page_constructor_original]
+        pushfd
+        pushad
+        push eax
+        call arcane_initialize_postbox_page
+        popad
+        popfd
+        ret
+    }
+}
+
 } // namespace
 
 bool initialize_postbox_bulk_delete() noexcept {
+    const LONG current = ::InterlockedCompareExchange(&constructor_hook_state, 1, 0);
+    if (current != 0) {
+        return current == 2;
+    }
+
     const std::uintptr_t base =
         reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
-    return base != 0 && static_contract_valid(base);
+    if (base == 0 || !static_contract_valid(base)) {
+        ::InterlockedExchange(&constructor_hook_state, 0);
+        return false;
+    }
+
+    hooking::relative_call_spec specification{};
+    specification.target = reinterpret_cast<std::byte*>(
+        base + page_constructor_callsite_rva);
+    specification.hook = arcane_postbox_page_constructor_hook;
+    specification.expected_original = base + page_constructor_rva;
+    specification.expected = page_constructor_callsite_signature;
+    if (!hooking::install_relative_call(
+            specification, arcane_postbox_page_constructor_original)) {
+        ::InterlockedExchange(&constructor_hook_state, 0);
+        return false;
+    }
+    ::InterlockedExchange(&constructor_hook_state, 2);
+    return true;
 }
 
 void observe_postbox_packet(std::string_view packet) noexcept {
@@ -370,17 +443,14 @@ void sync_postbox_bulk_delete_ui() noexcept {
     std::uintptr_t root = 0;
     std::uintptr_t page = 0;
     std::uintptr_t received_list = 0;
-    bool root_visible = false;
-    bool list_visible = false;
-    // This Delphi page leaves its inherited visible byte clear while it is
-    // active. The top-level root and Received list carry the reliable state.
-    if (base == 0 || !resolve_postbox_page(base, root, page, received_list) ||
-        !stock_widget_view(root).visible(root_visible) ||
-        !stock_widget_view(received_list).visible(list_visible) ||
-        !root_visible || !list_visible) {
+    if (base == 0 || !resolve_postbox_page(base, root, page, received_list)) {
         hide_controls();
         return;
     }
+    // Keep the child prepared while the stock Postbox page is hidden. Its
+    // parent controls actual painting, so this does not leak into other shop
+    // pages and removes the delayed insertion even if the page predates the
+    // constructor hook (for example, after a late feature handshake).
     if (!render_button(page, received_list, true)) {
         hide_controls();
     }

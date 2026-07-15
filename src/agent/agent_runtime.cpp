@@ -13,6 +13,7 @@
 #include "family_reward_hook.hpp"
 #include "feature_gate.hpp"
 #include "host_process.hpp"
+#include "inventory_search.hpp"
 #include "login_authorization_hook.hpp"
 #include "minimap_layout_hook.hpp"
 #include "motion_emotes.hpp"
@@ -266,6 +267,7 @@ DWORD agent_runtime::run() noexcept {
     reset_title_favorite();
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
+    reset_inventory_search();
     native_state_sampler_.reset();
     const client_verification client = verify_current_client();
     if (!client.valid) {
@@ -369,6 +371,9 @@ DWORD agent_runtime::run() noexcept {
     const std::array postbox_features{ipc::feature_id::postbox_bulk_delete};
     record_optional_hook(
         "feature.postbox-bulk-delete", initialize_postbox_bulk_delete(), postbox_features);
+    const std::array inventory_search_features{ipc::feature_id::inventory_search};
+    record_optional_hook(
+        "feature.inventory-search", initialize_inventory_search(), inventory_search_features);
 
     set_state(runtime_state::active);
     record_startup_stage("agent.active", true, ERROR_SUCCESS);
@@ -456,6 +461,7 @@ DWORD agent_runtime::run() noexcept {
     reset_title_favorite();
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
+    reset_inventory_search();
     ui_renderer().reset();
     if (state() == runtime_state::stopping) {
         set_state(runtime_state::stopped);

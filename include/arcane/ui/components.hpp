@@ -64,6 +64,7 @@ enum class button_skin : std::uint32_t {
     upgrade_booster_disabled = 12,
     title_favorite_unchecked = 13,
     title_favorite_checked = 14,
+    postbox_header = 15,
 };
 
 struct label_style final {
