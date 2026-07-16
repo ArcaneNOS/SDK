@@ -615,8 +615,9 @@ bool close_map_drop_browser() noexcept {
         return false;
     }
     visible = false;
-    if (root_lease != 0) {
-        (void)stock_widget_view(root_lease).set_visible(false);
+    const std::uintptr_t window = nodes[0].object;
+    if (window != 0) {
+        (void)stock_widget_view(window).set_visible(false);
     }
     return true;
 }

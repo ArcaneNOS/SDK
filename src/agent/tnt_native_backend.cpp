@@ -727,6 +727,11 @@ extern "C" __declspec(naked) void generic_ui_action_handler() {
             break;
         case ui::widget_kind::icon_slot: {
             if (content_changed) {
+                const bool visible =
+                    (record.flags & ui::wire::widget_visible) != 0;
+                if (!visible && record.resource_id == 0) {
+                    break;
+                }
                 const auto content_kind = static_cast<ui::slot_content_kind>(
                     record.visual_style);
                 bool configured = false;

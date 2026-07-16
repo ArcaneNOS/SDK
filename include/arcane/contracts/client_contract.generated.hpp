@@ -31,7 +31,7 @@ struct offset_contract final {
 
 inline constexpr std::string_view executable_name = "Arcane.exe";
 inline constexpr std::string_view file_version = "0.9.3.3252";
-inline constexpr std::string_view sha256_hex = "48792C528CD2473670858A7A121DC9C237A9E0DB96BC1CB5442C8DF46BE57302";
+inline constexpr std::string_view sha256_hex = "19BA79FB2ECA94A58CE4535211CCBCAD6B7334DF1C2D094360B6B54CC49F4F23";
 inline constexpr std::uint64_t disk_size = 4073984ULL;
 inline constexpr std::uint32_t preferred_base = 0x00400000U;
 

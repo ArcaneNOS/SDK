@@ -60,7 +60,8 @@ LRESULT CALLBACK message_filter(int code, WPARAM parameter, LPARAM message_point
             handle_inventory_search_message(*message);
         const bool community_reward_mouse = parameter == PM_REMOVE &&
             ui_renderer().handle_community_reward_message(*message);
-        const bool escape_closed_overlay = parameter == PM_REMOVE &&
+        const bool escape_closed_overlay = !map_drop_input && !inventory_search_input &&
+            parameter == PM_REMOVE &&
             (message->message == WM_KEYDOWN || message->message == WM_SYSKEYDOWN) &&
             message->wParam == VK_ESCAPE && ui_renderer().close_topmost_window();
         if (map_drop_input || inventory_search_input || community_reward_mouse || escape_closed_overlay ||
