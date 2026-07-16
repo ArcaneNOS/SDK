@@ -11,6 +11,11 @@ namespace arcane::agent {
     std::uint32_t item_vnum,
     std::uint32_t amount) noexcept;
 
+[[nodiscard]] bool resolve_tnt_item_name_from_data(
+    std::uintptr_t item_data,
+    char* output,
+    std::size_t output_capacity) noexcept;
+
 [[nodiscard]] bool resolve_tnt_item_name(
     std::uintptr_t base,
     std::uint32_t item_vnum,

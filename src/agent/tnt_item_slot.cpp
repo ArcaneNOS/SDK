@@ -127,20 +127,18 @@ bool configure_tnt_item_slot(
     }
 }
 
-bool resolve_tnt_item_name(
-    std::uintptr_t base,
-    std::uint32_t item_vnum,
+bool resolve_tnt_item_name_from_data(
+    std::uintptr_t item_data,
     char* output,
     std::size_t output_capacity) noexcept {
     using namespace contracts::tnt;
-    if (output == nullptr || output_capacity < 2U ||
+    if (item_data == 0 || output == nullptr || output_capacity < 2U ||
         output_capacity > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         return false;
     }
     output[0] = '\0';
-    std::uintptr_t item_data = 0;
     std::uintptr_t name_pointer = 0;
-    if (!lookup_item_data(base, item_vnum, item_data) ||
+    if (!native_memory::has_access(item_data, item_data_required_size, false) ||
         !native_memory::read_pointer(item_data + item_name_offset, name_pointer) ||
         name_pointer == 0) {
         return false;
@@ -170,6 +168,24 @@ bool resolve_tnt_item_name(
     }
     output[0] = '\0';
     return false;
+}
+
+bool resolve_tnt_item_name(
+    std::uintptr_t base,
+    std::uint32_t item_vnum,
+    char* output,
+    std::size_t output_capacity) noexcept {
+    if (output == nullptr || output_capacity < 2U ||
+        output_capacity > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    output[0] = '\0';
+    std::uintptr_t item_data = 0;
+    if (!lookup_item_data(base, item_vnum, item_data)) {
+        return false;
+    }
+    return resolve_tnt_item_name_from_data(
+        item_data, output, output_capacity);
 }
 
 bool configure_tnt_buff_slot(

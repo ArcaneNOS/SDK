@@ -106,8 +106,8 @@ inline constexpr std::uint32_t item_slot_auxiliary_offset = 0x4AU;
 inline constexpr std::uint32_t item_type_offset = 0x5CU;
 inline constexpr std::uint32_t item_slot_amount_offset = 0x20U;
 inline constexpr std::uint8_t item_slot_kind = 0x0DU;
-// FUN_005d25b4 assigns the localized Delphi UnicodeString at item-data +0x38
-// into stock item-name labels.
+// FUN_005d25b4 assigns the localized name pointer at item-data +0x38 into
+// stock item-name labels. It is independent from the item description field.
 inline constexpr std::uint32_t item_name_offset = 0x38U;
 
 // Buff-card slot path verified from FUN_0073ee58, FUN_0073ef5c and

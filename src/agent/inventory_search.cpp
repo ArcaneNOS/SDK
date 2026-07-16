@@ -163,12 +163,11 @@ void restore_filtered_slots() noexcept {
     match_count = 0;
 }
 
-[[nodiscard]] bool read_item_vnum(
+[[nodiscard]] bool read_item_data(
     std::uintptr_t slot,
-    std::uint16_t& vnum) noexcept {
-    vnum = 0;
+    std::uintptr_t& item_data) noexcept {
+    item_data = 0;
     std::uintptr_t slot_data = 0;
-    std::uintptr_t item_data = 0;
     if (!read_pointer(slot + slot_data_offset, slot_data) ||
         !native_memory::has_access(slot_data, slot_data_required_size, false) ||
         !read_pointer(slot_data + slot_item_data_offset, item_data) ||
@@ -182,7 +181,8 @@ void restore_filtered_slots() noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    vnum = static_cast<std::uint16_t>(packed_vnum & 0xFFFFU);
+    const std::uint16_t vnum =
+        static_cast<std::uint16_t>(packed_vnum & 0xFFFFU);
     return vnum != 0U && vnum != 0xFFFFU;
 }
 
@@ -194,15 +194,17 @@ void lower_in_place(char* value, std::size_t length) noexcept {
 }
 
 [[nodiscard]] bool item_matches(
-    std::uintptr_t base,
     std::uintptr_t slot) noexcept {
-    std::uint16_t vnum = 0;
+    std::uintptr_t item_data = 0;
     std::array<char, 160> item_name{};
     std::array<char, query_capacity> folded_query = query;
-    if (!read_item_vnum(slot, vnum) ||
-        !resolve_tnt_item_name(base, vnum, item_name.data(), item_name.size())) {
+    if (!read_item_data(slot, item_data) ||
+        !resolve_tnt_item_name_from_data(
+            item_data, item_name.data(), item_name.size())) {
         return false;
     }
+    // Search only the stock localized item-name pointer at item-data +0x38.
+    // No description field participates in the match.
     const std::size_t name_length = ::strnlen_s(item_name.data(), item_name.size());
     if (name_length == 0 || name_length >= item_name.size()) {
         return false;
@@ -228,7 +230,7 @@ void apply_filter(
     for (std::size_t index = 0; index < slot_count; ++index) {
         const std::uintptr_t widget = slots[index];
         const filtered_slot baseline = baseline_for(widget);
-        const bool matches_query = item_matches(base, widget);
+        const bool matches_query = item_matches(widget);
         next[next_count++] = baseline;
         matches += matches_query ? 1U : 0U;
         (void)stock_widget_view(widget).set_visible(
