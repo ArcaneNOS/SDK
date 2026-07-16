@@ -167,16 +167,18 @@ void restore_filtered_slots() noexcept {
     std::uintptr_t slot,
     std::uint16_t& vnum) noexcept {
     vnum = 0;
-    std::uintptr_t item_instance = 0;
-    if (!read_pointer(slot + item_instance_offset, item_instance) ||
-        !native_memory::has_access(
-            item_instance, item_instance_required_size, false)) {
+    std::uintptr_t slot_data = 0;
+    std::uintptr_t item_data = 0;
+    if (!read_pointer(slot + slot_data_offset, slot_data) ||
+        !native_memory::has_access(slot_data, slot_data_required_size, false) ||
+        !read_pointer(slot_data + slot_item_data_offset, item_data) ||
+        !native_memory::has_access(item_data, item_data_required_size, false)) {
         return false;
     }
     std::uint32_t packed_vnum = 0;
     __try {
         packed_vnum = *reinterpret_cast<const std::uint32_t*>(
-            item_instance + item_vnum_offset);
+            item_data + item_vnum_offset);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
