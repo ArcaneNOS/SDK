@@ -8,6 +8,7 @@
 
 #include "client_verifier.hpp"
 #include "battle_pass_override.hpp"
+#include "client_lifetime_pipe.hpp"
 #include "client_packet_sender.hpp"
 #include "companion_skill_bar.hpp"
 #include "connection_close_hook.hpp"
@@ -263,6 +264,13 @@ DWORD WINAPI agent_runtime::command_thread_entry(void* opaque) noexcept {
 DWORD agent_runtime::run() noexcept {
     initialize_startup_diagnostics(module_);
     record_startup_stage("agent.begin", true, ERROR_SUCCESS);
+    const client_lifetime_pipe_result lifetime_pipe =
+        connect_client_lifetime_pipe(stop_event_.get());
+    if (lifetime_pipe.status != client_lifetime_pipe_status::not_configured) {
+        const bool connected = lifetime_pipe.status == client_lifetime_pipe_status::connected ||
+            lifetime_pipe.status == client_lifetime_pipe_status::already_connected;
+        record_startup_stage("launcher-lifetime-pipe", connected, lifetime_pipe.error);
+    }
     reset_feature_gates();
     reset_state_snapshots();
     reset_companion_skill_bar();

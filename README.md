@@ -76,6 +76,12 @@ beside the SDK binaries:
 Keep the log and its matching dump when reporting a crash. Hook or pattern
 validation failures that are rejected safely remain in `arcane-sdk-startup.log`.
 
+When the launcher provides `ARCANE_CLIENT_LIFETIME_PIPE_NAME`, the injected
+agent connects to that named pipe during startup and retains the handle for the
+Arcane process lifetime. This keeps launcher process tracking, tray behavior,
+and update finalization synchronized with the actual game lifetime.
+
+
 
 ## Focused tests
 

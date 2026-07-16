@@ -57,6 +57,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/agent_runtime.cpp
         src/agent/ancelloan_skill_bar.cpp
         src/agent/battle_pass_override.cpp
+        src/agent/client_lifetime_pipe.cpp
         src/agent/client_packet_sender.cpp
         src/agent/client_verifier.cpp
         src/agent/companion_skill_bar.cpp
@@ -168,6 +169,17 @@ if(ARCANE_BUILD_FOCUSED_TESTS)
     target_link_libraries(arcane_sdk_contract_tests PRIVATE arcane_common bcrypt)
     target_compile_options(arcane_sdk_contract_tests PRIVATE /EHsc)
     arcane_harden_target(arcane_sdk_contract_tests)
+
+    add_executable(arcane_sdk_lifetime_pipe_tests
+        tests/client_lifetime_pipe_tests.cpp
+        src/agent/client_lifetime_pipe.cpp
+    )
+    target_include_directories(arcane_sdk_lifetime_pipe_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/agent"
+    )
+    target_link_libraries(arcane_sdk_lifetime_pipe_tests PRIVATE arcane_common)
+    target_compile_options(arcane_sdk_lifetime_pipe_tests PRIVATE /EHsc)
+    arcane_harden_target(arcane_sdk_lifetime_pipe_tests)
 
     add_executable(arcane_sdk_packet_feature_tests
         tests/server_packet_features_tests.cpp
