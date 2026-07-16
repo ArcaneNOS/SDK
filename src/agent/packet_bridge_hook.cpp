@@ -15,6 +15,7 @@
 #include "ancelloan_skill_bar.hpp"
 #include "companion_skill_bar.hpp"
 #include "hooking/inline_detour.hpp"
+#include "map_drop_browser.hpp"
 #include "postbox_bulk_delete.hpp"
 
 namespace arcane::agent {
@@ -71,6 +72,8 @@ extern "C" void __cdecl arcane_capture_packet_event(int sent, const char* packet
             observe_ancelloan_skill_bar_packet(
                 std::string_view(copy.data(), length));
             observe_companion_skill_bar_packet(
+                std::string_view(copy.data(), length));
+            observe_map_drop_browser_packet(
                 std::string_view(copy.data(), length));
             observe_postbox_packet(std::string_view(copy.data(), length));
         }

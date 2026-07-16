@@ -71,6 +71,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/login_attestation.cpp
         src/agent/login_authorization_hook.cpp
         src/agent/login_packet_rewriter.cpp
+        src/agent/map_drop_browser.cpp
         src/agent/minimap_layout_hook.cpp
         src/agent/motion_emotes.cpp
         src/agent/native_memory.cpp

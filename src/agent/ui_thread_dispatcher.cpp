@@ -6,6 +6,7 @@
 #include "agent_runtime.hpp"
 #include "companion_skill_bar.hpp"
 #include "inventory_search.hpp"
+#include "map_drop_browser.hpp"
 #include "motion_emotes.hpp"
 #include "native_ui_renderer.hpp"
 #include "postbox_bulk_delete.hpp"
@@ -48,10 +49,13 @@ LRESULT CALLBACK message_filter(int code, WPARAM parameter, LPARAM message_point
             sync_upgrade_booster_ui();
             sync_postbox_bulk_delete_ui();
             sync_inventory_search_ui();
+            sync_map_drop_browser_ui();
             ui_renderer().reconcile_hud_visibility();
             next_stock_widget_reconcile = now + 100U;
         }
         auto* message = reinterpret_cast<MSG*>(message_pointer);
+        const bool map_drop_input = parameter == PM_REMOVE &&
+            handle_map_drop_browser_message(*message);
         const bool inventory_search_input = parameter == PM_REMOVE &&
             handle_inventory_search_message(*message);
         const bool community_reward_mouse = parameter == PM_REMOVE &&
@@ -59,7 +63,7 @@ LRESULT CALLBACK message_filter(int code, WPARAM parameter, LPARAM message_point
         const bool escape_closed_overlay = parameter == PM_REMOVE &&
             (message->message == WM_KEYDOWN || message->message == WM_SYSKEYDOWN) &&
             message->wParam == VK_ESCAPE && ui_renderer().close_topmost_window();
-        if (inventory_search_input || community_reward_mouse || escape_closed_overlay ||
+        if (map_drop_input || inventory_search_input || community_reward_mouse || escape_closed_overlay ||
             handle_motion_emote_message(*message)) {
             message->message = WM_NULL;
             message->wParam = 0;
@@ -115,6 +119,7 @@ void uninstall_ui_thread_dispatcher() noexcept {
     message_hook = nullptr;
     ui_thread_id = 0;
     next_stock_widget_reconcile = 0;
+    shutdown_map_drop_browser();
     ::InterlockedExchange(&dispatcher_state, 0);
 }
 
