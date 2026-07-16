@@ -14,6 +14,7 @@ string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
 option(ARCANE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(ARCANE_BUILD_FOCUSED_TESTS "Build focused SDK contract tests" OFF)
+option(ARCANE_BUILD_CRASH_DIAGNOSTICS_TEST "Build the focused crash diagnostics runtime test" OFF)
 
 add_library(arcane_common INTERFACE)
 target_include_directories(arcane_common INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -51,6 +52,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     arcane_harden_target(arcane_sdk_loader)
 
     add_library(arcane_sdk_agent SHARED
+        src/common/crash_diagnostics.cpp
         src/agent/agent_exports.cpp
         src/agent/agent_runtime.cpp
         src/agent/ancelloan_skill_bar.cpp
@@ -113,12 +115,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/agent.def
     )
     target_include_directories(arcane_sdk_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/agent")
-    target_link_libraries(arcane_sdk_agent PRIVATE arcane_common bcrypt oleaut32 ws2_32)
+    target_link_libraries(arcane_sdk_agent PRIVATE arcane_common bcrypt dbghelp oleaut32 ws2_32)
     target_compile_options(arcane_sdk_agent PRIVATE /GR- /EHs-c- /wd4324)
     set_target_properties(arcane_sdk_agent PROPERTIES OUTPUT_NAME "arcane_sdk_dll")
     arcane_harden_target(arcane_sdk_agent)
 else()
     add_executable(arcane_sdk_host
+        src/common/crash_diagnostics.cpp
         src/host/main.cpp
         src/host/command_line.cpp
         src/host/feature_registry.cpp
@@ -140,10 +143,19 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/host/features"
     )
-    target_link_libraries(arcane_sdk_host PRIVATE arcane_common advapi32)
+    target_link_libraries(arcane_sdk_host PRIVATE arcane_common advapi32 dbghelp)
     target_compile_options(arcane_sdk_host PRIVATE /EHsc)
     set_target_properties(arcane_sdk_host PROPERTIES OUTPUT_NAME "arcane-sdk-host")
     arcane_harden_target(arcane_sdk_host)
+endif()
+if(ARCANE_BUILD_CRASH_DIAGNOSTICS_TEST)
+    add_executable(arcane_sdk_crash_diagnostics_test
+        tests/crash_diagnostics_tests.cpp
+        src/common/crash_diagnostics.cpp
+    )
+    target_link_libraries(arcane_sdk_crash_diagnostics_test PRIVATE arcane_common dbghelp)
+    target_compile_options(arcane_sdk_crash_diagnostics_test PRIVATE /EHsc)
+    arcane_harden_target(arcane_sdk_crash_diagnostics_test)
 endif()
 
 if(ARCANE_BUILD_FOCUSED_TESTS)
@@ -236,6 +248,7 @@ if(ARCANE_BUILD_FOCUSED_TESTS)
 
     add_executable(arcane_sdk_exact_patch_tests
         tests/exact_byte_patch_tests.cpp
+        src/common/crash_diagnostics.cpp
         src/agent/hooking/exact_byte_patch.cpp
         src/agent/hooking/thread_freezer.cpp
         src/agent/startup_diagnostics.cpp
@@ -243,7 +256,7 @@ if(ARCANE_BUILD_FOCUSED_TESTS)
     target_include_directories(arcane_sdk_exact_patch_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/agent"
     )
-    target_link_libraries(arcane_sdk_exact_patch_tests PRIVATE arcane_common)
+    target_link_libraries(arcane_sdk_exact_patch_tests PRIVATE arcane_common dbghelp)
     target_compile_options(arcane_sdk_exact_patch_tests PRIVATE /EHsc)
     arcane_harden_target(arcane_sdk_exact_patch_tests)
 

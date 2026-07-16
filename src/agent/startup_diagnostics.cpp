@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cwchar>
 
+#include <arcane/diagnostics/crash_diagnostics.hpp>
+
 namespace arcane::agent {
 namespace {
 
@@ -50,6 +52,7 @@ void initialize_startup_diagnostics(HMODULE module) noexcept {
 }
 
 void record_startup_stage(const char* stage, bool success, DWORD error) noexcept {
+    diagnostics::record_crash_breadcrumb(stage);
     if (diagnostic_path[0] == L'\0' || stage == nullptr) {
         return;
     }

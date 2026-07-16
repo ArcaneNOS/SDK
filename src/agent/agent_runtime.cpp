@@ -4,6 +4,8 @@
 #include <cstring>
 #include <span>
 
+#include <arcane/diagnostics/crash_diagnostics.hpp>
+
 #include "client_verifier.hpp"
 #include "battle_pass_override.hpp"
 #include "client_packet_sender.hpp"
@@ -223,10 +225,12 @@ bool agent_runtime::queue_packet(const char* data, std::size_t size) noexcept {
 }
 
 DWORD WINAPI agent_runtime::thread_entry(void* context) noexcept {
+    diagnostics::prepare_crash_reporting_for_current_thread();
     return static_cast<agent_runtime*>(context)->run();
 }
 
 DWORD WINAPI agent_runtime::command_thread_entry(void* opaque) noexcept {
+    diagnostics::prepare_crash_reporting_for_current_thread();
     auto* context = static_cast<command_reader_context*>(opaque);
     if (context == nullptr || context->runtime == nullptr || context->channel == nullptr ||
         context->stop_event == nullptr || context->status == nullptr) {

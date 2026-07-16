@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <arcane/contracts/client_contract.generated.hpp>
+#include <arcane/diagnostics/crash_diagnostics.hpp>
+
 #include "agent_runtime.hpp"
 
 namespace {
@@ -12,7 +15,12 @@ HMODULE agent_module = nullptr;
 } // namespace
 
 extern "C" __declspec(dllexport) int __cdecl arcane_agent_start(HMODULE module) {
-    return arcane::agent::runtime().start(module != nullptr ? module : agent_module) ? 1 : 0;
+    HMODULE resolved_module = module != nullptr ? module : agent_module;
+    (void)arcane::diagnostics::initialize_crash_diagnostics(
+        resolved_module,
+        "agent",
+        arcane::contracts::sha256_hex.data());
+    return arcane::agent::runtime().start(resolved_module) ? 1 : 0;
 }
 extern "C" __declspec(dllexport) void __cdecl arcane_agent_stop() {
     arcane::agent::runtime().stop();

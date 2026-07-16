@@ -63,6 +63,19 @@ The deployment waits for the client and host to exit, verifies the target
 client fingerprint, copies each artifact atomically to `C:\ArcaneLocalhost`,
 and verifies destination hashes. Both source and target directories can be
 overridden through script parameters.
+## Crash diagnostics
+
+Fatal failures in either the injected agent or the SDK host create two files
+beside the SDK binaries:
+
+- `arcane-sdk-crash.log`: readable exception, module/offset, memory-access,
+  register, stack-candidate, client-fingerprint, and last-stage information.
+- `arcane-sdk-crash-<timestamp>-p<pid>-t<tid>.dmp`: a Windows minidump for
+  WinDbg or Visual Studio.
+
+Keep the log and its matching dump when reporting a crash. Hook or pattern
+validation failures that are rejected safely remain in `arcane-sdk-startup.log`.
+
 
 ## Focused tests
 
