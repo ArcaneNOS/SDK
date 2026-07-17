@@ -37,7 +37,9 @@ int main() {
     using arcane::agent::upgrade_packet_rewriter;
     expect_rewrite("up_gr 9 1 42", true, "up_gr 9 1 42 0 0 0 1");
     expect_rewrite(
-        "up_gr 43 3 7\x0B", true, "up_gr 43 3 7\x0B" "0 0 0 1");
+        "up_gr 43 3 7\x0B", true, "up_gr 43 3 7 0 0 0 1\x0B");
+    expect_rewrite(
+        "up_gr 1 0 42\x0B", false, "up_gr 1 0 42 0 0 0 0\x0B");
     expect_rewrite("up_gr 25 0 62 1 0", false, "up_gr 25 0 62 1 0 0 0");
     expect_rewrite(
         "up_gr 20 3 7 1 88 99 0 123",

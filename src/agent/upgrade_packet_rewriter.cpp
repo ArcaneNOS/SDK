@@ -127,6 +127,13 @@ bool upgrade_packet_rewriter::rewrite(
         output.changed = true;
         return true;
     }
+    std::size_t suffix_begin = output.size;
+    while (suffix_begin != 0U && separator(output.bytes[suffix_begin - 1U])) {
+        --suffix_begin;
+    }
+    const std::string_view suffix = packet.substr(suffix_begin);
+    output.size = suffix_begin;
+    output.bytes[output.size] = '\0';
     while (count <= booster_token_index) {
         if (output.size == 0 || !separator(output.bytes[output.size - 1U])) {
             if (!append(output, ' ')) {
@@ -140,6 +147,12 @@ bool upgrade_packet_rewriter::rewrite(
             return false;
         }
         ++count;
+    }
+    for (const char value : suffix) {
+        if (!append(output, value)) {
+            output = {};
+            return false;
+        }
     }
     output.changed = true;
     return true;
