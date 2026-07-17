@@ -452,7 +452,7 @@ void reflow_card_controls(std::uintptr_t widget) noexcept {
     if (!stock_widget_view(widget).border(border)) {
         return false;
     }
-    constexpr std::int32_t height = 385;
+    const std::int32_t height = kind == 1 ? 405 : 385;
     if (kind == 2) {
         const std::int32_t right = static_cast<std::int32_t>(border.left) + 380;
         if (right < std::numeric_limits<std::int16_t>::min() ||
@@ -582,7 +582,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
 
     const stock_widget_border button_bounds = kind == 2
         ? stock_widget_border{128, 342, 252, 375}
-        : stock_widget_border{145, 341, 269, 374};
+        : stock_widget_border{145, 361, 269, 394};
     set_child_bounds(widget,
         kind == 2 ? card_stock_button_offset : equipment_stock_button_offset,
         button_bounds);
