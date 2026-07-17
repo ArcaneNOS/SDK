@@ -76,9 +76,9 @@ alignas(4) volatile LONG fps_patch_owned = 0;
     if (enabled) {
         const LONG current = ::InterlockedCompareExchange(
             timer,
-            contracts::fps_timing::unlocked_value_ms,
-            contracts::fps_timing::unlocked_value_ms);
-        if (current == contracts::fps_timing::unlocked_value_ms) {
+            contracts::fps_timing::high_fps_value_ms,
+            contracts::fps_timing::high_fps_value_ms);
+        if (current == contracts::fps_timing::high_fps_value_ms) {
             return true;
         }
         if (!stock_fps_value(current)) {
@@ -87,7 +87,7 @@ alignas(4) volatile LONG fps_patch_owned = 0;
         ::InterlockedExchange(&fps_original_value, current);
         if (::InterlockedCompareExchange(
                 timer,
-                contracts::fps_timing::unlocked_value_ms,
+                contracts::fps_timing::high_fps_value_ms,
                 current) != current) {
             return false;
         }
@@ -105,8 +105,8 @@ alignas(4) volatile LONG fps_patch_owned = 0;
     const LONG previous = ::InterlockedCompareExchange(
         timer,
         original,
-        contracts::fps_timing::unlocked_value_ms);
-    if (previous != contracts::fps_timing::unlocked_value_ms &&
+        contracts::fps_timing::high_fps_value_ms);
+    if (previous != contracts::fps_timing::high_fps_value_ms &&
         !stock_fps_value(previous)) {
         return false;
     }
