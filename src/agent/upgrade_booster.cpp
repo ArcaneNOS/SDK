@@ -81,6 +81,7 @@ struct selected_upgrade final {
     std::uint32_t upgrade_type = 0;
     std::uint32_t identity = 0;
     std::uint8_t level = 0;
+    bool has_selection = false;
     bool busy = true;
     const booster_material* material = nullptr;
 };
@@ -370,6 +371,7 @@ extern "C" __declspec(naked) void arcane_upgrade_packet_send_hook() {
         !native_memory::has_access(selected_state, 0x40U, true)) {
         return true;
     }
+    output.has_selection = true;
     std::uint32_t identity_a = 0;
     std::uint32_t identity_b = 0;
     std::uint32_t identity_c = 0;
@@ -509,7 +511,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     const bool available = selected.material != nullptr;
     const bool enabled = ::InterlockedCompareExchange(&booster_enabled, 0, 0) != 0;
     const bool interactive = available && !selected.busy;
-    const bool show_optional = kind == 2 || available;
+    const bool show_optional = true;
     std::array<ui::wire::widget_record, embedded_node_capacity> records{};
     const ui::bounds panel_bounds = kind == 2
         ? ui::bounds{8, 258, 364, 75}
@@ -531,7 +533,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     if (available) {
         (void)::sprintf_s(detail, "%lu x %s",
             static_cast<unsigned long>(selected.material->amount), selected.material->name);
-    } else if (selected.level == 0) {
+    } else if (!selected.has_selection) {
         (void)::strcpy_s(detail, "Select an upgrade item");
     } else {
         (void)::strcpy_s(detail, kind == 2 ? "Available: +3 to +14" : "Available: +2 to +9");
@@ -546,7 +548,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     set_record_text(
         records[4],
         available ? "Success chance x1.30" :
-            selected.level == 0 ? "Optional material" : "No booster at this level");
+            !selected.has_selection ? "Optional material" : "No booster at this level");
     records[5] = make_record(6, 1, ui::widget_kind::text_button,
         {kind == 2 ? 280 : 287, 20, 80, 30}, show_optional, interactive);
     records[5].action = kind == 2 ? toggle_card_action : toggle_equipment_action;
