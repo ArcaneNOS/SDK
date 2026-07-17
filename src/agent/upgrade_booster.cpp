@@ -77,6 +77,24 @@ struct embedded_tree_state final {
     std::uintptr_t parent_lease = 0;
 };
 
+struct equipment_layout_state final {
+    std::uintptr_t widget = 0;
+    stock_widget_border window{};
+    stock_widget_border button{};
+    bool window_captured = false;
+    bool button_captured = false;
+    bool expanded = false;
+};
+
+struct bet_navigation_state final {
+    std::uintptr_t navigation = 0;
+    std::uintptr_t button = 0;
+    bool visible = false;
+    bool handling_click = false;
+    bool captured = false;
+    bool suppressed = false;
+};
+
 struct selected_upgrade final {
     std::uint32_t window_data = 0;
     std::uint32_t identity = 0;
@@ -102,9 +120,13 @@ alignas(4) volatile LONG active_widget_kind = 0;
 // All fields below are touched only by the stock UI thread.
 embedded_tree_state card_tree{};
 embedded_tree_state equipment_tree{};
+equipment_layout_state equipment_layout{};
+bet_navigation_state bet_navigation{};
 std::uint32_t selection_identity = 0;
 std::uint32_t selection_window_data = 0;
 std::uint8_t selection_level = 0;
+ULONGLONG scroll_selector_last_seen = 0;
+bool equipment_opened_from_scroll = false;
 
 template <typename T>
 [[nodiscard]] bool read_value(std::uintptr_t address, T& output) noexcept {
@@ -425,6 +447,60 @@ void set_child_bounds(
     }
 }
 
+[[nodiscard]] bool read_child_bounds(
+    std::uintptr_t widget,
+    std::uintptr_t offset,
+    stock_widget_border& output) noexcept {
+    output = {};
+    std::uintptr_t child = 0;
+    std::uintptr_t parent = 0;
+    return read_value(widget + offset, child) && child != 0 &&
+        stock_widget_view(child).parent(parent) && parent == widget &&
+        stock_widget_view(child).border(output);
+}
+
+void restore_equipment_layout() noexcept {
+    if (equipment_layout.widget == 0 || !equipment_layout.expanded) {
+        return;
+    }
+    const std::uintptr_t base =
+        reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    if (base != 0 && widget_kind(base, equipment_layout.widget) == 1) {
+        stock_widget_border current{};
+        if (equipment_layout.window_captured &&
+            stock_widget_view(equipment_layout.widget).border(current)) {
+            (void)tnt_native::set_bounds(
+                base,
+                equipment_layout.widget,
+                {
+                    current.left,
+                    current.top,
+                    equipment_layout.window.width(),
+                    equipment_layout.window.height(),
+                });
+        }
+        if (equipment_layout.button_captured) {
+            set_child_bounds(
+                equipment_layout.widget,
+                equipment_stock_button_offset,
+                equipment_layout.button);
+        }
+    }
+    equipment_layout.expanded = false;
+}
+
+void capture_equipment_layout(std::uintptr_t widget) noexcept {
+    restore_equipment_layout();
+    equipment_layout = {};
+    equipment_layout.widget = widget;
+    equipment_layout.window_captured =
+        stock_widget_view(widget).border(equipment_layout.window);
+    equipment_layout.button_captured = read_child_bounds(
+        widget,
+        equipment_stock_button_offset,
+        equipment_layout.button);
+}
+
 void reflow_card_controls(std::uintptr_t widget) noexcept {
     set_child_bounds(widget, 0xC8U, {7, 5, 337, 22});
     set_child_bounds(widget, 0xCCU, {339, 3, 359, 23});
@@ -449,36 +525,39 @@ void reflow_card_controls(std::uintptr_t widget) noexcept {
 
 [[nodiscard]] bool set_widget_height(
     std::uintptr_t widget,
-    int kind) noexcept {
-    stock_widget_border border{};
-    if (!stock_widget_view(widget).border(border)) {
+    int kind,
+    bool show_optional) noexcept {
+    stock_widget_border current{};
+    if (!stock_widget_view(widget).border(current)) {
         return false;
     }
-    const std::int32_t height = kind == 1 ? 420 : 385;
-    if (kind == 2) {
-        const std::int32_t right = static_cast<std::int32_t>(border.left) + 380;
-        if (right < std::numeric_limits<std::int16_t>::min() ||
-            right > std::numeric_limits<std::int16_t>::max()) {
-            return false;
-        }
-        border.right = static_cast<std::int16_t>(right);
-    }
-    const std::int32_t bottom = static_cast<std::int32_t>(border.top) + height;
-    if (bottom < std::numeric_limits<std::int16_t>::min() ||
-        bottom > std::numeric_limits<std::int16_t>::max()) {
+    const bool captured_equipment =
+        kind == 1 && equipment_layout.widget == widget &&
+        equipment_layout.window_captured;
+    const std::int32_t width = kind == 2
+        ? 380
+        : captured_equipment ? equipment_layout.window.width() : current.width();
+    const std::int32_t height = kind == 2
+        ? 385
+        : show_optional ? 420
+        : captured_equipment ? equipment_layout.window.height() : current.height();
+    if (width <= 0 || height <= 0) {
         return false;
     }
-    border.bottom = static_cast<std::int16_t>(bottom);
 
     // The form itself must go through the client's bounds setter. A raw write to
     // +0x10/+0x14 moves ordinary children, but leaves the window frame's cached
     // geometry at its stock size.
     const std::uintptr_t base =
         reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
-    return tnt_native::set_bounds(
+    const bool updated = tnt_native::set_bounds(
         base,
         widget,
-        {border.left, border.top, border.width(), border.height()});
+        {current.left, current.top, width, height});
+    if (kind == 1) {
+        equipment_layout.expanded = updated && show_optional;
+    }
+    return updated;
 }
 
 void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
@@ -513,7 +592,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     const bool available = selected.material != nullptr;
     const bool enabled = ::InterlockedCompareExchange(&booster_enabled, 0, 0) != 0;
     const bool interactive = available && !selected.busy;
-    const bool show_optional = true;
+    const bool show_optional = kind == 2 || available;
     std::array<ui::wire::widget_record, embedded_node_capacity> records{};
     const ui::bounds panel_bounds = kind == 2
         ? ui::bounds{8, 258, 364, 75}
@@ -582,12 +661,23 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
         return false;
     }
 
-    const stock_widget_border button_bounds = kind == 2
-        ? stock_widget_border{128, 342, 252, 375}
-        : stock_widget_border{145, 376, 269, 409};
-    set_child_bounds(widget,
-        kind == 2 ? card_stock_button_offset : equipment_stock_button_offset,
-        button_bounds);
+    if (kind == 2) {
+        set_child_bounds(
+            widget,
+            card_stock_button_offset,
+            {128, 342, 252, 375});
+    } else if (show_optional) {
+        set_child_bounds(
+            widget,
+            equipment_stock_button_offset,
+            {145, 376, 269, 409});
+    } else if (equipment_layout.widget == widget &&
+        equipment_layout.button_captured) {
+        set_child_bounds(
+            widget,
+            equipment_stock_button_offset,
+            equipment_layout.button);
+    }
     ::InterlockedExchange(&rendered_button_active, interactive ? 1 : 0);
     ::InterlockedExchange(&active_widget_kind, kind);
     return true;
@@ -617,8 +707,29 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
             (void)stock_widget_view(background).set_border({6, 28, 368, 248});
         }
     }
-    return set_widget_height(widget, kind) &&
+    const bool show_optional = kind == 2 || selected.material != nullptr;
+    return set_widget_height(widget, kind, show_optional) &&
         render_embedded_tree(widget, kind, selected);
+}
+
+[[nodiscard]] bool scroll_selector_visible(std::uintptr_t base) noexcept;
+void update_stock_bet_navigation(
+    std::uintptr_t base,
+    bool suppress) noexcept;
+
+extern "C" void __stdcall arcane_capture_equipment_upgrade_origin(
+    std::uintptr_t widget) noexcept {
+    if (!feature_enabled(ipc::feature_id::upgrade_booster)) {
+        return;
+    }
+    const std::uintptr_t base =
+        reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    equipment_opened_from_scroll =
+        base != 0 && widget_kind(base, widget) == 1 &&
+        scroll_selector_visible(base);
+    if (equipment_opened_from_scroll) {
+        scroll_selector_last_seen = ::GetTickCount64();
+    }
 }
 
 extern "C" void __stdcall arcane_sync_upgrade_widget_open(
@@ -628,6 +739,18 @@ extern "C" void __stdcall arcane_sync_upgrade_widget_open(
     }
     const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
     const int kind = base != 0 ? widget_kind(base, widget) : 0;
+    if (kind == 1) {
+        capture_equipment_layout(widget);
+        const ULONGLONG now = ::GetTickCount64();
+        const bool selector_was_recently_visible =
+            scroll_selector_last_seen != 0 &&
+            now - scroll_selector_last_seen <= 1500ULL;
+        equipment_opened_from_scroll =
+            equipment_opened_from_scroll || selector_was_recently_visible;
+        if (base != 0 && equipment_opened_from_scroll) {
+            update_stock_bet_navigation(base, true);
+        }
+    }
     if (kind != 0 && !sync_widget(widget, kind)) {
         ::InterlockedExchange(&rendered_button_active, 0);
     }
@@ -650,6 +773,13 @@ extern "C" __declspec(naked) void arcane_card_upgrade_open_hook() {
 
 extern "C" __declspec(naked) void arcane_equipment_upgrade_open_hook() {
     __asm {
+        pushad
+        pushfd
+        push eax
+        call arcane_capture_equipment_upgrade_origin
+        popfd
+        popad
+
         push eax
         call dword ptr [arcane_equipment_upgrade_open_original]
         pop eax
@@ -663,45 +793,95 @@ extern "C" __declspec(naked) void arcane_equipment_upgrade_open_hook() {
     }
 }
 
-void suppress_stock_bet_navigation(std::uintptr_t base) noexcept {
+[[nodiscard]] bool scroll_selector_visible(std::uintptr_t base) noexcept {
     std::uintptr_t selector = 0;
     bool selector_visible = false;
-    if (!native_memory::read_pointer(base + scroll_selector_global_rva, selector) ||
-        !valid_widget(
+    return native_memory::read_pointer(base + scroll_selector_global_rva, selector) &&
+        valid_widget(
             base,
             selector,
             scroll_selector_global_rva,
             scroll_selector_vtable_rva,
-            scroll_selector_required_size) ||
-        !stock_widget_view(selector).visible(selector_visible) || !selector_visible) {
-        return;
-    }
+            scroll_selector_required_size) &&
+        stock_widget_view(selector).visible(selector_visible) &&
+        selector_visible;
+}
 
-    std::uintptr_t navigation = 0;
-    if (!native_memory::read_pointer(base + navigation_global_rva, navigation) ||
+[[nodiscard]] bool find_stock_bet_navigation(
+    std::uintptr_t base,
+    std::uintptr_t& output_navigation,
+    std::uintptr_t& output_button) noexcept {
+    output_navigation = 0;
+    output_button = 0;
+    if (!native_memory::read_pointer(base + navigation_global_rva, output_navigation) ||
         !valid_widget(
             base,
-            navigation,
+            output_navigation,
             navigation_global_rva,
             navigation_vtable_rva,
             navigation_required_size)) {
-        return;
+        return false;
     }
     for (std::size_t index = 0; index < navigation_button_count; ++index) {
-        std::uintptr_t button = 0;
+        std::uintptr_t candidate = 0;
         std::uintptr_t parent = 0;
         std::uint32_t menu_id = 0;
-        const std::uintptr_t address = navigation + navigation_buttons_offset +
+        const std::uintptr_t address = output_navigation + navigation_buttons_offset +
             index * sizeof(std::uintptr_t);
-        if (!read_value(address, button) || button == 0 ||
-            !stock_widget_view(button).parent(parent) || parent != navigation ||
-            !read_value(button + navigation_menu_id_offset, menu_id) ||
+        if (!read_value(address, candidate) || candidate == 0 ||
+            !stock_widget_view(candidate).parent(parent) || parent != output_navigation ||
+            !read_value(candidate + navigation_menu_id_offset, menu_id) ||
             menu_id != navigation_bet_menu_id) {
             continue;
         }
+        output_button = candidate;
+        return true;
+    }
+    output_navigation = 0;
+    return false;
+}
+
+void restore_stock_bet_navigation() noexcept {
+    if (bet_navigation.captured && bet_navigation.suppressed &&
+        stock_widget_view(bet_navigation.button).live(true)) {
+        (void)stock_widget_view(bet_navigation.button).set_visible(
+            bet_navigation.visible);
+        (void)stock_widget_view(bet_navigation.button).set_handling_click(
+            bet_navigation.handling_click);
+    }
+    bet_navigation = {};
+}
+
+void update_stock_bet_navigation(
+    std::uintptr_t base,
+    bool suppress) noexcept {
+    std::uintptr_t navigation = 0;
+    std::uintptr_t button = 0;
+    if (!find_stock_bet_navigation(base, navigation, button)) {
+        if (!suppress) {
+            restore_stock_bet_navigation();
+        }
+        return;
+    }
+    if (bet_navigation.button != button ||
+        bet_navigation.navigation != navigation) {
+        restore_stock_bet_navigation();
+        bet_navigation.navigation = navigation;
+        bet_navigation.button = button;
+        bet_navigation.captured =
+            stock_widget_view(button).visible(bet_navigation.visible) &&
+            stock_widget_view(button).handling_click(
+                bet_navigation.handling_click);
+    }
+    if (!bet_navigation.captured) {
+        return;
+    }
+    if (suppress) {
         (void)stock_widget_view(button).set_visible(false);
         (void)stock_widget_view(button).set_handling_click(false);
-        return;
+        bet_navigation.suppressed = true;
+    } else {
+        restore_stock_bet_navigation();
     }
 }
 
@@ -799,6 +979,8 @@ bool install_upgrade_booster_hook() noexcept {
 
 void sync_upgrade_booster_ui() noexcept {
     if (!feature_enabled(ipc::feature_id::upgrade_booster)) {
+        restore_stock_bet_navigation();
+        restore_equipment_layout();
         ::InterlockedExchange(&rendered_button_active, 0);
         ::InterlockedExchange(&booster_enabled, 0);
         return;
@@ -807,7 +989,10 @@ void sync_upgrade_booster_ui() noexcept {
     if (base == 0) {
         return;
     }
-    suppress_stock_bet_navigation(base);
+    const bool selector_visible = scroll_selector_visible(base);
+    if (selector_visible) {
+        scroll_selector_last_seen = ::GetTickCount64();
+    }
     for (const auto [global_rva, kind] :
         std::array<std::pair<std::uint32_t, int>, 2>{
             std::pair{card_global_rva, 2}, std::pair{equipment_global_rva, 1}}) {
@@ -816,11 +1001,28 @@ void sync_upgrade_booster_ui() noexcept {
         if (native_memory::read_pointer(base + global_rva, widget) &&
             widget_kind(base, widget) == kind && stock_widget_view(widget).visible(visible) &&
             visible) {
+            if (kind == 1) {
+                std::uint32_t window_data = 0;
+                if (read_value(
+                        widget + equipment_window_data_offset,
+                        window_data) &&
+                    window_data != 0) {
+                    equipment_opened_from_scroll = true;
+                }
+            }
+            update_stock_bet_navigation(
+                base,
+                selector_visible || (kind == 1 && equipment_opened_from_scroll));
             if (!sync_widget(widget, kind)) {
                 ::InterlockedExchange(&rendered_button_active, 0);
             }
             return;
         }
+    }
+    update_stock_bet_navigation(base, selector_visible);
+    if (!selector_visible) {
+        equipment_opened_from_scroll = false;
+        restore_equipment_layout();
     }
     ::InterlockedExchange(&rendered_button_active, 0);
     ::InterlockedExchange(&booster_enabled, 0);
@@ -836,6 +1038,10 @@ void reset_upgrade_booster() noexcept {
     selection_identity = 0;
     selection_window_data = 0;
     selection_level = 0;
+    equipment_layout = {};
+    bet_navigation = {};
+    scroll_selector_last_seen = 0;
+    equipment_opened_from_scroll = false;
 }
 
 void notify_upgrade_booster_connection_closed() noexcept {
