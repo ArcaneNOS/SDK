@@ -452,7 +452,7 @@ void reflow_card_controls(std::uintptr_t widget) noexcept {
     if (!stock_widget_view(widget).border(border)) {
         return false;
     }
-    const std::int32_t height = kind == 1 ? 405 : 385;
+    const std::int32_t height = kind == 1 ? 420 : 385;
     if (kind == 2) {
         const std::int32_t right = static_cast<std::int32_t>(border.left) + 380;
         if (right < std::numeric_limits<std::int16_t>::min() ||
@@ -515,7 +515,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     std::array<ui::wire::widget_record, embedded_node_capacity> records{};
     const ui::bounds panel_bounds = kind == 2
         ? ui::bounds{8, 258, 364, 75}
-        : ui::bounds{17, 258, 377, 72};
+        : ui::bounds{17, 273, 377, 72};
     records[0] = make_record(
         1, 0, ui::widget_kind::panel, panel_bounds, show_optional, show_optional);
     records[0].visual_style = static_cast<std::uint32_t>(ui::panel_skin::body);
@@ -582,7 +582,7 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
 
     const stock_widget_border button_bounds = kind == 2
         ? stock_widget_border{128, 342, 252, 375}
-        : stock_widget_border{145, 361, 269, 394};
+        : stock_widget_border{145, 376, 269, 409};
     set_child_bounds(widget,
         kind == 2 ? card_stock_button_offset : equipment_stock_button_offset,
         button_bounds);
