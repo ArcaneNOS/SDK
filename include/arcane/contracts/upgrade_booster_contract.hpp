@@ -20,7 +20,8 @@ inline constexpr std::uint32_t card_busy_offset = 0x12DU;
 inline constexpr std::uint32_t equipment_global_rva = 0x0051DE58U;
 inline constexpr std::uint32_t equipment_vtable_rva = 0x0028D410U;
 inline constexpr std::size_t equipment_required_size = 0x22CU;
-inline constexpr std::uint32_t equipment_type_offset = 0x64U;
+// Absolute wopen data argument. This is not the outgoing up_gr packet type.
+inline constexpr std::uint32_t equipment_window_data_offset = 0x64U;
 inline constexpr std::uint32_t equipment_selected_slot_offset = 0xCCU;
 inline constexpr std::uint32_t equipment_selected_state_offset = 0xE0U;
 inline constexpr std::uint32_t equipment_stock_button_offset = 0x220U;

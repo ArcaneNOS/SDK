@@ -78,7 +78,7 @@ struct embedded_tree_state final {
 };
 
 struct selected_upgrade final {
-    std::uint32_t upgrade_type = 0;
+    std::uint32_t window_data = 0;
     std::uint32_t identity = 0;
     std::uint8_t level = 0;
     bool has_selection = false;
@@ -103,7 +103,7 @@ alignas(4) volatile LONG active_widget_kind = 0;
 embedded_tree_state card_tree{};
 embedded_tree_state equipment_tree{};
 std::uint32_t selection_identity = 0;
-std::uint32_t selection_type = 0;
+std::uint32_t selection_window_data = 0;
 std::uint8_t selection_level = 0;
 
 template <typename T>
@@ -244,14 +244,15 @@ void restore_open_vtable_hook(
 }
 
 [[nodiscard]] const booster_material* material_for(
-    std::uint32_t upgrade_type,
+    int kind,
     std::uint8_t level) noexcept {
-    if ((upgrade_type == 1U || upgrade_type == 20U || upgrade_type == 43U) &&
-        level >= 2U && level <= 9U) {
+    // Equipment +0x64 contains the wopen data argument, not the outgoing
+    // up_gr packet type. Eligibility follows the validated widget kind while
+    // the packet rewriter independently validates the actual outgoing type.
+    if (kind == 1 && level >= 2U && level <= 9U) {
         return &equipment_materials[level - 2U];
     }
-    if ((upgrade_type == 9U || upgrade_type == 25U || upgrade_type == 26U) &&
-        level >= 3U && level <= 14U) {
+    if (kind == 2 && level >= 3U && level <= 14U) {
         return &specialist_materials[level - 3U];
     }
     return nullptr;
@@ -356,8 +357,9 @@ extern "C" __declspec(naked) void arcane_upgrade_packet_send_hook() {
         return false;
     }
     output.busy = busy != 0;
-    output.upgrade_type = kind == 2 ? 9U : 0U;
-    if (kind != 2 && !read_value(widget + equipment_type_offset, output.upgrade_type)) {
+    output.window_data = kind == 2 ? 9U : 0U;
+    if (kind != 2 &&
+        !read_value(widget + equipment_window_data_offset, output.window_data)) {
         return false;
     }
     if (selected_slot == 0 || !stock_widget_view(selected_slot).live()) {
@@ -382,7 +384,7 @@ extern "C" __declspec(naked) void arcane_upgrade_packet_send_hook() {
         return false;
     }
     output.identity = identity_a ^ identity_b ^ (identity_c << 1U);
-    output.material = material_for(output.upgrade_type, output.level);
+    output.material = material_for(kind, output.level);
     return true;
 }
 
@@ -596,10 +598,10 @@ void local_upgrade_action(std::uint32_t action, std::uint32_t) noexcept {
     if (!read_selected_upgrade(widget, kind, selected)) {
         return false;
     }
-    if (selection_type != selected.upgrade_type || selection_level != selected.level ||
+    if (selection_window_data != selected.window_data || selection_level != selected.level ||
         selection_identity != selected.identity) {
         ::InterlockedExchange(&booster_enabled, 0);
-        selection_type = selected.upgrade_type;
+        selection_window_data = selected.window_data;
         selection_level = selected.level;
         selection_identity = selected.identity;
     }
@@ -832,7 +834,7 @@ void reset_upgrade_booster() noexcept {
     card_tree = {};
     equipment_tree = {};
     selection_identity = 0;
-    selection_type = 0;
+    selection_window_data = 0;
     selection_level = 0;
 }
 
