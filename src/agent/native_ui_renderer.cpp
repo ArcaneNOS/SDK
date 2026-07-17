@@ -64,6 +64,7 @@ constexpr std::int32_t specialist_selector_top = 76;
 constexpr std::int32_t specialist_selector_gap = 0;
 constexpr std::uintptr_t specialist_transport_id_offset = 0x1A0U;
 constexpr std::uint64_t specialist_stale_draw_ms = 500U;
+constexpr ULONGLONG ui_commit_retry_interval_ms = 100U;
 
 struct gold_reel_descriptor final {
     bool valid = false;
@@ -543,6 +544,8 @@ bool native_ui_renderer::apply(
         state.active_count = state.total_count;
         state.active_generation = state.staging_generation;
         state.pending_commit = false;
+    } else {
+        next_retry_ms_ = ::GetTickCount64() + ui_commit_retry_interval_ms;
     }
     return true;
 }
@@ -828,6 +831,22 @@ void native_ui_renderer::retry() noexcept {
         ipc::feature_id::battle_pass,
         ipc::feature_id::raid_list,
     }};
+    const bool has_pending_commit = std::any_of(
+        views_.begin(),
+        views_.end(),
+        [](const view_state& state) noexcept {
+            return state.pending_commit;
+        });
+    if (!has_pending_commit) {
+        return;
+    }
+
+    const ULONGLONG now = ::GetTickCount64();
+    if (now < next_retry_ms_) {
+        return;
+    }
+    next_retry_ms_ = now + ui_commit_retry_interval_ms;
+
     for (std::size_t index = 0; index < views_.size(); ++index) {
         view_state& state = views_[index];
         if (!state.pending_commit || !commit(features[index], state)) {
@@ -1005,6 +1024,7 @@ void native_ui_renderer::reset() noexcept {
     for (specialist_selector_state& selector : specialist_selectors_) {
         release_specialist_selector(selector);
     }
+    next_retry_ms_ = 0;
     next_activation_order_ = 1;
     specialist_model_transport_id_ = 0;
     specialist_model_active_set_ = 1;

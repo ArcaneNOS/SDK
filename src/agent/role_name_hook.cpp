@@ -29,14 +29,13 @@ alignas(4) volatile LONG role_name_hook_state = 0;
 extern "C" void __cdecl arcane_apply_role_name_override(
     std::uintptr_t frame,
     std::uintptr_t player) noexcept {
-    if (!feature_enabled(ipc::feature_id::role_name_color) || frame < 0x10U || player == 0 ||
-        !native_memory::has_access(
-            player,
-            contracts::role_name::player_role_offset + sizeof(std::uint16_t),
-            false)) {
+    if (frame < 0x10U || player == 0) {
         return;
     }
 
+    // The stock entity renderer has already validated and dereferenced this
+    // object. Keep the guarded read, but avoid VirtualQuery on every visible
+    // entity and frame.
     std::uint8_t entity_type = 0;
     std::uint16_t raw_role = 0;
     __try {
@@ -54,7 +53,8 @@ extern "C" void __cdecl arcane_apply_role_name_override(
     }
 
     role_display_override display{};
-    if (!resolve_role_display(raw_role, display)) {
+    if (!resolve_role_display(raw_role, display) ||
+        !feature_enabled(ipc::feature_id::role_name_color)) {
         return;
     }
     const std::uintptr_t color_slot = static_cast<std::uintptr_t>(

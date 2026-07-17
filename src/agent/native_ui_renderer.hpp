@@ -118,6 +118,7 @@ private:
     void stop_gold_reel_timer() noexcept;
 
     std::array<view_state, 9> views_{};
+    ULONGLONG next_retry_ms_ = 0;
     std::uint64_t next_activation_order_ = 1;
     std::array<specialist_selector_state, max_specialist_selectors>
         specialist_selectors_{};

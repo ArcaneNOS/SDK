@@ -37,11 +37,11 @@ BOOL CALLBACK find_main_window(HWND window, LPARAM parameter) noexcept {
 LRESULT CALLBACK message_filter(int code, WPARAM parameter, LPARAM message_pointer) noexcept {
     if (code >= 0 && message_pointer != 0 && ::GetCurrentThreadId() == ui_thread_id) {
         runtime().pump_ui_commands();
-        ui_renderer().reconcile_specialist_build_selector();
         ui_renderer().reconcile_animations();
         sync_ancelloan_skill_bar();
         const ULONGLONG now = ::GetTickCount64();
         if (now >= next_stock_widget_reconcile) {
+            ui_renderer().reconcile_specialist_build_selector();
             sync_companion_skill_bar();
             reconcile_static_feature_patches();
             sync_standard_info_ui();

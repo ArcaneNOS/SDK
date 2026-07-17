@@ -155,12 +155,15 @@ extern "C" void __cdecl arcane_apply_dragon_fairy_visual(
 
 extern "C" void __cdecl arcane_apply_dragon_fairy_render(std::uintptr_t child) noexcept {
     using namespace contracts::dragon_fairy;
-    if (!dragon_fairy_enabled() || child == 0 ||
-        !native_memory::has_access(child + 0x05U, 0x0FU, true)) {
+    if (child == 0) {
         return;
     }
+    // FUN_00498c14 is the stock effect renderer and immediately consumes the
+    // same child. SEH protects the override; VirtualQuery here only adds a
+    // system query for every rendered effect.
     __try {
-        if (*reinterpret_cast<const std::uint32_t*>(child + 0x10U) != render_key) {
+        if (*reinterpret_cast<const std::uint32_t*>(child + 0x10U) != render_key ||
+            !dragon_fairy_enabled()) {
             return;
         }
         *reinterpret_cast<std::uint8_t*>(child + 0x05U) = 0x04U;
