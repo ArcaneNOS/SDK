@@ -1,8 +1,22 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 namespace arcane::agent {
+
+enum class companion_sync_failure_action : std::uint8_t {
+    retry_during_settle,
+    defer_to_maintenance,
+};
+
+[[nodiscard]] constexpr companion_sync_failure_action companion_sync_failure_policy(
+    std::uint64_t now_ms,
+    std::uint64_t settle_deadline_ms) noexcept {
+    return settle_deadline_ms != 0 && now_ms < settle_deadline_ms
+        ? companion_sync_failure_action::retry_during_settle
+        : companion_sync_failure_action::defer_to_maintenance;
+}
 
 // Called from the packet probe. It only parses bounded packet text and updates
 // atomics; all Delphi widget access stays on the stock UI thread.

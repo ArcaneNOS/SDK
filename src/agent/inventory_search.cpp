@@ -53,6 +53,12 @@ std::size_t query_length = 0;
 bool editing = false;
 bool inventory_was_visible = false;
 std::uint32_t match_count = 0;
+static_assert(inventory_search_message_requires_widget_lookup(WM_LBUTTONDOWN, false));
+static_assert(!inventory_search_message_requires_widget_lookup(WM_KEYDOWN, false));
+static_assert(inventory_search_message_requires_widget_lookup(WM_KEYDOWN, true));
+static_assert(!inventory_search_message_requires_widget_lookup(WM_MOUSEMOVE, true));
+static_assert(!inventory_search_message_requires_widget_lookup(WM_TIMER, true));
+
 
 [[nodiscard]] bool read_pointer(
     std::uintptr_t address,
@@ -416,6 +422,10 @@ void sync_inventory_search_ui() noexcept {
 }
 
 bool handle_inventory_search_message(const MSG& message) noexcept {
+    if (!inventory_search_message_requires_widget_lookup(message.message, editing)) {
+        return false;
+    }
+
     if (!feature_enabled(ipc::feature_id::inventory_search)) {
         return false;
     }

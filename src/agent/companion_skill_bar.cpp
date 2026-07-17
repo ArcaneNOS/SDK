@@ -828,6 +828,23 @@ void sync_companion_skill_bar() noexcept {
     }
     last_sync_attempt_ms = now;
     if (!sync_layout()) {
+        if (companion_sync_failure_policy(
+                now,
+                deadline > 0 ? static_cast<ULONGLONG>(deadline) : 0U) ==
+            companion_sync_failure_action::defer_to_maintenance) {
+            // A packet may arrive while the stock widgets are being rebuilt, so
+            // retain the short retry cadence only until that bounded settle
+            // deadline. If the layout is still unavailable afterwards (or was
+            // unavailable during the initial startup pass), consume this
+            // generation and fall back to the one-second maintenance probe.
+            // Leaving requested != applied here permanently retried the full
+            // widget-tree walk every 15 ms on affected clients.
+            ::InterlockedExchange(&applied_generation, requested);
+            next_maintenance_ms = now + maintenance_interval_ms;
+            if (deadline != 0) {
+                (void)::InterlockedCompareExchange64(&settle_deadline_ms, 0, deadline);
+            }
+        }
         return;
     }
     ::InterlockedExchange(&applied_generation, requested);
