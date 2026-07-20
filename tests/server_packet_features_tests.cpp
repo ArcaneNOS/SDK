@@ -35,7 +35,22 @@ int main() {
         !expect(timers.caligor_seconds == 600 && timers.amarok_seconds == 720 &&
                     timers.asgobas_instant_combat_seconds == 300 &&
                     timers.clol_seconds == 45,
-                "extended status timer snapshot")) {
+                "extended status timer snapshot") ||
+        !expect(timers.fernon_pvp_state == 0 && timers.fernon_pvp_seconds == -1 &&
+                    timers.fernon_gauge_percent == 0 && timers.fernon_window_open == 0 &&
+                    timers.fernon_window_seconds == -1,
+                "legacy status timer keeps fernon defaults")) {
+        return 1;
+    }
+
+    features.dispatch(
+        "arc_tmr 180 20 80 Hatus 900 2 1500 1 2700 600 720 300 45 1 1530 40 1 1800");
+    const auto& fernon_timers = features.status_timers();
+    if (!expect(fernon_timers.fernon_pvp_state == 1 && fernon_timers.fernon_pvp_seconds == 1530 &&
+                    fernon_timers.fernon_gauge_percent == 40 &&
+                    fernon_timers.fernon_window_open == 1 &&
+                    fernon_timers.fernon_window_seconds == 1800,
+                "fernon status timer snapshot")) {
         return 1;
     }
 

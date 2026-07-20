@@ -180,7 +180,9 @@ void feature_views::refresh(const server_packet_features& state) {
             static_cast<std::int64_t>(timers.caligor_seconds),
             static_cast<std::int64_t>(timers.amarok_seconds),
             static_cast<std::int64_t>(timers.asgobas_instant_combat_seconds),
-            static_cast<std::int64_t>(timers.clol_seconds)});
+            static_cast<std::int64_t>(timers.clol_seconds),
+            static_cast<std::int64_t>(timers.fernon_pvp_seconds),
+            static_cast<std::int64_t>(timers.fernon_window_seconds)});
         elapsed_seconds = std::min(elapsed_seconds, maximum_countdown);
     }
     if (timers.revision != timer_revision_ || elapsed_seconds != timer_elapsed_seconds_) {
@@ -198,6 +200,8 @@ void feature_views::refresh(const server_packet_features& state) {
         projected.asgobas_instant_combat_seconds = countdown(
             projected.asgobas_instant_combat_seconds);
         projected.clol_seconds = countdown(projected.clol_seconds);
+        projected.fernon_pvp_seconds = countdown(projected.fernon_pvp_seconds);
+        projected.fernon_window_seconds = countdown(projected.fernon_window_seconds);
         rebuild_status_timers(projected);
         timer_elapsed_seconds_ = elapsed_seconds;
     }
@@ -378,7 +382,7 @@ void feature_views::rebuild_community_quests(const community_quest_state& state)
 void feature_views::rebuild_status_timers(const status_timer_state& state) {
     status_timers_.clear();
     const bool loading = state.revision == 0;
-    const std::int32_t window_height = loading ? 132 : 292;
+    const std::int32_t window_height = loading ? 132 : 410;
     const ui::widget_id window = ui::TntWindow::create(
         status_timers_, {}, {250, 90, 520, window_height}, "Event timers", false,
         action_toggle_status_timers);
@@ -424,7 +428,14 @@ void feature_views::rebuild_status_timers(const status_timer_state& state) {
     const auto active_phase = [](std::int32_t seconds, std::string_view value) {
         return seconds < 0 ? std::string{"Not running"} : std::string{value};
     };
-    const std::array<timer_row, 4> rows{{
+    const int fernon_gauge = std::clamp(state.fernon_gauge_percent, 0, 100);
+    const std::string fernon_ts_detail = state.fernon_pvp_state == 0
+        ? "Gauge " + std::to_string(fernon_gauge) + "% to open"
+        : (state.fernon_pvp_state == 1 ? "Opens after the Fernon window" : "Neutral PvP time-space");
+    const std::string fernon_window_phase = state.fernon_window_seconds < 0
+        ? std::string{"Not running"}
+        : std::string{state.fernon_window_open != 0 ? "Closes in" : "Opens in"};
+    const std::array<timer_row, 6> rows{{
         {"Instant Combat", "Next scheduled instance", state.instant_combat_seconds,
          active_phase(state.instant_combat_seconds, "Starts in")},
         {"Act 4 raid", act4_detail, state.act4_raid_seconds,
@@ -435,6 +446,12 @@ void feature_views::rebuild_status_timers(const status_timer_state& state) {
         {"Erenia Time Space",
          state.erenia_pvp_state == 1 ? "Audience phase" : "Demon PvP time-space",
          state.erenia_pvp_seconds, act6_phase(state.erenia_pvp_state)},
+        {"Fernon Time Space", fernon_ts_detail,
+         state.fernon_pvp_seconds, act6_phase(state.fernon_pvp_state)},
+        {"Fernon", state.fernon_window_open != 0
+             ? "Ancelloan ship gate is open"
+             : "Next gate on the Ancelloan ship",
+         state.fernon_window_seconds, fernon_window_phase},
     }};
 
     std::size_t nearest = rows.size();

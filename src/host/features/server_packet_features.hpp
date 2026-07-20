@@ -84,6 +84,11 @@ struct status_timer_state final {
     std::int32_t amarok_seconds = -1;
     std::int32_t asgobas_instant_combat_seconds = -1;
     std::int32_t clol_seconds = -1;
+    std::int32_t fernon_pvp_state = 0;
+    std::int32_t fernon_pvp_seconds = -1;
+    std::int32_t fernon_gauge_percent = 0;
+    std::int32_t fernon_window_open = 0;
+    std::int32_t fernon_window_seconds = -1;
     std::chrono::steady_clock::time_point received_at{};
     std::uint64_t revision = 0;
 };

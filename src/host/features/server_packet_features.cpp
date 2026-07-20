@@ -248,6 +248,16 @@ void server_packet_features::dispatch_status_timers(std::string_view packet) noe
          !view.integer(13, next.clol_seconds))) {
         return;
     }
+    // Second extension: Fernon time-space (state/seconds/gauge percent) and the
+    // Fernon access window (open flag + countdown to close or next opening).
+    if (view.size() >= 19 &&
+        (!view.integer(14, next.fernon_pvp_state) ||
+         !view.integer(15, next.fernon_pvp_seconds) ||
+         !view.integer(16, next.fernon_gauge_percent) ||
+         !view.integer(17, next.fernon_window_open) ||
+         !view.integer(18, next.fernon_window_seconds))) {
+        return;
+    }
     next.received_at = std::chrono::steady_clock::now();
     next.revision = status_timers_.revision + 1;
     status_timers_ = next;
