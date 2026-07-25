@@ -33,9 +33,6 @@ enabled = true
 [features.packet]
 enabled = true
 
-[features.pillar_of_hope_prompt]
-enabled = true
-
 [features.raid_list]
 enabled = true
 

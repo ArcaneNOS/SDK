@@ -142,16 +142,6 @@ typedef struct ArcaneIconDimensions
 #define ARCANE_COMMUNITY_QUEST_BOTTOM_SHORTCUT_ROOT_WIDGET_OFFSET 0xE8u
 #define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET 0xC0u
 #define ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTON_COUNT 0x10u
-/* The prompt strip draws from its own sheet, not the bottom-button sheet the custom buttons use.
-   Client 0x5EE625 builds every slot the same way: sheet into +0x51, SetStateCount(3), then three
-   SetStateImage calls from consecutive 8-byte {x,y,w,h} descriptors. Slot 4 is the Instant Combat
-   prompt. Pillar of Hope borrows that slot - the two events never share an hour - so we retarget
-   its three tiles while a Pillar prompt is up and put the crossed swords back for anything else.
-   The totem tiles are pasted into free sheet space by
-   scripts/modding/patch_pillar_of_hope_prompt_icon.py. */
-#define ARCANE_QNAML_PROMPT_IMAGE_SHEET 0x5F000030u
-#define ARCANE_QNAML_PROMPT_INSTANT_COMBAT_SLOT 4u
-#define ARCANE_QNAML_PROMPT_STATE_COUNT 3u
 /* Quest-guide ("target" packet) button widget. Client handler 0x726ad4 resolves it as
    widget = *( *( *(0x0078F97C) ) + 0x44 ); the SDK uses the exe-base-relative RVA. It is a
    standard widget (vtable + bounds @ +0x10..+0x16, visible @ +0x18, parent @ +0x08), so it can be
@@ -434,18 +424,6 @@ static const uint16_t g_status_timer_button_descriptors[3][4] = {
     {60, 0, 30, 30},
 };
 static const uint16_t g_title_favorite_header_star_descriptor[4] = {490, 454, 15, 15};
-/* Stock crossed-sword tiles for qnaml prompt slot 4, read straight out of the client's own
-   descriptor table, so restoring them cannot drift from what the client would have drawn. */
-static const uint16_t g_instant_combat_prompt_descriptors[3][4] = {
-    {160, 90, 32, 32},
-    {160, 122, 32, 32},
-    {160, 154, 32, 32},
-};
-static const uint16_t g_pillar_of_hope_prompt_descriptors[3][4] = {
-    {212, 408, 32, 32},
-    {244, 408, 32, 32},
-    {276, 408, 32, 32},
-};
 typedef struct ArcaneCommunityQuestRowWidgets
 {
     uintptr_t panel;
@@ -3458,86 +3436,6 @@ static void arcane_community_quest_position_qnaml_prompts_above_status_timer_but
             (int16_t)(next_top + (prompt_bottom - prompt_top)));
         return;
     }
-}
-
-/* Point qnaml prompt slot 4 at either the Pillar of Hope totem or the stock crossed swords.
-   Driven by the guri id in the qnamli packet, so every prompt sets its own icon and there is no
-   state left behind when one event follows another. Returns 0 when the strip is not built yet -
-   the next prompt packet retries. */
-__declspec(dllexport) int arcane_set_qnaml_prompt_pillar_icon(int use_pillar)
-{
-    uintptr_t exe_base;
-    uintptr_t bottom_button_owner;
-    uintptr_t prompt_strip;
-    uintptr_t prompt_button;
-    uintptr_t set_state_count_fn;
-    uintptr_t set_state_image_fn;
-    uintptr_t descriptor;
-    uint16_t state_index;
-
-    exe_base = arcane_main_module_base();
-    if (exe_base == 0)
-    {
-        return 0;
-    }
-
-    bottom_button_owner = arcane_community_quest_live_bottom_button_owner(exe_base);
-    if (bottom_button_owner == 0)
-    {
-        return 0;
-    }
-
-    prompt_strip =
-        *(uintptr_t*)(bottom_button_owner + ARCANE_COMMUNITY_QUEST_BOTTOM_OWNER_QNAML_PROMPT_STRIP_OFFSET);
-    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_strip))
-    {
-        return 0;
-    }
-
-    prompt_button = *(uintptr_t*)(
-        prompt_strip + ARCANE_COMMUNITY_QUEST_QNAML_PROMPT_BUTTONS_OFFSET
-        + ARCANE_QNAML_PROMPT_INSTANT_COMBAT_SLOT * sizeof(uintptr_t));
-    if (!arcane_widget_pointer_looks_valid(exe_base, prompt_button))
-    {
-        return 0;
-    }
-    if (!arcane_native_pointer_is_writable_object(prompt_button, 0x55))
-    {
-        return 0;
-    }
-
-    set_state_count_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA;
-    set_state_image_fn = exe_base + ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA;
-    if (!arcane_native_pointer_is_executable(set_state_count_fn) ||
-        !arcane_native_pointer_is_executable(set_state_image_fn))
-    {
-        return 0;
-    }
-
-    *(uint32_t*)(prompt_button + 0x51) = ARCANE_QNAML_PROMPT_IMAGE_SHEET;
-
-    __asm
-    {
-        mov dx, 3
-        mov eax, prompt_button
-        call set_state_count_fn
-    }
-
-    for (state_index = 0; state_index < ARCANE_QNAML_PROMPT_STATE_COUNT; ++state_index)
-    {
-        descriptor = use_pillar != 0
-            ? (uintptr_t)&g_pillar_of_hope_prompt_descriptors[state_index][0]
-            : (uintptr_t)&g_instant_combat_prompt_descriptors[state_index][0];
-        __asm
-        {
-            mov ecx, descriptor
-            mov dx, state_index
-            mov eax, prompt_button
-            call set_state_image_fn
-        }
-    }
-
-    return 1;
 }
 
 /* Sum a widget's local bounds up its parent chain (+0x08) to get its absolute (root-relative)

@@ -14,8 +14,8 @@ use arcane_sdk_features::{BattlePassMissionParameter, BattlePassMissionRowState}
 use arcane_sdk_features::{
     BattlePassMissionRow as BattlePassStateMissionRow, BattlePassState, BattlePassTemplateCatalog,
     CommunityQuestRow, CommunityQuestSnapshot, CommunityQuestState, CommunityQuestType,
-    NscliCatalog, PillarOfHopePromptState, PlayerCharacterState, PromptIcon, RoleDisplayCatalog,
-    WingDisplayCatalog, install_core_features,
+    NscliCatalog, PlayerCharacterState, RoleDisplayCatalog, WingDisplayCatalog,
+    install_core_features,
 };
 use arcane_sdk_runtime::packet::{PacketDecoder, PacketEnvelope};
 use arcane_sdk_runtime::{
@@ -218,8 +218,6 @@ static COMMUNITY_QUEST_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 static COMMUNITY_QUEST_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static STATUS_TIMER_NATIVE_RUNTIME: Lazy<StatusTimerNativeRuntimeState> =
     Lazy::new(StatusTimerNativeRuntimeState::default);
-static PILLAR_OF_HOPE_PROMPT_NATIVE_RUNTIME: Lazy<PillarOfHopePromptNativeRuntimeState> =
-    Lazy::new(PillarOfHopePromptNativeRuntimeState::default);
 static STATUS_TIMER_BUTTON_SYNC_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 static STATUS_TIMER_NATIVE_BUTTON_CLICK_EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 static TITLE_FAVORITE_NATIVE_RUNTIME: Lazy<TitleFavoriteNativeRuntimeState> =
@@ -2103,51 +2101,6 @@ impl MapBossWidgetNativeRuntimeState {
     }
 }
 
-/// Retries while the prompt strip has not been built yet. The invitation packet can land a
-/// frame or two before the client puts the icon on screen, and showing Instant Combat's swords
-/// for a Pillar of Hope invitation is exactly what this feature exists to prevent.
-const PILLAR_OF_HOPE_PROMPT_APPLY_ATTEMPTS: u32 = 20;
-
-#[derive(Default)]
-struct PillarOfHopePromptNativeRuntimeState {
-    state: RuntimeSnapshotCell<PillarOfHopePromptState>,
-    outstanding: ParkingMutex<Option<(PromptIcon, u32)>>,
-}
-
-impl PillarOfHopePromptNativeRuntimeState {
-    fn replace(&self, state: PillarOfHopePromptState) {
-        self.state.replace(state);
-    }
-
-    fn clear(&self) {
-        self.state.clear();
-        *self.outstanding.lock() = None;
-    }
-
-    fn sync_prompt_icon(&self) {
-        if let Some(state) = self.state.get() {
-            if let Some(icon) = state.take_pending() {
-                *self.outstanding.lock() = Some((icon, PILLAR_OF_HOPE_PROMPT_APPLY_ATTEMPTS));
-            }
-        }
-
-        let mut outstanding = self.outstanding.lock();
-        let Some((icon, attempts_left)) = *outstanding else {
-            return;
-        };
-
-        let applied = unsafe { arcane_set_qnaml_prompt_pillar_icon(i32::from(icon.is_pillar_of_hope())) } != 0;
-        *outstanding = if applied || attempts_left <= 1 {
-            if !applied {
-                log::warn!("Pillar of Hope prompt icon gave up: prompt strip never became available");
-            }
-            None
-        } else {
-            Some((icon, attempts_left - 1))
-        };
-    }
-}
-
 #[derive(Default)]
 struct PacketHotPathUiSyncRuntimeState {
     last_sync_ms: AtomicU64,
@@ -2161,7 +2114,6 @@ impl PacketHotPathUiSyncRuntimeState {
 
         COMMUNITY_QUEST_NATIVE_RUNTIME.sync_button_visibility();
         STATUS_TIMER_NATIVE_RUNTIME.sync_button_visibility();
-        PILLAR_OF_HOPE_PROMPT_NATIVE_RUNTIME.sync_prompt_icon();
         MAP_BOSS_WIDGET_NATIVE_RUNTIME.sync();
         unsafe {
             arcane_sync_minimap_selector_layout_now();
@@ -2817,7 +2769,6 @@ impl PacketCaptureRuntimeState {
 unsafe extern "C" {
     fn arcane_packet_send_hook();
     fn arcane_packet_recv_hook();
-    fn arcane_set_qnaml_prompt_pillar_icon(use_pillar: i32) -> i32;
     fn arcane_try_create_community_quest_button_from_live_ui() -> i32;
     fn arcane_try_sync_community_quest_button_bounds() -> i32;
     fn arcane_set_community_quest_button_creation_enabled(enabled: i32) -> i32;
@@ -4014,7 +3965,6 @@ impl ArcaneHost {
             battle_pass_templates,
             battle_pass_state,
             community_quest_state,
-            pillar_of_hope_prompt_state,
             player_character_state,
             role_display_catalog,
             wing_display_catalog,
@@ -4090,9 +4040,6 @@ impl ArcaneHost {
             let community_quest_state = services
                 .get::<CommunityQuestState>()
                 .map(|service| service.as_ref().clone());
-            let pillar_of_hope_prompt_state = services
-                .get::<PillarOfHopePromptState>()
-                .map(|service| service.as_ref().clone());
             let player_character_state = services
                 .get::<PlayerCharacterState>()
                 .map(|service| service.as_ref().clone());
@@ -4113,7 +4060,6 @@ impl ArcaneHost {
                 battle_pass_templates,
                 battle_pass_state,
                 community_quest_state,
-                pillar_of_hope_prompt_state,
                 player_character_state,
                 role_display_catalog,
                 wing_display_catalog,
@@ -4140,14 +4086,6 @@ impl ArcaneHost {
             }
         } else {
             COMMUNITY_QUEST_NATIVE_RUNTIME.clear();
-        }
-
-        match (
-            bootstrap.config.features.pillar_of_hope_prompt.enabled,
-            pillar_of_hope_prompt_state,
-        ) {
-            (true, Some(state)) => PILLAR_OF_HOPE_PROMPT_NATIVE_RUNTIME.replace(state),
-            _ => PILLAR_OF_HOPE_PROMPT_NATIVE_RUNTIME.clear(),
         }
 
         if let Some(gateway) = packet_gateway.clone() {
@@ -8155,60 +8093,6 @@ preferred_base_address = 0x00400000
                 && !bridge.contains("arcane_status_timer_sync_button_overlay")
                 && !bridge.contains("\"00\""),
             "status timer button must use the provided icon asset, not the temporary text overlay",
-        );
-    }
-
-    #[test]
-    fn pillar_of_hope_prompt_icon_retargets_only_the_borrowed_slot_on_the_prompt_sheet() {
-        let bridge = include_str!("../native/bridge.c");
-        let patch_script =
-            include_str!("../../../scripts/modding/patch_pillar_of_hope_prompt_icon.py");
-
-        assert!(
-            bridge.contains("ARCANE_QNAML_PROMPT_IMAGE_SHEET 0x5F000030u")
-                && patch_script.contains("TARGET_ENTRY_ID = 0x5F000030"),
-            "the prompt strip draws from its own sheet, not the bottom-button sheet the custom buttons use",
-        );
-        assert!(
-            bridge.contains("ARCANE_QNAML_PROMPT_INSTANT_COMBAT_SLOT 4u"),
-            "Pillar of Hope borrows the Instant Combat prompt slot, which the client indexes as 4",
-        );
-        assert!(
-            bridge.contains("{160, 90, 32, 32}")
-                && bridge.contains("{160, 122, 32, 32}")
-                && bridge.contains("{160, 154, 32, 32}"),
-            "the stock crossed-sword tiles must be restorable exactly as the client ships them",
-        );
-        assert!(
-            bridge.contains("{212, 408, 32, 32}")
-                && bridge.contains("{244, 408, 32, 32}")
-                && bridge.contains("{276, 408, 32, 32}")
-                && patch_script.contains("(212, 408, 32, 32)")
-                && patch_script.contains("(244, 408, 32, 32)")
-                && patch_script.contains("(276, 408, 32, 32)"),
-            "the totem tiles the DLL points at must be the ones the patcher writes",
-        );
-        assert!(
-            patch_script.contains("atlas.paste")
-                && patch_script.contains("NStpuData*.NOS")
-                && !patch_script.contains("NSipData.NOS"),
-            "the totem belongs in the NStpu prompt sheet, not the item icon archive",
-        );
-
-        let retarget = bridge
-            .split("__declspec(dllexport) int arcane_set_qnaml_prompt_pillar_icon")
-            .nth(1)
-            .and_then(|section| section.split("\n}\n").next())
-            .expect("the prompt icon retarget function should exist");
-        assert!(
-            retarget.contains("ARCANE_COMMUNITY_QUEST_SET_STATE_COUNT_RVA")
-                && retarget.contains("ARCANE_COMMUNITY_QUEST_SET_STATE_IMAGE_RVA"),
-            "prompt icons are three-state buttons, so they must be set the way the client sets them",
-        );
-        assert!(
-            retarget.contains("arcane_widget_pointer_looks_valid")
-                && retarget.contains("arcane_native_pointer_is_writable_object"),
-            "the retarget must validate the strip and button before writing through them",
         );
     }
 
