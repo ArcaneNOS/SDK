@@ -31,6 +31,35 @@ constexpr std::uint32_t battle_pass_button_offset = 0xC8U;
 constexpr std::uint32_t qnaml_prompt_strip_offset = 0xB4U;
 constexpr std::uint32_t qnaml_prompt_buttons_offset = 0xC0U;
 constexpr std::size_t qnaml_prompt_button_count = 16U;
+// The strip keeps the invitation the client will echo back on accept, written by
+// the stock show routine alongside the message text. Reading it is how we tell
+// which event a prompt belongs to without hooking the packet.
+constexpr std::uint32_t qnaml_prompt_callback_offset = 0x8CU;
+// Prompt icons come from their own sheet, not the bottom-button sheet the custom
+// buttons use, and every slot is a three-state 32x32 tile addressed by a
+// descriptor baked into the client - so the icon cannot travel in the packet.
+constexpr std::uint32_t qnaml_prompt_icon_sheet = 0x5F000030U;
+// Pillar of Hope borrows Instant Combat's prompt so its invitation lands in the
+// same slot; the client only dispatches the qnaml types it shipped with, and the
+// two events never share an hour. Borrowing the slot means borrowing its tiles,
+// so we swap them while a Pillar prompt is up and put the swords back after.
+constexpr std::size_t qnaml_prompt_instant_combat_slot = 4U;
+constexpr std::uint16_t qnaml_prompt_state_count = 3U;
+constexpr std::string_view pillar_of_hope_prompt_guri = "guri^507";
+using qnaml_prompt_sprite = std::array<std::uint16_t, 4>;
+constexpr std::array<qnaml_prompt_sprite, qnaml_prompt_state_count>
+    instant_combat_prompt_sprites{{
+        {160U, 90U, 32U, 32U},
+        {160U, 122U, 32U, 32U},
+        {160U, 154U, 32U, 32U},
+    }};
+// Free sheet space, written by scripts/modding/patch_pillar_of_hope_prompt_icon.py.
+constexpr std::array<qnaml_prompt_sprite, qnaml_prompt_state_count>
+    pillar_of_hope_prompt_sprites{{
+        {212U, 408U, 32U, 32U},
+        {244U, 408U, 32U, 32U},
+        {276U, 408U, 32U, 32U},
+    }};
 constexpr std::uint32_t minimap_widget_global_rva = 0x0051DF14U;
 constexpr std::uint32_t minimap_image_offset = 0xC8U;
 constexpr std::uint32_t action_toggle_community_quests = 0xC001U;
@@ -334,6 +363,69 @@ void move_widget_to_end(
     return current == 0;
 }
 
+// True when the pending invitation is the Pillar of Hope one. The callback is a
+// Delphi string whose spaces the server escaped to '^', so it reads "#guri^507".
+[[nodiscard]] bool pillar_of_hope_prompt_pending(std::uintptr_t prompt_strip) noexcept {
+    std::uintptr_t callback = 0;
+    if (!native_memory::read_pointer(prompt_strip + qnaml_prompt_callback_offset, callback) ||
+        callback == 0) {
+        return false;
+    }
+
+    std::array<char, 64> text{};
+    std::size_t length = 0;
+    __try {
+        const std::int32_t signed_length =
+            *(reinterpret_cast<const std::int32_t*>(callback) - 1);
+        if (signed_length <= 0 ||
+            static_cast<std::size_t>(signed_length) >= text.size()) {
+            return false;
+        }
+        length = static_cast<std::size_t>(signed_length);
+        std::memcpy(text.data(), reinterpret_cast<const char*>(callback), length);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+
+    return std::string_view(text.data(), length).find(pillar_of_hope_prompt_guri) !=
+        std::string_view::npos;
+}
+
+// Point the borrowed slot at the totem or back at the stock crossed swords. Driven
+// by the invitation itself rather than by remembered state, so every prompt sets
+// its own icon and nothing is left behind when one event follows another.
+void retarget_qnaml_prompt_icon(
+    std::uintptr_t base,
+    std::uintptr_t prompt_strip,
+    std::uintptr_t prompt_button) noexcept {
+    const bool pillar = pillar_of_hope_prompt_pending(prompt_strip);
+    const std::uintptr_t set_state_count =
+        base + contracts::tnt::graphic_button_set_state_count_rva;
+    const std::uintptr_t set_state_image = base + contracts::tnt::panel_set_image_rva;
+    constexpr std::uint16_t state_count = qnaml_prompt_state_count;
+
+    __try {
+        *reinterpret_cast<std::uint32_t*>(prompt_button + 0x51U) = qnaml_prompt_icon_sheet;
+        __asm {
+            mov dx, state_count
+            mov eax, prompt_button
+            call set_state_count
+        }
+        for (std::uint16_t index = 0; index < state_count; ++index) {
+            const std::uintptr_t descriptor = reinterpret_cast<std::uintptr_t>(
+                pillar ? pillar_of_hope_prompt_sprites[index].data()
+                       : instant_combat_prompt_sprites[index].data());
+            __asm {
+                mov ecx, descriptor
+                mov dx, index
+                mov eax, prompt_button
+                call set_state_image
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 void position_qnaml_prompt_strip(
     std::uintptr_t base,
     std::uintptr_t hud_parent,
@@ -362,6 +454,9 @@ void position_qnaml_prompt_strip(
             !stock_widget_view(prompt_button).visible(visible) || !visible ||
             !stock_widget_view(prompt_button).border(button_border)) {
             continue;
+        }
+        if (index == qnaml_prompt_instant_combat_slot) {
+            retarget_qnaml_prompt_icon(base, prompt_strip, prompt_button);
         }
         const std::int32_t desired_left = timer_bounds.x - button_border.left;
         const std::int32_t desired_top = timer_bounds.y - button_border.height() -
