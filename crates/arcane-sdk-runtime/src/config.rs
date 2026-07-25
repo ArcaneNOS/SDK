@@ -183,6 +183,8 @@ pub struct FeaturesConfig {
     #[serde(default)]
     pub packet: ToggleConfig,
     #[serde(default)]
+    pub pillar_of_hope_prompt: ToggleConfig,
+    #[serde(default)]
     pub raid_list: ToggleConfig,
     #[serde(default)]
     pub raid_box_drop: ToggleConfig,
@@ -201,6 +203,7 @@ impl Default for FeaturesConfig {
             battle_pass: BattlePassFeatureConfig::default(),
             community_quests: ToggleConfig::enabled(),
             packet: ToggleConfig::enabled(),
+            pillar_of_hope_prompt: ToggleConfig::enabled(),
             raid_list: ToggleConfig::enabled(),
             raid_box_drop: ToggleConfig::enabled(),
             ui: UiFeatureConfig::default(),

@@ -1,6 +1,7 @@
 mod battle_pass;
 mod community_quests;
 mod core;
+mod pillar_of_hope_prompt;
 mod raid_box_drop;
 mod raid_list;
 
@@ -21,6 +22,9 @@ pub use core::{
     MapColorState, MapFeature, NscliCatalog, PlayerCharacterSnapshot, PlayerCharacterState,
     RoleDisplayCatalog, ServChanSnapshot, ServChanState, SpyType, UiFeature, UiSnapshot, UiState,
     WingDisplayCatalog,
+};
+pub use pillar_of_hope_prompt::{
+    PillarOfHopePromptFeature, PillarOfHopePromptState, PromptIcon,
 };
 pub use raid_box_drop::{
     RaidBoxDropFeature, RaidBoxDropRow, RaidBoxDropSnapshot, RaidBoxDropState,
@@ -66,6 +70,9 @@ pub fn install_core_features(builder: &mut SdkAppBuilder, config: &SdkConfig) {
     }
     if config.features.community_quests.enabled {
         builder.register_feature(CommunityQuestFeature::default());
+    }
+    if config.features.pillar_of_hope_prompt.enabled {
+        builder.register_feature(PillarOfHopePromptFeature::default());
     }
     if config.features.raid_list.enabled {
         builder.register_feature(RaidListFeature::default());
