@@ -182,7 +182,8 @@ void feature_views::refresh(const server_packet_features& state) {
             static_cast<std::int64_t>(timers.asgobas_instant_combat_seconds),
             static_cast<std::int64_t>(timers.clol_seconds),
             static_cast<std::int64_t>(timers.fernon_pvp_seconds),
-            static_cast<std::int64_t>(timers.fernon_window_seconds)});
+            static_cast<std::int64_t>(timers.fernon_window_seconds),
+            static_cast<std::int64_t>(timers.pillar_of_hope_seconds)});
         elapsed_seconds = std::min(elapsed_seconds, maximum_countdown);
     }
     if (timers.revision != timer_revision_ || elapsed_seconds != timer_elapsed_seconds_) {
@@ -202,6 +203,7 @@ void feature_views::refresh(const server_packet_features& state) {
         projected.clol_seconds = countdown(projected.clol_seconds);
         projected.fernon_pvp_seconds = countdown(projected.fernon_pvp_seconds);
         projected.fernon_window_seconds = countdown(projected.fernon_window_seconds);
+        projected.pillar_of_hope_seconds = countdown(projected.pillar_of_hope_seconds);
         rebuild_status_timers(projected);
         timer_elapsed_seconds_ = elapsed_seconds;
     }
@@ -382,7 +384,12 @@ void feature_views::rebuild_community_quests(const community_quest_state& state)
 void feature_views::rebuild_status_timers(const status_timer_state& state) {
     status_timers_.clear();
     const bool loading = state.revision == 0;
-    const std::int32_t window_height = loading ? 132 : 410;
+    // Rows sit at 10 + index * 59 and are 54 tall, inside a body inset 41px from the
+    // window and left with a 10px bottom margin. Deriving the height keeps a new row
+    // from being clipped off the bottom.
+    constexpr std::size_t timer_row_count = 7;
+    const std::int32_t window_height =
+        loading ? 132 : 115 + static_cast<std::int32_t>(timer_row_count - 1) * 59;
     const ui::widget_id window = ui::TntWindow::create(
         status_timers_, {}, {250, 90, 520, window_height}, "Event timers", false,
         action_toggle_status_timers);
@@ -435,9 +442,11 @@ void feature_views::rebuild_status_timers(const status_timer_state& state) {
     const std::string fernon_window_phase = state.fernon_window_seconds < 0
         ? std::string{"Not running"}
         : std::string{state.fernon_window_open != 0 ? "Closes in" : "Opens in"};
-    const std::array<timer_row, 6> rows{{
+    const std::array<timer_row, timer_row_count> rows{{
         {"Instant Combat", "Next scheduled instance", state.instant_combat_seconds,
          active_phase(state.instant_combat_seconds, "Starts in")},
+        {"Pillar of Hope", "Next scheduled instance", state.pillar_of_hope_seconds,
+         active_phase(state.pillar_of_hope_seconds, "Starts in")},
         {"Act 4 raid", act4_detail, state.act4_raid_seconds,
          active_phase(state.act4_raid_seconds, "Raid ends in")},
         {"Zenas Time Space",

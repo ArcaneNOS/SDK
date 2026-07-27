@@ -54,6 +54,22 @@ int main() {
         return 1;
     }
 
+    // An 18-field payload predates Pillar of Hope, so its row stays inactive.
+    if (!expect(fernon_timers.pillar_of_hope_seconds == -1,
+                "status timer without pillar of hope keeps its default")) {
+        return 1;
+    }
+
+    features.dispatch(
+        "arc_tmr 180 20 80 Hatus 900 2 1500 1 2700 600 720 300 45 1 1530 40 1 1800 4140");
+    const auto& pillar_timers = features.status_timers();
+    if (!expect(pillar_timers.pillar_of_hope_seconds == 4140 &&
+                    pillar_timers.fernon_window_seconds == 1800 &&
+                    pillar_timers.instant_combat_seconds == 180,
+                "pillar of hope status timer snapshot")) {
+        return 1;
+    }
+
     features.dispatch("arc_spset 2 1 1 100002");
     const auto& sets = features.specialist_build_sets();
     if (!expect(sets.active_set == 2 && sets.success && sets.second_unlocked &&

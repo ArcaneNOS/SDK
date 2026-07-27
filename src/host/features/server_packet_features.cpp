@@ -258,6 +258,10 @@ void server_packet_features::dispatch_status_timers(std::string_view packet) noe
          !view.integer(18, next.fernon_window_seconds))) {
         return;
     }
+    // Third extension: Pillar of Hope, the odd-hour counterpart to Instant Combat.
+    if (view.size() >= 20 && !view.integer(19, next.pillar_of_hope_seconds)) {
+        return;
+    }
     next.received_at = std::chrono::steady_clock::now();
     next.revision = status_timers_.revision + 1;
     status_timers_ = next;
