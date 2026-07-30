@@ -443,6 +443,22 @@ void position_qnaml_prompt_strip(
         return;
     }
 
+    // Settle the invitation's icon first, addressing its slot directly, because the
+    // positioning loop below stops at the first visible button. Slots 0-3 are the
+    // event-time, parcel, note and message notifications, so any one of those showing took
+    // that early return and left the invitation on the stock crossed swords - then the
+    // totem came back once it cleared. That alternation is what looked like the two
+    // events' icons swapping.
+    std::uintptr_t invitation_button = 0;
+    bool invitation_visible = false;
+    if (native_memory::read_pointer(
+            prompt_strip + qnaml_prompt_buttons_offset +
+                qnaml_prompt_instant_combat_slot * sizeof(std::uintptr_t),
+            invitation_button) &&
+        stock_widget_view(invitation_button).visible(invitation_visible) && invitation_visible) {
+        retarget_qnaml_prompt_icon(base, prompt_strip, invitation_button);
+    }
+
     for (std::size_t index = 0; index < qnaml_prompt_button_count; ++index) {
         std::uintptr_t prompt_button = 0;
         bool visible = false;
@@ -454,9 +470,6 @@ void position_qnaml_prompt_strip(
             !stock_widget_view(prompt_button).visible(visible) || !visible ||
             !stock_widget_view(prompt_button).border(button_border)) {
             continue;
-        }
-        if (index == qnaml_prompt_instant_combat_slot) {
-            retarget_qnaml_prompt_icon(base, prompt_strip, prompt_button);
         }
         const std::int32_t desired_left = timer_bounds.x - button_border.left;
         const std::int32_t desired_top = timer_bounds.y - button_border.height() -
