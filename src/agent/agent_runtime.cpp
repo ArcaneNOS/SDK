@@ -17,6 +17,7 @@
 #include "feature_gate.hpp"
 #include "host_process.hpp"
 #include "inventory_search.hpp"
+#include "keybind_suppression.hpp"
 #include "login_authorization_hook.hpp"
 #include "minimap_layout_hook.hpp"
 #include "motion_emotes.hpp"
@@ -366,6 +367,8 @@ DWORD agent_runtime::run() noexcept {
     const std::array sp_features{ipc::feature_id::sp_perfection_limited};
     record_optional_hook("feature.sp-perfection", install_sp_perfection_hooks(), sp_features);
     record_optional_hook("feature.connection-close", install_connection_close_hook(), {});
+    record_optional_hook(
+        "feature.keybind-suppression", install_keybind_suppression_hook(), {});
     const std::array minimap_features{ipc::feature_id::minimap_layout};
     record_optional_hook(
         "feature.minimap-layout", install_minimap_layout_hook(), minimap_features);
