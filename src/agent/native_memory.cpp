@@ -5,6 +5,40 @@
 #include <algorithm>
 
 namespace arcane::agent::native_memory {
+namespace {
+
+struct client_image_range final {
+    std::uintptr_t base = 0;
+    std::size_t size = 0;
+};
+
+[[nodiscard]] client_image_range resolve_client_image() noexcept {
+    client_image_range range{};
+    HMODULE module = ::GetModuleHandleW(nullptr);
+    if (module == nullptr) {
+        return range;
+    }
+    const auto* image = reinterpret_cast<const std::byte*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+        return range;
+    }
+    const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
+    if (headers->Signature != IMAGE_NT_SIGNATURE) {
+        return range;
+    }
+    range.base = reinterpret_cast<std::uintptr_t>(module);
+    range.size = headers->OptionalHeader.SizeOfImage;
+    return range;
+}
+
+} // namespace
+
+bool client_image_contains(std::uintptr_t address) noexcept {
+    // The client is not relocated while it runs, so this is resolved once.
+    static const client_image_range image = resolve_client_image();
+    return image.size != 0 && address >= image.base && address - image.base < image.size;
+}
 
 bool has_access(
     std::uintptr_t address,

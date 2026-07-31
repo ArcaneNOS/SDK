@@ -834,11 +834,17 @@ extern "C" __declspec(naked) void generic_ui_action_handler() {
 } // namespace
 
 [[nodiscard]] bool valid_embedded_root(std::uintptr_t root) noexcept {
+    // Same bounds as stock_widget_view::live: a root that a caller held across a
+    // UI teardown still looks like an object to the page allocator, and adopting
+    // it would hang a whole subtree off a dead parent.
     std::uintptr_t vtable = 0;
     std::uintptr_t first_virtual = 0;
-    return native_memory::has_access(root, 0x24U, true) &&
+    return !native_memory::client_image_contains(root) &&
+        native_memory::has_access(root, 0x24U, true) &&
         native_memory::read_pointer(root, vtable) &&
+        native_memory::client_image_contains(vtable) &&
         native_memory::read_pointer(vtable, first_virtual) &&
+        native_memory::client_image_contains(first_virtual) &&
         native_memory::has_access(first_virtual, 1U, false, true);
 }
 
@@ -989,6 +995,15 @@ bool commit_tnt_tree_under(
         capacity,
         parent_lease,
         local_handler);
+}
+
+bool node_still_live(const native_widget_node& node) noexcept {
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    if (base == 0 || node.object == 0) {
+        return false;
+    }
+    const widget_contract contract = contract_for(node.kind);
+    return contract.class_rva != 0 && live_widget(node, contract, base, node.parent);
 }
 
 void release_tnt_tree(

@@ -63,4 +63,15 @@ void release_tnt_tree(
     std::size_t capacity,
     std::uintptr_t& root_lease) noexcept;
 
+// True when the node still addresses the object it was constructed for: the exact
+// Delphi class pointer, and the parent it was built under.
+//
+// Anything that keeps a node between commits needs this before touching it. The
+// client rebuilds its HUD on every relog and character switch, and the widgets it
+// destroys leave their memory committed, writable and still carrying a class
+// pointer - so the page-level checks wave the corpse through, and the next write
+// lands in whatever has since taken the block. This is the check the backend
+// applies to its own nodes; callers that hold one across a frame need it too.
+[[nodiscard]] bool node_still_live(const native_widget_node& node) noexcept;
+
 } // namespace arcane::agent

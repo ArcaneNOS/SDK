@@ -118,12 +118,20 @@ extern "C" __declspec(naked) void arcane_quickslot_guard_probe() {
         pop ecx
         pop eax
         jz stock
-    stock:
+        // The two stock tests are repeated rather than shared with the path
+        // below: esi is only known to be a live item once bl has cleared it, so
+        // the mount test has to stay behind that check on both routes.
         test bl, bl
         jne allow
         cmp byte ptr [esi + 0x1C], 0
         je allow
         cmp word ptr [esi + 0x06], 0x9
+        je allow
+        jmp dword ptr [arcane_quickslot_guard_reject]
+    stock:
+        test bl, bl
+        jne allow
+        cmp byte ptr [esi + 0x1C], 0
         je allow
         jmp dword ptr [arcane_quickslot_guard_reject]
     allow:

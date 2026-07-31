@@ -129,13 +129,24 @@ struct child_list_view final {
 } // namespace
 
 bool stock_widget_view::live(bool writable) const noexcept {
-    if (!native_memory::has_access(address_, 0x24U, writable)) {
+    // A widget is a heap object, so an address inside the image is never one, and
+    // its class pointer and first virtual always resolve back into the image.
+    // Without those two bounds this only asked "does this look like an object",
+    // which a freed block answers yes to: the memory manager leaves the class
+    // pointer alone until something reuses the block. Every caller here keeps a
+    // widget pointer across frames, so the client tearing its UI down between two
+    // passes is the normal case, not the exotic one - and the writes below would
+    // land in whatever took the block over.
+    if (native_memory::client_image_contains(address_) ||
+        !native_memory::has_access(address_, 0x24U, writable)) {
         return false;
     }
     std::uintptr_t vtable = 0;
     std::uintptr_t first_virtual = 0;
     return native_memory::read_pointer(address_, vtable) &&
+        native_memory::client_image_contains(vtable) &&
         native_memory::read_pointer(vtable, first_virtual) &&
+        native_memory::client_image_contains(first_virtual) &&
         native_memory::has_access(first_virtual, 1U, false, true);
 }
 

@@ -60,6 +60,10 @@ constexpr std::array<qnaml_prompt_sprite, qnaml_prompt_state_count>
         {244U, 408U, 32U, 32U},
         {276U, 408U, 32U, 32U},
     }};
+// Which button last had an icon applied, and for which invitation. Reconciled
+// only from the stock UI thread, like the rest of the HUD state in this file.
+std::uintptr_t applied_qnaml_prompt_button = 0;
+std::uint32_t applied_qnaml_prompt_digest = 0;
 constexpr std::uint32_t minimap_widget_global_rva = 0x0051DF14U;
 constexpr std::uint32_t minimap_image_offset = 0xC8U;
 constexpr std::uint32_t action_toggle_community_quests = 0xC001U;
@@ -363,13 +367,24 @@ void move_widget_to_end(
     return current == 0;
 }
 
-// True when the pending invitation is the Pillar of Hope one. The callback is a
-// Delphi string whose spaces the server escaped to '^', so it reads "#guri^507".
-[[nodiscard]] bool pillar_of_hope_prompt_pending(std::uintptr_t prompt_strip) noexcept {
+// Identifies the pending invitation, and says whether it is the Pillar of Hope
+// one. The callback is a Delphi string whose spaces the server escaped to '^',
+// so it reads "#guri^507". The digest travels with the answer because the icon
+// has to be reapplied when the invitation changes, not when the event does -
+// two Pillar prompts in a row still each need their own pass.
+struct qnaml_prompt_identity final {
+    bool resolved = false;
+    bool pillar = false;
+    std::uint32_t digest = 0;
+};
+
+[[nodiscard]] qnaml_prompt_identity qnaml_prompt_invitation(
+    std::uintptr_t prompt_strip) noexcept {
+    qnaml_prompt_identity identity{};
     std::uintptr_t callback = 0;
     if (!native_memory::read_pointer(prompt_strip + qnaml_prompt_callback_offset, callback) ||
         callback == 0) {
-        return false;
+        return identity;
     }
 
     std::array<char, 64> text{};
@@ -379,26 +394,52 @@ void move_widget_to_end(
             *(reinterpret_cast<const std::int32_t*>(callback) - 1);
         if (signed_length <= 0 ||
             static_cast<std::size_t>(signed_length) >= text.size()) {
-            return false;
+            return identity;
         }
         length = static_cast<std::size_t>(signed_length);
         std::memcpy(text.data(), reinterpret_cast<const char*>(callback), length);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        return identity;
     }
 
-    return std::string_view(text.data(), length).find(pillar_of_hope_prompt_guri) !=
-        std::string_view::npos;
+    const std::string_view callback_text(text.data(), length);
+    identity.resolved = true;
+    identity.pillar = callback_text.find(pillar_of_hope_prompt_guri) != std::string_view::npos;
+    identity.digest = 2166136261U;
+    for (const char character : callback_text) {
+        identity.digest = (identity.digest ^ static_cast<std::uint8_t>(character)) * 16777619U;
+    }
+    return identity;
 }
 
-// Point the borrowed slot at the totem or back at the stock crossed swords. Driven
-// by the invitation itself rather than by remembered state, so every prompt sets
-// its own icon and nothing is left behind when one event follows another.
+// Point the borrowed slot at the totem or back at the stock crossed swords, the
+// same way the client configures it at 0x5EE625.
+//
+// Applied once per invitation rather than on every pass. SetStateCount is not the
+// plain setter its name suggests: it forwards to the panel's mode setter, which
+// reallocates the widget's state array through the client's memory manager. The
+// client does that once, when it builds the widget; repeating it ten times a
+// second for as long as a prompt is on screen churns a live widget's storage
+// under the renderer for no gain.
 void retarget_qnaml_prompt_icon(
     std::uintptr_t base,
     std::uintptr_t prompt_strip,
     std::uintptr_t prompt_button) noexcept {
-    const bool pillar = pillar_of_hope_prompt_pending(prompt_strip);
+    const qnaml_prompt_identity identity = qnaml_prompt_invitation(prompt_strip);
+    if (!identity.resolved) {
+        // The strip is mid-rebuild or carries no callback. Leaving the icon as it
+        // stands beats falling back to the swords and flipping again next pass,
+        // which is the flicker this slot already had once.
+        return;
+    }
+    if (applied_qnaml_prompt_button == prompt_button &&
+        applied_qnaml_prompt_digest == identity.digest) {
+        return;
+    }
+    applied_qnaml_prompt_button = prompt_button;
+    applied_qnaml_prompt_digest = identity.digest;
+
+    const bool pillar = identity.pillar;
     const std::uintptr_t set_state_count =
         base + contracts::tnt::graphic_button_set_state_count_rva;
     const std::uintptr_t set_state_image = base + contracts::tnt::panel_set_image_rva;
@@ -457,6 +498,11 @@ void position_qnaml_prompt_strip(
             invitation_button) &&
         stock_widget_view(invitation_button).visible(invitation_visible) && invitation_visible) {
         retarget_qnaml_prompt_icon(base, prompt_strip, invitation_button);
+    } else {
+        // Forget what was applied while the slot is down, so the next prompt
+        // settles its own icon even if the client rebuilt the widget meanwhile.
+        applied_qnaml_prompt_button = 0;
+        applied_qnaml_prompt_digest = 0;
     }
 
     for (std::size_t index = 0; index < qnaml_prompt_button_count; ++index) {
@@ -1086,7 +1132,9 @@ void native_ui_renderer::reconcile_animations() noexcept {
             }
             native_widget_node& node = state.native_nodes[node_index];
             const ui::wire::widget_record& record = state.active[node_index];
-            if (node.object == 0 || record.kind != ui::widget_kind::icon_slot) {
+            // The reel animates between commits, so its nodes are the ones most
+            // likely to outlive the widgets they name.
+            if (record.kind != ui::widget_kind::icon_slot || !node_still_live(node)) {
                 continue;
             }
             double offset = static_cast<double>(slot * gold_reel_slot_pitch) - travel;
@@ -1133,6 +1181,8 @@ void native_ui_renderer::reset() noexcept {
         release_specialist_selector(selector);
     }
     next_retry_ms_ = 0;
+    applied_qnaml_prompt_button = 0;
+    applied_qnaml_prompt_digest = 0;
     next_activation_order_ = 1;
     specialist_model_transport_id_ = 0;
     specialist_model_active_set_ = 1;
@@ -1286,7 +1336,11 @@ bool native_ui_renderer::handle_community_reward_message(
             (record.flags & ui::wire::widget_visible) == 0) {
             continue;
         }
-        const std::uintptr_t slot = state.native_nodes[index].object;
+        // Mouse input arrives between commits, so the slot has to be checked
+        // rather than assumed - the dispatch below reaches into the client.
+        const std::uintptr_t slot = node_still_live(state.native_nodes[index])
+            ? state.native_nodes[index].object
+            : std::uintptr_t{0};
         stock_widget_border border{};
         if (slot == 0 || !widget_effectively_visible(slot) ||
             !absolute_widget_border(slot, border) ||
@@ -1564,10 +1618,15 @@ void native_ui_renderer::reconcile_hud_visibility() noexcept {
             position_qnaml_prompt_strip(base, parent, next_timer_bounds);
         }
 
+        // Reports nothing for a node the client has since destroyed, so the
+        // reorder below is skipped and the mismatch check treats it as missing -
+        // which is what drives the rebuild.
         const auto button_for_action = [](view_state& state, std::uint32_t action) noexcept {
             for (std::size_t index = 0; index < state.active_count; ++index) {
                 if (state.active[index].action == action) {
-                    return state.native_nodes[index].object;
+                    return node_still_live(state.native_nodes[index])
+                        ? state.native_nodes[index].object
+                        : std::uintptr_t{0};
                 }
             }
             return std::uintptr_t{0};
@@ -1589,7 +1648,9 @@ void native_ui_renderer::reconcile_hud_visibility() noexcept {
             if (state.active[index].action != action) {
                 continue;
             }
-            const std::uintptr_t button = state.native_nodes[index].object;
+            const std::uintptr_t button = node_still_live(state.native_nodes[index])
+                ? state.native_nodes[index].object
+                : std::uintptr_t{0};
             bool visible = false;
             bool handling_click = false;
             return button == 0 ||
@@ -1636,7 +1697,9 @@ void native_ui_renderer::reconcile_hud_visibility() noexcept {
             std::uint32_t action) noexcept {
             for (std::size_t index = 0; index < state.active_count; ++index) {
                 if (state.active[index].action == action) {
-                    move_widget_to_end(base, parent, state.native_nodes[index].object);
+                    if (node_still_live(state.native_nodes[index])) {
+                        move_widget_to_end(base, parent, state.native_nodes[index].object);
+                    }
                     return;
                 }
             }
