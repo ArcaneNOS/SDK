@@ -17,6 +17,7 @@
 #include "hooking/inline_detour.hpp"
 #include "map_drop_browser.hpp"
 #include "postbox_bulk_delete.hpp"
+#include "raid_loading_skip.hpp"
 
 namespace arcane::agent {
 namespace {
@@ -76,6 +77,7 @@ extern "C" void __cdecl arcane_capture_packet_event(int sent, const char* packet
             observe_map_drop_browser_packet(
                 std::string_view(copy.data(), length));
             observe_postbox_packet(std::string_view(copy.data(), length));
+            observe_raid_loading_packet(std::string_view(copy.data(), length));
         }
         const bool queued = runtime().emit_packet(sent != 0, copy.data(), length);
         (void)queued;

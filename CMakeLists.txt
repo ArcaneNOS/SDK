@@ -72,6 +72,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/hooking/relative_call.cpp
         src/agent/hooking/thread_freezer.cpp
         src/agent/keybind_suppression.cpp
+        src/agent/raid_loading_skip.cpp
         src/agent/login_attestation.cpp
         src/agent/login_authorization_hook.cpp
         src/agent/login_packet_rewriter.cpp

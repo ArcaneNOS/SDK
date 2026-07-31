@@ -18,6 +18,7 @@
 #include "host_process.hpp"
 #include "inventory_search.hpp"
 #include "keybind_suppression.hpp"
+#include "raid_loading_skip.hpp"
 #include "login_authorization_hook.hpp"
 #include "minimap_layout_hook.hpp"
 #include "motion_emotes.hpp"
@@ -281,6 +282,7 @@ DWORD agent_runtime::run() noexcept {
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
     reset_inventory_search();
+    reset_raid_loading_skip();
     native_state_sampler_.reset();
     const client_verification client = verify_current_client();
     if (!client.valid) {
@@ -369,6 +371,8 @@ DWORD agent_runtime::run() noexcept {
     record_optional_hook("feature.connection-close", install_connection_close_hook(), {});
     record_optional_hook(
         "feature.keybind-suppression", install_keybind_suppression_hook(), {});
+    record_optional_hook(
+        "feature.raid-loading-skip", install_raid_loading_skip_hook(), {});
     const std::array minimap_features{ipc::feature_id::minimap_layout};
     record_optional_hook(
         "feature.minimap-layout", install_minimap_layout_hook(), minimap_features);
@@ -477,6 +481,7 @@ DWORD agent_runtime::run() noexcept {
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
     reset_inventory_search();
+    reset_raid_loading_skip();
     ui_renderer().reset();
     if (state() == runtime_state::stopping) {
         set_state(runtime_state::stopped);
