@@ -71,6 +71,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/agent/hooking/exact_byte_patch.cpp
         src/agent/hooking/relative_call.cpp
         src/agent/hooking/thread_freezer.cpp
+        src/agent/crafting_window_persistence.cpp
         src/agent/keybind_suppression.cpp
         src/agent/raid_loading_skip.cpp
         src/agent/login_attestation.cpp

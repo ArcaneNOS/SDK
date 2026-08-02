@@ -17,6 +17,7 @@
 #include "feature_gate.hpp"
 #include "host_process.hpp"
 #include "inventory_search.hpp"
+#include "crafting_window_persistence.hpp"
 #include "keybind_suppression.hpp"
 #include "raid_loading_skip.hpp"
 #include "login_authorization_hook.hpp"
@@ -371,6 +372,8 @@ DWORD agent_runtime::run() noexcept {
     record_optional_hook("feature.connection-close", install_connection_close_hook(), {});
     record_optional_hook(
         "feature.keybind-suppression", install_keybind_suppression_hook(), {});
+    record_optional_hook(
+        "feature.crafting-window-persistence", install_crafting_window_persistence(), {});
     record_optional_hook(
         "feature.raid-loading-skip", install_raid_loading_skip_hook(), {});
     const std::array minimap_features{ipc::feature_id::minimap_layout};
