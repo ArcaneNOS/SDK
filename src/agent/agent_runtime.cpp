@@ -283,7 +283,6 @@ DWORD agent_runtime::run() noexcept {
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
     reset_inventory_search();
-    reset_raid_loading_skip();
     native_state_sampler_.reset();
     const client_verification client = verify_current_client();
     if (!client.valid) {
@@ -484,7 +483,6 @@ DWORD agent_runtime::run() noexcept {
     reset_upgrade_booster();
     reset_postbox_bulk_delete();
     reset_inventory_search();
-    reset_raid_loading_skip();
     ui_renderer().reset();
     if (state() == runtime_state::stopping) {
         set_state(runtime_state::stopped);

@@ -18,28 +18,6 @@ namespace {
 extern "C" std::uintptr_t arcane_act_scene_update_trampoline = 0;
 
 alignas(4) volatile LONG raid_loading_skip_state = 0;
-alignas(8) volatile LONG64 raid_activity_until_ms = 0;
-
-// A raid keeps talking for as long as it runs, so its packets mark both sides of
-// the transition: the join screen follows the first of them, and the exit screen
-// follows the last by a second or two. Outside a raid none of these ever arrive,
-// so the skip stays disarmed and every other map change keeps its stock loading
-// screen - which is the whole point of scoping this to raids.
-constexpr LONG64 raid_activity_window_ms = 30'000;
-
-// Verified against the client's own literals rather than assumed: raid, raidf,
-// raidfhp, raidfmp, raidbf, raidbfsky, raidmbf, raidmbh, rsfi, rsfm, rsfn, rsfp,
-// rdlst and its variants, rboss and rboss2 are all present in the image, and
-// nothing outside the raid protocol shares these prefixes.
-[[nodiscard]] bool raid_packet_header(std::string_view header) noexcept {
-    return header.starts_with("raid") || header.starts_with("rsf") ||
-        header.starts_with("rdlst") || header.starts_with("rboss");
-}
-
-[[nodiscard]] bool raid_transition_pending() noexcept {
-    const LONG64 deadline = ::InterlockedCompareExchange64(&raid_activity_until_ms, 0, 0);
-    return deadline != 0 && static_cast<LONG64>(::GetTickCount64()) < deadline;
-}
 
 // Zeroes the scene's phase lengths so its own timeline runs out on the frame it
 // is read. The scene still starts, advances and finishes exactly as it does
@@ -47,8 +25,15 @@ constexpr LONG64 raid_activity_window_ms = 30'000;
 // has no time to spend on any of it.
 extern "C" void __cdecl arcane_collapse_act_scene_timeline(std::uintptr_t scene) noexcept {
     using namespace contracts::act_scene;
-    if (scene == 0 || !raid_transition_pending() ||
-        !native_memory::has_access(scene, instance_size, true)) {
+    // Deliberately not scoped to raids any more. The raid scoping asked that a raid packet
+    // had arrived in the previous thirty seconds, which a team that sits in the lobby before
+    // pressing start does not satisfy - and that is exactly when players reported the artwork
+    // coming back. The hook itself is known good: the deployed build installs it (the client's
+    // own arcane-sdk-startup.log records feature.raid-loading-skip status=ok), so the arming
+    // was the only thing left in this path that could still let a scene through.
+    // The cost is that act intro slideshows no longer play anywhere, which is a deliberate
+    // trade rather than an oversight.
+    if (scene == 0 || !native_memory::has_access(scene, instance_size, true)) {
         return;
     }
     __try {
@@ -77,18 +62,6 @@ extern "C" __declspec(naked) void arcane_act_scene_update_probe() {
 }
 
 } // namespace
-
-void observe_raid_loading_packet(std::string_view packet) noexcept {
-    const std::size_t separator = packet.find(' ');
-    const std::string_view header = packet.substr(
-        0, separator == std::string_view::npos ? packet.size() : separator);
-    if (!raid_packet_header(header)) {
-        return;
-    }
-    ::InterlockedExchange64(
-        &raid_activity_until_ms,
-        static_cast<LONG64>(::GetTickCount64()) + raid_activity_window_ms);
-}
 
 bool install_raid_loading_skip_hook() noexcept {
     const LONG current = ::InterlockedCompareExchange(&raid_loading_skip_state, 1, 0);
@@ -121,10 +94,6 @@ bool install_raid_loading_skip_hook() noexcept {
     }
     ::InterlockedExchange(&raid_loading_skip_state, 2);
     return true;
-}
-
-void reset_raid_loading_skip() noexcept {
-    ::InterlockedExchange64(&raid_activity_until_ms, 0);
 }
 
 } // namespace arcane::agent
