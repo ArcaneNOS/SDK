@@ -1,0 +1,22 @@
+[package]
+name = "arcane-sdk-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chacha20poly1305 = "0.10.1"
+hex.workspace = true
+hkdf = "0.12.4"
+log.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+p256 = { version = "0.13.2", features = ["ecdh"] }
+sha2.workspace = true
+windows-sys.workspace = true
+zeroize.workspace = true
+
+arcane-sdk-runtime.workspace = true

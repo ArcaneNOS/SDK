@@ -1,14 +1,14 @@
 [workspace]
 members = [
-    "crates/arcane-sdk-data",
-    "crates/arcane-sdk-bindings",
-    "crates/arcane-sdk-runtime",
-    "crates/arcane-sdk-features",
-    "crates/arcane-sdk-addons-example",
-    "crates/arcane-sdk-security",
-    "crates/arcane-sdk-dll",
+    "sdk/addons",
+    "sdk/data",
+    "sdk/features",
+    "sdk/runtime",
+    "client/bindings",
+    "client/dll",
+    "client/security",
 ]
-default-members = ["crates/arcane-sdk-dll"]
+default-members = ["client/dll"]
 resolver = "2"
 
 [workspace.package]
@@ -19,6 +19,13 @@ license = "MIT"
 authors = ["Arcane Team"]
 
 [workspace.dependencies]
+arcane-sdk-addons-example = { path = "sdk/addons" }
+arcane-sdk-data = { path = "sdk/data" }
+arcane-sdk-features = { path = "sdk/features" }
+arcane-sdk-runtime = { path = "sdk/runtime" }
+arcane-sdk-bindings = { path = "client/bindings" }
+arcane-sdk-security = { path = "client/security" }
+
 anyhow = "1.0.100"
 cc = "1.2.15"
 hex = "0.4.3"

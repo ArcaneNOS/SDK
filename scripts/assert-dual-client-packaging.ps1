@@ -2,12 +2,12 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
-$buildRs = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\build.rs')
+$buildRs = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'client\dll\build.rs')
 $buildPs1 = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\build.ps1')
 $publishLauncherPath = Join-Path $repoRoot 'scripts\publish-launcher-update.ps1'
 $deployArcane = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-arcane-sdk-when-client-exits.ps1')
 $deployEwsf = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'scripts\deploy-ewsf-when-client-exits.ps1')
-$loader = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'crates\arcane-sdk-dll\native\loader_shim.c')
+$loader = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'client\dll\native\loader_shim.c')
 
 if ($buildRs -notmatch 'native/loader_shim\.c') {
     throw 'build.rs must compile loader_shim.c so EWSF.EWS can unload after startup.'

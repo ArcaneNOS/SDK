@@ -1,18 +1,11 @@
 /.vs/
-/Debug/
-/Release/
-/x64/
-/ClientModding/Debug/
-/ClientModding/Release/
 /tmp/
 /dist/
-/target/
 /tmp_verify/
 /client-files-link/
 /server-files-link/
 /server-link/
 /.cache/
-/__pycache__/
 /deploy-ewsf.log
 /deploy-blue-iced-onyx-archives.log
 /deploy-motion-archives.log
@@ -40,7 +33,8 @@
 **/*.vcxproj.FileListAbsolute.txt
 **/*.Build.CppClean.log
 **/target/
-/scripts/modding
-!/scripts/modding/
+
+# Asset tools generate local archives and previews alongside their source.
 /scripts/modding/*
-!/scripts/modding/patch_title_favorite_header_star.py
+!/scripts/modding/*.py
+!/scripts/modding/*.ps1
