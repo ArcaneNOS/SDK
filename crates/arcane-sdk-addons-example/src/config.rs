@@ -1,12 +1,6 @@
 use crate::motion::{DEFAULT_MOTION_HOTKEY, MotionHotkeyBinding, parse_hotkey_binding};
 use crate::packets::{MotionEmoteDefinition, default_motion_emotes};
 use arcane_sdk_runtime::IniDocument;
-use zeroize::Zeroize;
-
-const EMBEDDED_MOTION_EMOTE_CONFIG: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/embedded_motion_emote_config.bin"
-));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionEmoteConfigEntry {
@@ -22,28 +16,30 @@ pub struct MotionEmoteCatalog {
 
 impl MotionEmoteCatalog {
     pub fn load_default() -> Self {
-        let source = Some("<embedded>".to_owned());
-        let mut embedded = decode_embedded_config_text(EMBEDDED_MOTION_EMOTE_CONFIG);
-        let document = IniDocument::parse(&embedded);
-        embedded.zeroize();
-
-        let mut entries = Vec::new();
-        if let Some(section) = document.section("emotes") {
-            for (entry_id, definition) in section {
-                let Ok(entry_id) = entry_id.parse::<i32>() else {
-                    continue;
-                };
-                if let Some(parsed) = parse_emote_entry(entry_id, definition) {
-                    entries.push(parsed);
-                }
-            }
+        let input = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/MotionEmoteConfig.ini"
+        ));
+        let mut catalog = Self::parse_ini(input);
+        if !catalog.entries.is_empty() {
+            catalog.source = Some("<embedded>".to_owned());
+            return catalog;
         }
+        Self::default_with_builtin()
+    }
 
-        if entries.is_empty() {
-            return Self::default_with_builtin();
+    pub fn parse_ini(input: &str) -> Self {
+        let document = IniDocument::parse(input);
+        let entries = document
+            .section("emotes")
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, value)| parse_emote_entry(id.parse().ok()?, value))
+            .collect();
+        Self {
+            source: None,
+            entries,
         }
-
-        Self { source, entries }
     }
 
     pub fn default_with_builtin() -> Self {
@@ -78,34 +74,15 @@ impl MotionEmoteCatalog {
     }
 }
 
-fn decode_embedded_config_text(blob: &[u8]) -> String {
-    let mut decoded = blob.to_vec();
-    for (index, byte) in decoded.iter_mut().enumerate() {
-        *byte ^= embedded_blob_mask(index);
-    }
-    let text = String::from_utf8(decoded.clone()).expect("embedded config blob must be utf-8");
-    decoded.zeroize();
-    text
-}
-
-fn embedded_blob_mask(index: usize) -> u8 {
-    0xC3 ^ (((index.wrapping_mul(73)).wrapping_add(0x5A)) & 0xFF) as u8
-}
-
 fn parse_emote_entry(entry_id: i32, value: &str) -> Option<MotionEmoteConfigEntry> {
-    let parts = value.split(',').map(str::trim).collect::<Vec<_>>();
-    if parts.len() < 4 {
-        return None;
-    }
-
-    let packet_motion_id = parts[0].parse::<i32>().ok()?;
-    let slot_icon_id = parts[1].parse::<i16>().ok()?;
-    let name = parts[2].to_owned();
-    let detail = parts[3].to_owned();
-    let hotkey = parts
-        .get(4)
-        .and_then(|hotkey| parse_hotkey_binding(hotkey, entry_id));
-
+    let mut fields = value.split(',').map(str::trim);
+    let packet_motion_id = fields.next()?.parse().ok()?;
+    let slot_icon_id = fields.next()?.parse().ok()?;
+    let name = fields.next()?.to_owned();
+    let detail = fields.next()?.to_owned();
+    let hotkey = fields
+        .next()
+        .and_then(|value| parse_hotkey_binding(value, entry_id));
     Some(MotionEmoteConfigEntry {
         definition: MotionEmoteDefinition {
             entry_id,

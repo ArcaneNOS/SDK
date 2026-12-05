@@ -30,12 +30,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arcane-sdk-bindings",
+ "arcane-sdk-data",
  "arcane-sdk-features",
  "arcane-sdk-runtime",
  "log",
  "parking_lot",
  "windows-sys",
- "zeroize",
 ]
 
 [[package]]
@@ -50,6 +50,16 @@ dependencies = [
  "thiserror",
  "toml",
  "windows-sys",
+]
+
+[[package]]
+name = "arcane-sdk-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -79,10 +89,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arcane-sdk-bindings",
+ "arcane-sdk-data",
  "arcane-sdk-runtime",
  "log",
  "parking_lot",
- "zeroize",
 ]
 
 [[package]]
@@ -91,11 +101,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arcane-sdk-bindings",
+ "arcane-sdk-data",
  "log",
  "once_cell",
  "parking_lot",
  "serde",
- "thiserror",
  "toml",
 ]
 

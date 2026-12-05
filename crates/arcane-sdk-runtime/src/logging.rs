@@ -1,68 +1,68 @@
+use anyhow::Context;
 use log::{LevelFilter, Metadata, Record};
 use once_cell::sync::OnceCell;
+use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::Mutex;
 
-struct FileLogger {
+struct Output {
     level: LevelFilter,
     file: Mutex<File>,
 }
 
+struct FileLogger(OnceCell<Output>);
+static LOGGER: FileLogger = FileLogger(OnceCell::new());
+
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= self.level
+        self.0
+            .get()
+            .is_some_and(|output| metadata.level() <= output.level)
     }
 
     fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-
-        eprintln!("[{}] {}", record.level(), record.args());
-        if let Ok(mut file) = self.file.lock() {
-            let _ = writeln!(file, "[{}] {}", record.level(), record.args());
+        let Some(output) = self.0.get() else { return };
+        if record.level() <= output.level {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "[{}] {}",
+                record.level(),
+                record.args()
+            );
+            let _ = writeln!(output.file.lock(), "[{}] {}", record.level(), record.args());
         }
     }
 
     fn flush(&self) {
-        if let Ok(mut file) = self.file.lock() {
-            let _ = file.flush();
+        if let Some(output) = self.0.get() {
+            let _ = output.file.lock().flush();
         }
     }
 }
 
-static LOGGER: OnceCell<FileLogger> = OnceCell::new();
-
 pub fn init(path: impl AsRef<Path>, level: &str) -> anyhow::Result<()> {
     let path = path.as_ref();
-    if LOGGER.get().is_some() {
-        return Ok(());
-    }
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
-    let logger = FileLogger {
-        level: parse_level(level),
-        file: Mutex::new(file),
-    };
-    let logger_ref = LOGGER.get_or_init(|| logger);
-    log::set_logger(logger_ref)
-        .map_err(|error| anyhow::anyhow!("failed to install logger: {error:?}"))?;
-    log::set_max_level(logger_ref.level);
+    let output = LOGGER.0.get_or_try_init(|| -> anyhow::Result<Output> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("opening SDK log {}", path.display()))?;
+        log::set_logger(&LOGGER)
+            .map_err(|error| anyhow::anyhow!("installing SDK logger: {error}"))?;
+        let level = level.parse().unwrap_or(LevelFilter::Info);
+        Ok(Output {
+            level,
+            file: Mutex::new(file),
+        })
+    })?;
+    log::set_max_level(output.level);
     Ok(())
-}
-
-fn parse_level(level: &str) -> LevelFilter {
-    match level.to_ascii_lowercase().as_str() {
-        "trace" => LevelFilter::Trace,
-        "debug" => LevelFilter::Debug,
-        "warn" => LevelFilter::Warn,
-        "error" => LevelFilter::Error,
-        _ => LevelFilter::Info,
-    }
 }

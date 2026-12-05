@@ -1,5 +1,6 @@
 mod config;
 mod feature;
+mod hotkeys;
 mod motion;
 mod packets;
 mod state;

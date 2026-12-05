@@ -1,6 +1,7 @@
 mod battle_pass;
 mod community_quests;
 mod core;
+mod discord;
 mod raid_box_drop;
 mod raid_list;
 
@@ -16,12 +17,12 @@ pub use community_quests::{
     CommunityQuestState, CommunityQuestType,
 };
 pub use core::{
-    CharacterCustomizationCatalog, CharacterFeature, ConnectionFeature, DiscordFeature,
-    DiscordPresenceSnapshot, DiscordPresenceState, GameFileFeature, MapColorSnapshot,
-    MapColorState, MapFeature, NscliCatalog, PlayerCharacterSnapshot, PlayerCharacterState,
-    RoleDisplayCatalog, ServChanSnapshot, ServChanState, SpyType, UiFeature, UiSnapshot, UiState,
-    WingDisplayCatalog,
+    CharacterCustomizationCatalog, CharacterFeature, ConnectionFeature, GameFileFeature,
+    MapColorSnapshot, MapColorState, MapFeature, NscliCatalog, PlayerCharacterSnapshot,
+    PlayerCharacterState, RoleDisplayCatalog, ServChanSnapshot, ServChanState, SpyType, UiFeature,
+    UiSnapshot, UiState, WingDisplayCatalog,
 };
+pub use discord::{DiscordFeature, DiscordPresenceSnapshot, DiscordPresenceState};
 pub use raid_box_drop::{
     RaidBoxDropFeature, RaidBoxDropRow, RaidBoxDropSnapshot, RaidBoxDropState,
 };
